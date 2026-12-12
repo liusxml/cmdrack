@@ -288,6 +288,17 @@ final class OnboardingCoordinator {
         await probeAll(advanceToFirstIncomplete: false)
     }
 
+    func selectStage(_ stage: OnboardingStage) {
+        guard currentStage != stage else { return }
+        stopPolling()
+        stageNotice = nil
+        stageErrorMessage = nil
+        currentStage = stage
+        if stage == .shellSetup {
+            refreshShellSnapshot()
+        }
+    }
+
     func advanceStage() {
         stopPolling()
         stageNotice = nil
@@ -329,6 +340,11 @@ final class OnboardingCoordinator {
     // MARK: - Stage 1: Network & Proxy
 
     func validateInlineProxyInput() {
+        guard proxyMode == .manual else {
+            proxyValidationWarning = nil
+            return
+        }
+
         let candidates = [manualHTTPProxy, manualHTTPSProxy]
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
@@ -709,6 +725,7 @@ final class OnboardingCoordinator {
         if let noProxy = snapshot.brewEnvConfig.noProxy, !noProxy.isEmpty {
             manualNoProxy = noProxy
         }
+        validateInlineProxyInput()
     }
 
     private func refreshShellSnapshot() {

@@ -222,6 +222,9 @@ struct SettingsView: View {
                 }
                 .pickerStyle(.segmented)
                 .accessibilityIdentifier("cmdrack.settings.proxyMode")
+                .onChange(of: proxyMode) { _, _ in
+                    validateManualProxyFields()
+                }
 
                 if proxyMode == .disabled {
                     Text(

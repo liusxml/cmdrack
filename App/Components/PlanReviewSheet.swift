@@ -411,6 +411,15 @@ struct PlanReviewSheet: View {
             }
 
         case .vfox:
+            if operation.action == .uninstall {
+                items[index].previewError = String(
+                    localized: "plan.review.error.vfox_uninstall_unsupported",
+                    defaultValue: "vfox uninstall via ActionPlan is not yet supported."
+                )
+                items[index].isLoading = false
+                return
+            }
+
             let pluginInstalled = appState.vfoxService.installedPluginDirectory(for: operation.target) != nil
             items[index].vfoxPluginInstalled = pluginInstalled
 
@@ -429,7 +438,8 @@ struct PlanReviewSheet: View {
 
             let versionDisplay = operation.version ?? "latest"
             let sdkSpec = "\(operation.target)@\(versionDisplay)"
-            if operation.action == .switchSDK {
+            switch operation.action {
+            case .switchSDK:
                 if let projectPath = operation.projectPath {
                     items[index].vfoxPreviewSummary = String(
                         localized: "plan.review.vfox.project_switch",
@@ -442,7 +452,7 @@ struct PlanReviewSheet: View {
                             "Will switch global default for \(operation.target) to \(versionDisplay) via vfox use -g."
                     )
                 }
-            } else {
+            case .install, .upgrade:
                 let pluginStepNote =
                     pluginInstalled
                     ? String(
@@ -455,6 +465,8 @@ struct PlanReviewSheet: View {
                         defaultValue: "Will run vfox add \(operation.target) → vfox install \(sdkSpec) → vfox use -g."
                     )
                 items[index].vfoxPreviewSummary = pluginStepNote
+            case .uninstall:
+                break
             }
         }
 

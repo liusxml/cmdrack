@@ -85,7 +85,7 @@ private struct OnboardingSheetContent: View {
         HStack(spacing: 8) {
             ForEach(OnboardingStage.allCases) { stage in
                 Button {
-                    coordinator.currentStage = stage
+                    coordinator.selectStage(stage)
                 } label: {
                     HStack(spacing: 6) {
                         Image(systemName: iconForStage(stage))
@@ -185,6 +185,9 @@ private struct OnboardingSheetContent: View {
                                 .tag(ProxyMode.manual)
                         }
                         .pickerStyle(.segmented)
+                        .onChange(of: coordinator.proxyMode) { _, _ in
+                            coordinator.validateInlineProxyInput()
+                        }
 
                         if coordinator.proxyMode == .system {
                             Text(
@@ -247,7 +250,10 @@ private struct OnboardingSheetContent: View {
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.borderedProminent)
-                        .disabled(coordinator.isPerformingAction || coordinator.proxyValidationWarning != nil)
+                        .disabled(
+                            coordinator.isPerformingAction
+                                || (coordinator.proxyMode == .manual && coordinator.proxyValidationWarning != nil)
+                        )
                     }
                     .padding(.top, 8)
                 },

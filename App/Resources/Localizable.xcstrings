@@ -3103,6 +3103,29 @@
         }
       }
     },
+    "plan.review.error.vfox_uninstall_unsupported": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "vfox uninstall via ActionPlan is not yet supported."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂不支持通过操作计划卸载 vfox 运行时。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暫不支援透過操作計畫解除安裝 vfox 執行環境。"
+          }
+        }
+      }
+    },
     "plan.review.executing_item": {
       "localizations": {
         "en": {

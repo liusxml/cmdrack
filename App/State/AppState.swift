@@ -397,6 +397,7 @@ final class AppState {
         unregisterClaudeDesktop: Bool
     ) async throws(RackError) -> ManagedDataCleanupReport {
         stopListeners()
+        quickLauncherController.hide()
 
         let shellStore = shellConfigStore
         let options = ManagedDataCleanupOptions(preserveBackups: preserveBackups)
@@ -419,11 +420,21 @@ final class AppState {
         }
 
         // Re-initialize fresh databases and services so the running app stays cleanly functional.
+        quickLauncherController.stopMonitoringHotkey()
         let container = Self.buildServiceContainer(paths: paths, logger: diagnosticsLogger, errorCenter: errorCenter)
         applyServiceContainer(container)
         wireCoordinatorCallbacks()
         loadPersistedPreferences()
         startEventListeners()
+        if !isPreviewMode {
+            quickLauncherController.startMonitoringHotkey(enabled: isQuickLaunchEnabled)
+        }
+        if isUITestMode || isPreviewMode {
+            let seededIndex = await quickLaunchEngine.currentIndex()
+            quickLauncherController.updateIndex(seededIndex)
+        } else {
+            await quickLauncherController.refreshIndex(rescanApplications: true)
+        }
         monitoredModificationDates = captureMonitoredModificationDates()
         foregroundRefreshToken &+= 1
 

@@ -88,6 +88,7 @@ final class QuickLauncherPanelController: NSObject, NSWindowDelegate {
         isHotkeyEnabled = enabled
         if !isMonitoringHotkey {
             isMonitoringHotkey = true
+            KeyboardShortcuts.removeHandler(for: .toggleQuickLauncher)
             KeyboardShortcuts.onKeyUp(for: .toggleQuickLauncher) { [weak self] in
                 Task { @MainActor [weak self] in
                     self?.toggle()
@@ -98,6 +99,14 @@ final class QuickLauncherPanelController: NSObject, NSWindowDelegate {
             KeyboardShortcuts.enable(.toggleQuickLauncher)
         } else {
             KeyboardShortcuts.disable(.toggleQuickLauncher)
+        }
+    }
+
+    func stopMonitoringHotkey() {
+        hide()
+        if isMonitoringHotkey {
+            isMonitoringHotkey = false
+            KeyboardShortcuts.removeHandler(for: .toggleQuickLauncher)
         }
     }
 

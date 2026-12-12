@@ -611,20 +611,9 @@ private final class TerminalViewDelegateBridge: NSObject, TerminalViewDelegate {
         source.playDefaultBell()
     }
 
-    func clipboardCopy(source: TerminalView, content: Data) {
-        if let text = String(data: content, encoding: .utf8) {
-            let pasteboard = NSPasteboard.general
-            pasteboard.clearContents()
-            pasteboard.setString(text, forType: .string)
-        }
-    }
-
-    func clipboardRead(source: TerminalView) -> Data? {
-        guard let text = NSPasteboard.general.string(forType: .string) else {
-            return nil
-        }
-        return Data(text.utf8)
-    }
+    // Intentionally inherit SwiftTerm's default no-op `clipboardCopy` and `nil`-returning
+    // `clipboardRead` so untrusted OSC 52 sequences from child brew/vfox scripts cannot
+    // read or overwrite the macOS pasteboard (AppKit Cmd+C / Cmd+V still work natively).
 }
 
 // MARK: - LocalProcessDelegate Bridge
