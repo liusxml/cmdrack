@@ -362,7 +362,10 @@ public enum ResponseBudgetEnforcer: Sendable {
             return bestData
         }
 
-        return try encode(count: 0, truncated: true)
+        throw .jsonDecodeFailed(
+            source: "CLIResponseEnvelope",
+            detail: "Serialized response exceeds maximum budget of \(maxBytes) bytes even with an empty item list."
+        )
     }
 }
 

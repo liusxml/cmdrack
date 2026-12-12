@@ -150,8 +150,7 @@ public enum UnsafeDarwinBridge: Sendable {
     ) throws(RackError) {
         let targetURL = URL(fileURLWithPath: path)
         let directoryURL = targetURL.deletingLastPathComponent()
-        let baseName = targetURL.lastPathComponent
-        let tempName = ".\(baseName).cmdrack.tmp.\(UUID().uuidString)"
+        let tempName = ".cmdrack.tmp.\(UUID().uuidString)"
         let tempPath = directoryURL.appendingPathComponent(tempName).path
 
         let fd = unsafe Darwin.open(

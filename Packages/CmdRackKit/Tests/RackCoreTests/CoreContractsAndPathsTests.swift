@@ -243,20 +243,34 @@ struct CoreContractsAndPathsTests {
         #expect(paths.vfoxSDKsDirURL().path == "/tmp/cmdrack-test-home/.vfox/sdks")
         #expect(paths.vfoxSDKsDirURL(configuredSDKPath: "~/custom-sdks").path == "/tmp/cmdrack-test-home/custom-sdks")
 
-        // brew.env follows XDG_CONFIG_HOME when HOMEBREW_USER_CONFIG_HOME is unset.
+        // brew.env follows Homebrew 7.x bin/brew order:
+        // XDG_CONFIG_HOME/homebrew -> HOMEBREW_XDG_CONFIG_HOME/homebrew -> ~/.homebrew
+        // (HOMEBREW_USER_CONFIG_HOME is overwritten by bin/brew and ignored as input).
         #expect(paths.authoritativeBrewEnvURL.path == "/tmp/cmdrack-test-home/custom-xdg/homebrew/brew.env")
 
-        // HOMEBREW_USER_CONFIG_HOME overrides XDG_CONFIG_HOME.
-        let userConfigPaths = AppPaths.isolated(
+        let xdgWithIgnoredUserCfg = AppPaths.isolated(
             root: root,
             environment: [
-                "HOMEBREW_USER_CONFIG_HOME": "~/hb-user-cfg",
+                "HOMEBREW_USER_CONFIG_HOME": "~/ignored-user-cfg",
+                "HOMEBREW_XDG_CONFIG_HOME": "~/hb-xdg",
                 "XDG_CONFIG_HOME": "~/custom-xdg",
             ]
         )
-        #expect(userConfigPaths.authoritativeBrewEnvURL.path == "/tmp/cmdrack-test-home/hb-user-cfg/brew.env")
+        #expect(
+            xdgWithIgnoredUserCfg.authoritativeBrewEnvURL.path
+                == "/tmp/cmdrack-test-home/custom-xdg/homebrew/brew.env"
+        )
 
-        // Default brew.env when neither env var is set.
+        let hbXdgPaths = AppPaths.isolated(
+            root: root,
+            environment: [
+                "HOMEBREW_USER_CONFIG_HOME": "~/ignored-user-cfg",
+                "HOMEBREW_XDG_CONFIG_HOME": "~/hb-xdg",
+            ]
+        )
+        #expect(hbXdgPaths.authoritativeBrewEnvURL.path == "/tmp/cmdrack-test-home/hb-xdg/homebrew/brew.env")
+
+        // Default brew.env when neither XDG_CONFIG_HOME nor HOMEBREW_XDG_CONFIG_HOME is set.
         let defaultPaths = AppPaths.isolated(root: root)
         #expect(defaultPaths.authoritativeBrewEnvURL.path == "/tmp/cmdrack-test-home/.homebrew/brew.env")
         #expect(defaultPaths.vfoxPluginsDirURL.path == "/tmp/cmdrack-test-home/.vfox/plugin")
@@ -268,9 +282,29 @@ struct CoreContractsAndPathsTests {
         #expect(paths.targetZshenvURL.path == "/tmp/cmdrack-test-home/custom-zsh/.zshenv")
         #expect(paths.homebrewCaskAppDirURL.path == "/tmp/cmdrack-test-home/My Apps")
 
-        // Space-separated --appdir form.
-        let spaceOptPaths = AppPaths.isolated(root: root, environment: ["HOMEBREW_CASK_OPTS": "--appdir /CustomApps"])
-        #expect(spaceOptPaths.homebrewCaskAppDirURL.path == "/CustomApps")
+        // Split `--appdir /CustomApps` is ignored by Homebrew 7.x; falls back to default.
+        let splitOptPaths = AppPaths.isolated(root: root, environment: ["HOMEBREW_CASK_OPTS": "--appdir /CustomApps"])
+        #expect(splitOptPaths.homebrewCaskAppDirURL.path == "/tmp/cmdrack-test-home/Applications")
+
+        // Repeated `--appdir=` assignments honor the last one (matching Ruby Hash conversion).
+        let repeatedOptPaths = AppPaths.isolated(
+            root: root,
+            environment: ["HOMEBREW_CASK_OPTS": "--appdir=/tmp/One --appdir=/tmp/Two"]
+        )
+        #expect(repeatedOptPaths.homebrewCaskAppDirURL.path == "/tmp/Two")
+
+        // Backslash-escaped spaces (Shellwords.shellsplit) and escaped quotes in double quotes.
+        let escapedOptPaths = AppPaths.isolated(
+            root: root,
+            environment: ["HOMEBREW_CASK_OPTS": #"--appdir=/tmp/My\ Apps"#]
+        )
+        #expect(escapedOptPaths.homebrewCaskAppDirURL.path == "/tmp/My Apps")
+
+        let doubleQuotedEscapes = AppPaths.isolated(
+            root: root,
+            environment: ["HOMEBREW_CASK_OPTS": #"--appdir="/tmp/Dir\\With\"Quote""#]
+        )
+        #expect(doubleQuotedEscapes.homebrewCaskAppDirURL.path == #"/tmp/Dir\With"Quote"#)
     }
 
     @Test("resolveHostAppBundleURL and isSupportedAppInstallLocation validate /Applications and ~/Applications")
@@ -331,10 +365,13 @@ struct CoreContractsAndPathsTests {
 
         let isolated = AppPaths.isolated(
             root: root,
-            environment: ["HOMEBREW_PREFIX": "~/iso-brew", "HOMEBREW_CASK_OPTS": "--appdir"]
+            environment: ["HOMEBREW_PREFIX": "~/iso-brew", "HOMEBREW_CASK_OPTS": "--appdir="]
         )
         #expect(isolated.homebrewPrefixURL.path == "/tmp/cmdrack-surface/iso-brew")
         #expect(isolated.homebrewCaskAppDirURL.path == "/tmp/cmdrack-surface/Applications")
+        // Isolated layout must keep system brew.env rooted inside `root` (never host `/etc`).
+        #expect(isolated.systemBrewEnvURLs[0].path == "/tmp/cmdrack-surface/etc/homebrew/brew.env")
+        #expect(isolated.systemBrewEnvURLs[1].path == "/tmp/cmdrack-surface/iso-brew/etc/homebrew/brew.env")
         #expect(isolated.stateDBURL.path == "/tmp/cmdrack-surface/Library/Application Support/CmdRack/state.db")
         #expect(isolated.plansDirURL.path == "/tmp/cmdrack-surface/Library/Application Support/CmdRack/plans")
         #expect(isolated.backupsDirURL.path == "/tmp/cmdrack-surface/Library/Application Support/CmdRack/backups")
@@ -369,7 +406,7 @@ struct CoreContractsAndPathsTests {
         )
         #expect(decodedErrEnvelope == errorEnvelope)
 
-        // Tiny budget forces empty list truncation fallback cleanly.
+        // Tiny budget forces empty list truncation fallback cleanly when empty envelope still fits.
         let tinyBudgetData = try ResponseBudgetEnforcer.encodeListWithinBudget(
             items: [String(repeating: "x", count: 400)],
             maxBytes: 256
@@ -377,6 +414,14 @@ struct CoreContractsAndPathsTests {
         let tinyEnvelope = try decoder.decode(CLIResponseEnvelope<[String]>.self, from: tinyBudgetData)
         #expect(tinyEnvelope.truncated == true)
         #expect(tinyEnvelope.data == [])
+
+        // Impossible budget (smaller than empty envelope) must throw rather than violate <= maxBytes.
+        #expect(throws: RackError.self) {
+            _ = try ResponseBudgetEnforcer.encodeListWithinBudget(
+                items: ["a"],
+                maxBytes: 16
+            ) { $0 }
+        }
 
         let proxy = ProxyConfig(
             mode: .manual,

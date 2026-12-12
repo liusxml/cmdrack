@@ -5,10 +5,12 @@ public import Foundation
 public struct AppPaths: Sendable, Equatable {
     public static let defaultHomebrewPrefix = "/opt/homebrew"
     public static let defaultApplicationsPath = "/Applications"
+    public static let defaultSystemEtcBrewEnvPath = "/etc/homebrew/brew.env"
 
     public let homeDirectoryURL: URL
     public let homebrewPrefixURL: URL
     public let defaultApplicationsDirectoryURL: URL
+    public let systemEtcBrewEnvURL: URL
     public let environment: [String: String]
 
     public init(
@@ -18,12 +20,17 @@ public struct AppPaths: Sendable, Equatable {
             fileURLWithPath: AppPaths.defaultApplicationsPath,
             isDirectory: true
         ),
+        systemEtcBrewEnvURL: URL = URL(
+            fileURLWithPath: AppPaths.defaultSystemEtcBrewEnvPath,
+            isDirectory: false
+        ),
         environment: [String: String] = [:]
     ) {
         let normalizedHome = homeDirectoryURL.standardizedFileURL
         self.homeDirectoryURL = normalizedHome
         self.environment = environment
         self.defaultApplicationsDirectoryURL = defaultApplicationsDirectoryURL.standardizedFileURL
+        self.systemEtcBrewEnvURL = systemEtcBrewEnvURL.standardizedFileURL
 
         if let homebrewPrefixURL {
             self.homebrewPrefixURL = homebrewPrefixURL.standardizedFileURL
@@ -61,6 +68,11 @@ public struct AppPaths: Sendable, Equatable {
                 "Applications",
                 isDirectory: true
             ),
+            systemEtcBrewEnvURL:
+                normalizedRoot
+                .appendingPathComponent("etc", isDirectory: true)
+                .appendingPathComponent("homebrew", isDirectory: true)
+                .appendingPathComponent("brew.env", isDirectory: false),
             environment: environment
         )
     }
@@ -147,15 +159,16 @@ public struct AppPaths: Sendable, Equatable {
             .appendingPathComponent("locks", isDirectory: true)
     }
 
-    /// Resolves the authoritative user-level `brew.env` path following Homebrew 7.x precedence:
-    /// `HOMEBREW_USER_CONFIG_HOME` -> `$XDG_CONFIG_HOME/homebrew/brew.env` -> `~/.homebrew/brew.env`.
+    /// Resolves the authoritative user-level `brew.env` path following Homebrew 7.x `bin/brew` precedence:
+    /// `$XDG_CONFIG_HOME/homebrew/brew.env` -> `$HOMEBREW_XDG_CONFIG_HOME/homebrew/brew.env` -> `~/.homebrew/brew.env`.
     public var authoritativeBrewEnvURL: URL {
-        if let userConfigHome = Self.nonEmptyEnv("HOMEBREW_USER_CONFIG_HOME", in: environment) {
-            return Self.expandTilde(userConfigHome, homeDirectoryURL: homeDirectoryURL)
-                .appendingPathComponent("brew.env", isDirectory: false)
-        }
         if let xdgConfigHome = Self.nonEmptyEnv("XDG_CONFIG_HOME", in: environment) {
             return Self.expandTilde(xdgConfigHome, homeDirectoryURL: homeDirectoryURL)
+                .appendingPathComponent("homebrew", isDirectory: true)
+                .appendingPathComponent("brew.env", isDirectory: false)
+        }
+        if let homebrewXdgConfigHome = Self.nonEmptyEnv("HOMEBREW_XDG_CONFIG_HOME", in: environment) {
+            return Self.expandTilde(homebrewXdgConfigHome, homeDirectoryURL: homeDirectoryURL)
                 .appendingPathComponent("homebrew", isDirectory: true)
                 .appendingPathComponent("brew.env", isDirectory: false)
         }
@@ -168,7 +181,7 @@ public struct AppPaths: Sendable, Equatable {
     /// System-level `brew.env` locations checked read-only for override diagnostics.
     public var systemBrewEnvURLs: [URL] {
         [
-            URL(fileURLWithPath: "/etc/homebrew/brew.env", isDirectory: false),
+            systemEtcBrewEnvURL,
             homebrewPrefixURL
                 .appendingPathComponent("etc", isDirectory: true)
                 .appendingPathComponent("homebrew", isDirectory: true)
@@ -320,51 +333,79 @@ public struct AppPaths: Sendable, Equatable {
         return trimmed.isEmpty ? nil : trimmed
     }
 
+    /// Matches Homebrew 7.x `cask/config.rb` (`Homebrew::EnvConfig.cask_opts`):
+    /// only `--appdir=<value>` tokens containing `=` are recognized, and the last assignment wins.
     private static func extractCaskAppDir(from options: String) -> String? {
         let tokens = tokenizeShellWords(options)
-        var index = 0
-        while index < tokens.count {
-            let token = tokens[index]
-            if token == "--appdir" {
-                let nextIndex = index + 1
-                if nextIndex < tokens.count, !tokens[nextIndex].isEmpty {
-                    return tokens[nextIndex]
-                }
-            } else if token.hasPrefix("--appdir=") {
-                let value = String(token.dropFirst("--appdir=".count))
-                if !value.isEmpty {
-                    return value
-                }
+        var resolved: String?
+        for token in tokens where token.hasPrefix("--appdir=") {
+            let value = String(token.dropFirst("--appdir=".count))
+            if !value.isEmpty {
+                resolved = value
             }
-            index += 1
         }
-        return nil
+        return resolved
     }
 
+    /// Tokenizes `HOMEBREW_CASK_OPTS` with Ruby `Shellwords.shellsplit`-compatible quoting and backslash escapes.
     private static func tokenizeShellWords(_ input: String) -> [String] {
         var result: [String] = []
         var current = ""
+        var hasToken = false
         var quote: Character?
+        var escaping = false
 
         for char in input {
+            if escaping {
+                if quote == "\"" {
+                    if char == "\"" || char == "\\" || char == "$" || char == "`" {
+                        current.append(char)
+                    } else if char != "\n" {
+                        current.append("\\")
+                        current.append(char)
+                    }
+                } else if char != "\n" {
+                    current.append(char)
+                }
+                escaping = false
+                hasToken = true
+                continue
+            }
+
             if let activeQuote = quote {
                 if char == activeQuote {
                     quote = nil
+                } else if activeQuote == "\"", char == "\\" {
+                    escaping = true
                 } else {
                     current.append(char)
                 }
+                hasToken = true
+                continue
+            }
+
+            if char == "\\" {
+                escaping = true
+                hasToken = true
             } else if char == "\"" || char == "'" {
                 quote = char
+                hasToken = true
             } else if char.isWhitespace {
-                if !current.isEmpty {
+                if hasToken {
                     result.append(current)
                     current = ""
+                    hasToken = false
                 }
             } else {
                 current.append(char)
+                hasToken = true
             }
         }
-        if !current.isEmpty {
+
+        if escaping {
+            current.append("\\")
+        }
+        if hasToken {
             result.append(current)
         }
         return result

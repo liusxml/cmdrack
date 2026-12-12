@@ -89,6 +89,17 @@ struct UnsafeDarwinBridgeTests {
         let entries = try FileManager.default.contentsOfDirectory(atPath: dir.path)
         #expect(entries == ["secret.env"])
 
+        // Valid 240-byte destination basename must succeed without exceeding Darwin NAME_MAX (255 bytes).
+        let longName = String(repeating: "a", count: 236) + ".env"
+        let longTarget = dir.appendingPathComponent(longName)
+        try UnsafeDarwinBridge.createSecureFileAtomically(
+            atPath: longTarget.path,
+            permissions: 0o600,
+            contents: secondPayload
+        )
+        #expect(UnsafeDarwinBridge.inspectPath(longTarget.path).permissions == 0o600)
+        #expect(try Data(contentsOf: longTarget) == secondPayload)
+
         let invalidTarget = dir.appendingPathComponent("missing-subdir/secret.env")
         #expect(throws: RackError.self) {
             try UnsafeDarwinBridge.createSecureFileAtomically(
@@ -125,11 +136,17 @@ struct UnsafeDarwinBridgeTests {
     func stdioIsolationViaPipes() throws {
         let primaryPipe = try FileDescriptor.pipe()
         let redirectPipe = try FileDescriptor.pipe()
+        var primaryWriteClosed = false
+        var redirectWriteClosed = false
         defer {
             try? primaryPipe.readEnd.close()
-            try? primaryPipe.writeEnd.close()
+            if !primaryWriteClosed {
+                try? primaryPipe.writeEnd.close()
+            }
             try? redirectPipe.readEnd.close()
-            try? redirectPipe.writeEnd.close()
+            if !redirectWriteClosed {
+                try? redirectPipe.writeEnd.close()
+            }
         }
 
         let isolatedFD = try UnsafeDarwinBridge.isolateFileDescriptor(
@@ -137,7 +154,12 @@ struct UnsafeDarwinBridgeTests {
             redirectingTo: redirectPipe.writeEnd,
             minimumDuplicateRawValue: 3
         )
-        defer { try? isolatedFD.close() }
+        var isolatedClosed = false
+        defer {
+            if !isolatedClosed {
+                try? isolatedFD.close()
+            }
+        }
 
         #expect(isolatedFD.rawValue >= 3)
         #expect(try UnsafeDarwinBridge.isCloseOnExecEnabled(for: isolatedFD) == true)
@@ -145,8 +167,11 @@ struct UnsafeDarwinBridgeTests {
         try isolatedFD.writeAll("json-rpc-frame\n".utf8)
         try primaryPipe.writeEnd.writeAll("redirected-stderr\n".utf8)
 
+        isolatedClosed = true
         try isolatedFD.close()
+        primaryWriteClosed = true
         try primaryPipe.writeEnd.close()
+        redirectWriteClosed = true
         try redirectPipe.writeEnd.close()
 
         let primaryHandle = FileHandle(fileDescriptor: primaryPipe.readEnd.rawValue, closeOnDealloc: false)
