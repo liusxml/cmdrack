@@ -76,7 +76,8 @@ targets:
         embed: true
         link: false
         copy:
-          destination: executables
+          destination: wrapper
+          subpath: Contents/Helpers
     settings:
       base:
         INFOPLIST_FILE: App/Info.plist
