@@ -148,10 +148,18 @@ struct MCPServerCommand: AsyncParsableCommand {
             try? isolatedStdout.close()
         }
 
-        let environment = ProcessInfo.processInfo.environment
-        let paths = ReadOnlyRuntimeContext.resolveAppPaths(environment: environment)
+        let (paths, environment) = ReadOnlyRuntimeContext.sanitizedEnvironment(
+            for: ProcessInfo.processInfo.environment
+        )
         let startupLogger = DiagnosticsLogger(processRole: .mcp, category: "mcp", paths: paths)
-        try? startupLogger.rotateMCPAuditLogIfNeeded()
+        do {
+            try startupLogger.rotateMCPAuditLogIfNeeded()
+        } catch {
+            startupLogger.warning("mcp audit rotation failed code=\(error.code)")
+            CLIOutputWriter.writeStandardErrorLine(
+                "[correlation_id=\(startupLogger.correlationID.uuidString.lowercased())] warning: mcp audit rotation failed (\(error.code)): \(error.localizedDescription)"
+            )
+        }
 
         let server = Server(
             name: "cmdrack",
@@ -358,17 +366,24 @@ struct MCPServerCommand: AsyncParsableCommand {
 
         let durationMS = milliseconds(from: startedAt.duration(to: clock.now))
         logger.info("\(summary) ok=\(ok) duration_ms=\(durationMS)")
-        try? logger.appendMCPAuditEntry(
-            MCPLogEntry(
-                correlationID: correlationID,
-                tool: name,
-                ok: ok,
-                durationMS: durationMS,
-                truncated: truncated,
-                summary: summary,
-                errorCode: errorCode
+        do {
+            try logger.appendMCPAuditEntry(
+                MCPLogEntry(
+                    correlationID: correlationID,
+                    tool: name,
+                    ok: ok,
+                    durationMS: durationMS,
+                    truncated: truncated,
+                    summary: summary,
+                    errorCode: errorCode
+                )
             )
-        )
+        } catch {
+            logger.warning("mcp audit write failed code=\(error.code)")
+            CLIOutputWriter.writeStandardErrorLine(
+                "[correlation_id=\(correlationID.uuidString.lowercased())] warning: mcp audit write failed (\(error.code)): \(error.localizedDescription)"
+            )
+        }
 
         return CallTool.Result(
             content: [.text(responseText)],

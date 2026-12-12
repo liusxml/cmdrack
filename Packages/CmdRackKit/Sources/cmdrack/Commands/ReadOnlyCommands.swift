@@ -273,6 +273,8 @@ struct InventoryItemPayload: Codable, Sendable, Equatable {
     let name: String
     let version: String?
     let installedVersions: [String]?
+    let installedVersionsTruncated: Bool?
+    let installedVersionsTotalCount: Int?
     let outdated: Bool?
     let tap: String?
     let scope: String?
@@ -280,12 +282,44 @@ struct InventoryItemPayload: Codable, Sendable, Equatable {
     let caskToken: String?
     let enabled: Bool?
 
+    init(
+        engine: String,
+        kind: String,
+        name: String,
+        version: String?,
+        installedVersions: [String]?,
+        installedVersionsTruncated: Bool? = nil,
+        installedVersionsTotalCount: Int? = nil,
+        outdated: Bool?,
+        tap: String?,
+        scope: String?,
+        targetPath: String?,
+        caskToken: String?,
+        enabled: Bool?
+    ) {
+        self.engine = engine
+        self.kind = kind
+        self.name = name
+        self.version = version
+        self.installedVersions = installedVersions
+        self.installedVersionsTruncated = installedVersionsTruncated
+        self.installedVersionsTotalCount = installedVersionsTotalCount
+        self.outdated = outdated
+        self.tap = tap
+        self.scope = scope
+        self.targetPath = targetPath
+        self.caskToken = caskToken
+        self.enabled = enabled
+    }
+
     enum CodingKeys: String, CodingKey {
         case engine
         case kind
         case name
         case version
         case installedVersions = "installed_versions"
+        case installedVersionsTruncated = "installed_versions_truncated"
+        case installedVersionsTotalCount = "installed_versions_total_count"
         case outdated
         case tap
         case scope
@@ -360,6 +394,7 @@ enum ReadOnlyOperations {
     static let maxDoctorFindingCount = 8
     static let maxVulnsAffectedCount = 12
     static let maxZshConflictCount = 8
+    static let maxInstalledVersionsPerSDK = 20
 
     // MARK: 1. Inspect Environment (`status` / `rack_inspect_env`)
 
@@ -562,8 +597,10 @@ enum ReadOnlyOperations {
         )
 
         var items: [SearchItemPayload] = []
+        var totalMatched = 0
         var degraded = !catalogReady
         var stale = !catalogReady
+        let probeLimit = max(effectiveLimit + 1, maxAllowedLimit + 1)
 
         if catalogReady {
             let syncStates = (try? context.catalogStore.listSyncStates()) ?? []
@@ -581,10 +618,15 @@ enum ReadOnlyOperations {
                 return true
             }
 
-            let brewMatches = try context.catalogStore.search(query: query, limit: effectiveLimit)
+            let brewMatches = try context.catalogStore.search(query: query, limit: probeLimit)
             let vfoxMatches = try context.catalogStore.listVfoxPlugins(query: query)
+            var seenVfoxNames: Set<String> = []
+            let uniqueVfoxMatches = vfoxMatches.filter {
+                seenVfoxNames.insert($0.name.lowercased()).inserted
+            }
+            totalMatched = brewMatches.count + uniqueVfoxMatches.count
 
-            for match in brewMatches {
+            for match in brewMatches.prefix(effectiveLimit) {
                 let record = match.record
                 let cleanDesc = CLIOutputWriter.sanitizeAndRedact(
                     record.desc,
@@ -633,7 +675,7 @@ enum ReadOnlyOperations {
             }
 
             let existingTokens = Set(items.map { "\($0.kind):\($0.token.lowercased())" })
-            for plugin in vfoxMatches where items.count < effectiveLimit {
+            for plugin in uniqueVfoxMatches where items.count < effectiveLimit {
                 let key = "vfox_plugin:\(plugin.name.lowercased())"
                 guard !existingTokens.contains(key) else { continue }
                 let cleanDesc = CLIOutputWriter.sanitizeAndRedact(
@@ -665,14 +707,15 @@ enum ReadOnlyOperations {
             let fallbackItems = await fallbackBrewSearch(
                 context: context,
                 query: query,
-                limit: effectiveLimit
+                limit: probeLimit
             )
-            items.append(contentsOf: fallbackItems)
+            totalMatched = fallbackItems.count
+            items.append(contentsOf: fallbackItems.prefix(effectiveLimit))
         }
 
-        let totalMatched = items.count
         let clampedItems = Array(items.prefix(effectiveLimit))
         let initiallyTruncated = totalMatched > clampedItems.count
+        let echoedQuery = CLIOutputWriter.sanitizeAndRedact(query, maxLength: 120)
 
         let encoded = try ResponseBudgetEnforcer.encodeListWithinBudget(
             items: clampedItems,
@@ -684,7 +727,7 @@ enum ReadOnlyOperations {
             initiallyTruncated: initiallyTruncated
         ) { budgetedItems in
             SearchPayload(
-                query: CredentialRedactor.sanitizeUntrustedText(query, maxLength: 120),
+                query: echoedQuery,
                 queryClassification: queryClassification,
                 totalMatched: totalMatched,
                 items: budgetedItems
@@ -698,7 +741,7 @@ enum ReadOnlyOperations {
         let finalPayload =
             decodedEnvelope?.data
             ?? SearchPayload(
-                query: CredentialRedactor.sanitizeUntrustedText(query, maxLength: 120),
+                query: echoedQuery,
                 queryClassification: queryClassification,
                 totalMatched: totalMatched,
                 items: clampedItems
@@ -706,7 +749,7 @@ enum ReadOnlyOperations {
         let wasTruncated = decodedEnvelope?.truncated ?? initiallyTruncated
 
         let summary =
-            "search query='\(CredentialRedactor.sanitizeUntrustedText(query, maxLength: 40))' matched=\(totalMatched) returned=\(finalPayload.items.count) degraded=\(degraded)"
+            "search query='\(CLIOutputWriter.sanitizeAndRedact(query, maxLength: 40))' matched=\(totalMatched) returned=\(finalPayload.items.count) degraded=\(degraded)"
         return (
             finalPayload,
             EncodedEnvelopeResult(
@@ -770,23 +813,31 @@ enum ReadOnlyOperations {
         let catalogReady = context.databaseManager.isCatalogReady
         let stateReady = context.databaseManager.isStateReady
 
-        var combined: [InventoryItemPayload] = []
+        struct InventoryCandidate {
+            let item: InventoryItemPayload
+            let fullTargetPath: String?
+        }
+
+        var combined: [InventoryCandidate] = []
 
         if scope == .all || scope == .brew {
             for record in installedBrew {
                 combined.append(
-                    InventoryItemPayload(
-                        engine: "brew",
-                        kind: record.kind.rawValue,
-                        name: record.token,
-                        version: record.installedVersion,
-                        installedVersions: nil,
-                        outdated: record.outdated,
-                        tap: record.tap,
-                        scope: nil,
-                        targetPath: nil,
-                        caskToken: nil,
-                        enabled: nil
+                    InventoryCandidate(
+                        item: InventoryItemPayload(
+                            engine: "brew",
+                            kind: record.kind.rawValue,
+                            name: record.token,
+                            version: record.installedVersion,
+                            installedVersions: nil,
+                            outdated: record.outdated,
+                            tap: record.tap,
+                            scope: nil,
+                            targetPath: nil,
+                            caskToken: nil,
+                            enabled: nil
+                        ),
+                        fullTargetPath: nil
                     )
                 )
             }
@@ -795,19 +846,33 @@ enum ReadOnlyOperations {
         if scope == .all || scope == .vfox {
             let sdks = (try? await context.vfoxService.localSDKMatrix()) ?? []
             for sdk in sdks {
+                let sanitizedVersions = sdk.installedVersions.map {
+                    CLIOutputWriter.sanitizeAndRedact($0, maxLength: 40)
+                }
+                let versionsTruncated = sanitizedVersions.count > maxInstalledVersionsPerSDK
+                let cappedVersions =
+                    versionsTruncated
+                    ? Array(sanitizedVersions.prefix(maxInstalledVersionsPerSDK))
+                    : sanitizedVersions
+
                 combined.append(
-                    InventoryItemPayload(
-                        engine: "vfox",
-                        kind: "sdk",
-                        name: sdk.plugin,
-                        version: sdk.activeVersion,
-                        installedVersions: sdk.installedVersions,
-                        outdated: nil,
-                        tap: nil,
-                        scope: sdk.activeScope,
-                        targetPath: nil,
-                        caskToken: nil,
-                        enabled: nil
+                    InventoryCandidate(
+                        item: InventoryItemPayload(
+                            engine: "vfox",
+                            kind: "sdk",
+                            name: sdk.plugin,
+                            version: sdk.activeVersion,
+                            installedVersions: cappedVersions,
+                            installedVersionsTruncated: versionsTruncated ? true : nil,
+                            installedVersionsTotalCount: versionsTruncated ? sanitizedVersions.count : nil,
+                            outdated: nil,
+                            tap: nil,
+                            scope: sdk.activeScope,
+                            targetPath: nil,
+                            caskToken: nil,
+                            enabled: nil
+                        ),
+                        fullTargetPath: nil
                     )
                 )
             }
@@ -816,21 +881,24 @@ enum ReadOnlyOperations {
         if scope == .all || scope == .aliases {
             for alias in aliases {
                 combined.append(
-                    InventoryItemPayload(
-                        engine: "alias",
-                        kind: alias.origin.rawValue,
-                        name: alias.alias,
-                        version: nil,
-                        installedVersions: nil,
-                        outdated: nil,
-                        tap: nil,
-                        scope: nil,
-                        targetPath: CLIOutputWriter.sanitizeAndRedact(
-                            alias.targetPath,
-                            maxLength: maxUntrustedDescLength
+                    InventoryCandidate(
+                        item: InventoryItemPayload(
+                            engine: "alias",
+                            kind: alias.origin.rawValue,
+                            name: alias.alias,
+                            version: nil,
+                            installedVersions: nil,
+                            outdated: nil,
+                            tap: nil,
+                            scope: nil,
+                            targetPath: CLIOutputWriter.sanitizeAndRedact(
+                                alias.targetPath,
+                                maxLength: maxUntrustedDescLength
+                            ),
+                            caskToken: alias.caskToken,
+                            enabled: alias.enabled
                         ),
-                        caskToken: alias.caskToken,
-                        enabled: alias.enabled
+                        fullTargetPath: alias.targetPath
                     )
                 )
             }
@@ -838,23 +906,26 @@ enum ReadOnlyOperations {
 
         let filtered: [InventoryItemPayload]
         if let loweredFilter {
-            filtered = combined.filter { item in
+            filtered = combined.compactMap { candidate in
+                let item = candidate.item
                 if item.name.lowercased().contains(loweredFilter) {
-                    return true
+                    return item
                 }
                 if let caskToken = item.caskToken, caskToken.lowercased().contains(loweredFilter) {
-                    return true
+                    return item
                 }
-                if let targetPath = item.targetPath, targetPath.lowercased().contains(loweredFilter) {
-                    return true
+                if let targetPath = candidate.fullTargetPath ?? item.targetPath,
+                    targetPath.lowercased().contains(loweredFilter)
+                {
+                    return item
                 }
                 if let tap = item.tap, tap.lowercased().contains(loweredFilter) {
-                    return true
+                    return item
                 }
-                return false
+                return nil
             }
         } else {
-            filtered = combined
+            filtered = combined.map(\.item)
         }
 
         let totalCount = filtered.count
@@ -866,11 +937,12 @@ enum ReadOnlyOperations {
             pageItems = []
         }
         let hasMore = (offset + pageItems.count) < totalCount
+        let pageHasCappedVersions = pageItems.contains { $0.installedVersionsTruncated == true }
 
         let degraded: Bool
         switch scope {
         case .all:
-            degraded = !catalogReady && !stateReady
+            degraded = !catalogReady || !stateReady
         case .brew:
             degraded = !catalogReady
         case .vfox:
@@ -879,18 +951,20 @@ enum ReadOnlyOperations {
             degraded = !stateReady
         }
 
-        let cleanFilter = filterText.flatMap {
-            $0.isEmpty ? nil : CredentialRedactor.sanitizeUntrustedText($0, maxLength: 80)
+        let cleanFilter = filterText.flatMap { raw -> String? in
+            guard !raw.isEmpty else { return nil }
+            let sanitized = CLIOutputWriter.sanitizeAndRedact(raw, maxLength: 80)
+            return CLIOutputWriter.truncateToUTF8ByteLimit(sanitized, maxBytes: 240).text
         }
 
-        let encoded = try ResponseBudgetEnforcer.encodeListWithinBudget(
+        var encoded = try ResponseBudgetEnforcer.encodeListWithinBudget(
             items: pageItems,
             maxBytes: ResponseBudgetEnforcer.maxResponseBytes,
             correlationID: context.correlationID,
             stale: !catalogReady,
             catalogReady: catalogReady,
             degraded: degraded,
-            initiallyTruncated: hasMore
+            initiallyTruncated: hasMore || pageHasCappedVersions
         ) { budgetedItems in
             let pageHasMore = (offset + budgetedItems.count) < totalCount
             return InventoryPayload(
@@ -904,10 +978,51 @@ enum ReadOnlyOperations {
             )
         }
 
-        let decodedEnvelope = try? ActionPlan.makeJSONDecoder().decode(
+        var decodedEnvelope = try? ActionPlan.makeJSONDecoder().decode(
             CLIResponseEnvelope<InventoryPayload>.self,
             from: encoded
         )
+
+        // Pagination forward-progress guard: never emit `items: []` with `has_more: true`
+        // when the requested page was non-empty (which would trap clients in an infinite offset loop).
+        if !pageItems.isEmpty, (decodedEnvelope?.data?.items.isEmpty ?? true) {
+            let compactedFirst = compactInventoryItem(pageItems[0])
+            let compactPayload = InventoryPayload(
+                scope: scope,
+                filter: cleanFilter,
+                offset: offset,
+                limit: effectiveLimit,
+                totalCount: totalCount,
+                hasMore: (offset + 1) < totalCount,
+                items: [compactedFirst]
+            )
+            let compactEnvelope = CLIResponseEnvelope(
+                ok: true,
+                correlationID: context.correlationID,
+                stale: !catalogReady,
+                catalogReady: catalogReady,
+                degraded: degraded,
+                truncated: true,
+                data: compactPayload,
+                error: nil
+            )
+            let compactData: Data
+            do {
+                compactData = try ActionPlan.makeJSONEncoder().encode(compactEnvelope)
+            } catch {
+                throw RackError.jsonDecodeFailed(source: "InventoryPayload", detail: error.localizedDescription)
+            }
+            guard compactData.count <= ResponseBudgetEnforcer.maxResponseBytes else {
+                throw RackError.jsonDecodeFailed(
+                    source: "InventoryPayload",
+                    detail:
+                        "Inventory item at offset \(offset) exceeds maximum response budget of \(ResponseBudgetEnforcer.maxResponseBytes) bytes."
+                )
+            }
+            encoded = compactData
+            decodedEnvelope = compactEnvelope
+        }
+
         let finalPayload =
             decodedEnvelope?.data
             ?? InventoryPayload(
@@ -919,7 +1034,7 @@ enum ReadOnlyOperations {
                 hasMore: hasMore,
                 items: pageItems
             )
-        let wasTruncated = decodedEnvelope?.truncated ?? hasMore
+        let wasTruncated = decodedEnvelope?.truncated ?? (hasMore || pageHasCappedVersions)
         let summary =
             "inventory scope=\(scope.rawValue) total=\(totalCount) returned=\(finalPayload.items.count) degraded=\(degraded)"
 
@@ -1332,6 +1447,26 @@ enum ReadOnlyOperations {
         return items
     }
 
+    private static func compactInventoryItem(_ item: InventoryItemPayload) -> InventoryItemPayload {
+        let hadVersions = !(item.installedVersions?.isEmpty ?? true)
+        let totalVersionCount = item.installedVersionsTotalCount ?? item.installedVersions?.count
+        return InventoryItemPayload(
+            engine: item.engine,
+            kind: item.kind,
+            name: CLIOutputWriter.truncateToUTF8ByteLimit(item.name, maxBytes: 120).text,
+            version: item.version.map { CLIOutputWriter.truncateToUTF8ByteLimit($0, maxBytes: 40).text },
+            installedVersions: nil,
+            installedVersionsTruncated: hadVersions ? true : item.installedVersionsTruncated,
+            installedVersionsTotalCount: hadVersions ? totalVersionCount : item.installedVersionsTotalCount,
+            outdated: item.outdated,
+            tap: item.tap.map { CLIOutputWriter.truncateToUTF8ByteLimit($0, maxBytes: 80).text },
+            scope: item.scope.map { CLIOutputWriter.truncateToUTF8ByteLimit($0, maxBytes: 40).text },
+            targetPath: item.targetPath.map { CLIOutputWriter.truncateToUTF8ByteLimit($0, maxBytes: 120).text },
+            caskToken: item.caskToken.map { CLIOutputWriter.truncateToUTF8ByteLimit($0, maxBytes: 80).text },
+            enabled: item.enabled
+        )
+    }
+
     private static func suggestedCLICommand(for operation: PlanOperation, isCask: Bool) -> String {
         switch operation.engine {
         case .brew:
@@ -1356,8 +1491,9 @@ enum ReadOnlyOperations {
             case .uninstall:
                 return "vfox uninstall \(sdkSpec)"
             case .switchSDK:
-                if operation.projectPath != nil {
-                    return "vfox use -p \(sdkSpec)"
+                if let projectPath = operation.projectPath {
+                    let quotedPath = ShellConfigStore.posixSingleQuoted(projectPath)
+                    return "cd \(quotedPath) && vfox use -p \(sdkSpec)"
                 }
                 return "vfox use -g \(sdkSpec)"
             }

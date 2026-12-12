@@ -1,6 +1,8 @@
+import Darwin
 import Foundation
 import RackCore
 import Testing
+import os
 
 // MARK: - Test Harness & Isolated Fixture Helpers
 
@@ -88,10 +90,30 @@ private enum CLITestHarness {
         return env
     }
 
+    static let defaultCLITimeoutSeconds: TimeInterval = 15.0
+    static let defaultMCPRequestTimeoutSeconds: TimeInterval = 15.0
+    static let defaultMCPCloseTimeoutSeconds: TimeInterval = 10.0
+
+    static func terminateAndReap(
+        _ process: Process,
+        exitGroup: DispatchGroup,
+        graceSeconds: TimeInterval = 1.5
+    ) {
+        if process.isRunning {
+            process.terminate()
+            if exitGroup.wait(timeout: .now() + graceSeconds) == .timedOut, process.isRunning {
+                _ = Darwin.kill(process.processIdentifier, SIGKILL)
+                _ = exitGroup.wait(timeout: .now() + graceSeconds)
+            }
+        }
+        process.waitUntilExit()
+    }
+
     static func runCLI(
         arguments: [String],
         root: URL,
-        extraEnv: [String: String] = [:]
+        extraEnv: [String: String] = [:],
+        timeoutSeconds: TimeInterval = CLITestHarness.defaultCLITimeoutSeconds
     ) throws -> CLIRunResult {
         let binaryURL = try locateCmdRackBinary()
         let process = Process()
@@ -105,34 +127,78 @@ private enum CLITestHarness {
         process.standardError = stderrPipe
         process.standardInput = FileHandle.nullDevice
 
-        try process.run()
-
-        // Drain stdout and stderr concurrently to avoid pipe buffer deadlocks.
-        final class DataBox: @unchecked Sendable {
-            var data = Data()
+        let exitGroup = DispatchGroup()
+        exitGroup.enter()
+        process.terminationHandler = { _ in
+            exitGroup.leave()
         }
-        let stdoutBox = DataBox()
-        let stderrBox = DataBox()
-        let group = DispatchGroup()
 
-        group.enter()
-        DispatchQueue.global(qos: .userInitiated).async {
-            stdoutBox.data = stdoutPipe.fileHandleForReading.readDataToEndOfFile()
-            group.leave()
+        do {
+            try process.run()
+        } catch {
+            exitGroup.leave()
+            throw error
         }
-        group.enter()
+
+        // Drain stdout and stderr concurrently into lock-protected buffers so pipes can never deadlock
+        // and partial diagnostics are available even on timeout.
+        let stdoutLock = OSAllocatedUnfairLock(initialState: Data())
+        let stderrLock = OSAllocatedUnfairLock(initialState: Data())
+        let ioGroup = DispatchGroup()
+
+        let stdoutHandle = stdoutPipe.fileHandleForReading
+        let stderrHandle = stderrPipe.fileHandleForReading
+
+        ioGroup.enter()
         DispatchQueue.global(qos: .userInitiated).async {
-            stderrBox.data = stderrPipe.fileHandleForReading.readDataToEndOfFile()
-            group.leave()
+            defer { ioGroup.leave() }
+            while true {
+                let chunk = stdoutHandle.availableData
+                if chunk.isEmpty { break }
+                stdoutLock.withLock { $0.append(chunk) }
+            }
+        }
+
+        ioGroup.enter()
+        DispatchQueue.global(qos: .userInitiated).async {
+            defer { ioGroup.leave() }
+            while true {
+                let chunk = stderrHandle.availableData
+                if chunk.isEmpty { break }
+                stderrLock.withLock { $0.append(chunk) }
+            }
+        }
+
+        if exitGroup.wait(timeout: .now() + timeoutSeconds) == .timedOut {
+            terminateAndReap(process, exitGroup: exitGroup)
+            _ = ioGroup.wait(timeout: .now() + 2.0)
+            let partialStdout = String(decoding: stdoutLock.withLock { $0 }, as: UTF8.self)
+            let partialStderr = String(decoding: stderrLock.withLock { $0 }, as: UTF8.self)
+            throw RackError.ioError(
+                path: binaryURL.path,
+                detail:
+                    "CLI command [\(arguments.joined(separator: " "))] timed out after \(timeoutSeconds)s. "
+                    + "stdout=\(partialStdout.prefix(200)) stderr=\(partialStderr.prefix(400))"
+            )
         }
 
         process.waitUntilExit()
-        group.wait()
+        if ioGroup.wait(timeout: .now() + 5.0) == .timedOut {
+            let partialStdout = String(decoding: stdoutLock.withLock { $0 }, as: UTF8.self)
+            let partialStderr = String(decoding: stderrLock.withLock { $0 }, as: UTF8.self)
+            throw RackError.ioError(
+                path: binaryURL.path,
+                detail:
+                    "CLI command [\(arguments.joined(separator: " "))] exited (\(process.terminationStatus)) "
+                    + "but stdout/stderr pipes did not close within 5s. "
+                    + "stdout=\(partialStdout.prefix(200)) stderr=\(partialStderr.prefix(400))"
+            )
+        }
 
         return CLIRunResult(
             exitCode: process.terminationStatus,
-            stdout: stdoutBox.data,
-            stderr: stderrBox.data
+            stdout: stdoutLock.withLock { $0 },
+            stderr: stderrLock.withLock { $0 }
         )
     }
 
@@ -497,13 +563,111 @@ private enum CLITestHarness {
     }
 }
 
-/// Interactive line-delimited JSON-RPC 2.0 client talking to a spawned `cmdrack mcp-server` process.
+/// Thread-safe line-buffered stream fed concurrently by a background reader thread,
+/// supporting bounded deadlines and preserving unread buffered bytes for final purity assertions.
+private final class StdoutStreamBuffer: Sendable {
+    private struct State {
+        var buffer = Data()
+        var eof = false
+    }
+
+    enum LineReadResult: Sendable {
+        case line(Data)
+        case eof(trailing: Data)
+        case timedOut(buffered: Data)
+    }
+
+    private let state = OSAllocatedUnfairLock(initialState: State())
+    private let wakeup = DispatchSemaphore(value: 0)
+
+    func append(_ chunk: Data) {
+        guard !chunk.isEmpty else { return }
+        state.withLock { $0.buffer.append(chunk) }
+        wakeup.signal()
+    }
+
+    func markEOF() {
+        state.withLock { $0.eof = true }
+        wakeup.signal()
+    }
+
+    func readNextLine(timeoutSeconds: TimeInterval) -> LineReadResult {
+        let newline: UInt8 = 0x0A
+        let deadline = Date().addingTimeInterval(timeoutSeconds)
+        while true {
+            enum Step {
+                case line(Data)
+                case eof(Data)
+                case wait
+            }
+            let step = state.withLock { s -> Step in
+                if let newlineIndex = s.buffer.firstIndex(of: newline) {
+                    let line = Data(s.buffer[..<newlineIndex])
+                    s.buffer = Data(s.buffer[s.buffer.index(after: newlineIndex)...])
+                    return .line(line)
+                }
+                if s.eof {
+                    let trailing = s.buffer
+                    s.buffer.removeAll(keepingCapacity: false)
+                    return .eof(trailing)
+                }
+                return .wait
+            }
+            switch step {
+            case .line(let line):
+                return .line(line)
+            case .eof(let trailing):
+                return .eof(trailing: trailing)
+            case .wait:
+                let remaining = deadline.timeIntervalSinceNow
+                if remaining <= 0 {
+                    let snapshot = state.withLock { $0.buffer }
+                    return .timedOut(buffered: snapshot)
+                }
+                _ = wakeup.wait(timeout: .now() + remaining)
+            }
+        }
+    }
+
+    /// Waits up to `timeoutSeconds` for EOF and returns all unread bytes (both previously buffered
+    /// bytes and any trailing bytes delivered before EOF).
+    func drainRemaining(timeoutSeconds: TimeInterval) -> (data: Data, reachedEOF: Bool) {
+        let deadline = Date().addingTimeInterval(timeoutSeconds)
+        while true {
+            let (isEOF, trailing) = state.withLock { s -> (Bool, Data) in
+                if s.eof {
+                    let remaining = s.buffer
+                    s.buffer.removeAll(keepingCapacity: false)
+                    return (true, remaining)
+                }
+                return (false, Data())
+            }
+            if isEOF {
+                return (trailing, true)
+            }
+            let remaining = deadline.timeIntervalSinceNow
+            if remaining <= 0 {
+                let partial = state.withLock { s -> Data in
+                    let buffered = s.buffer
+                    s.buffer.removeAll(keepingCapacity: false)
+                    return buffered
+                }
+                return (partial, false)
+            }
+            _ = wakeup.wait(timeout: .now() + remaining)
+        }
+    }
+}
+
+/// Interactive line-delimited JSON-RPC 2.0 client talking to a spawned `cmdrack mcp-server` process
+/// with concurrent stdout/stderr draining and bounded request/shutdown deadlines.
 private final class MCPStdioSession {
     private let process: Process
     private let stdinHandle: FileHandle
-    private let stdoutHandle: FileHandle
-    private let stderrHandle: FileHandle
-    private var readBuffer = Data()
+    private let exitGroup: DispatchGroup
+    private let stdoutStream = StdoutStreamBuffer()
+    private let stderrLock = OSAllocatedUnfairLock(initialState: Data())
+    private let stderrGroup = DispatchGroup()
     private(set) var rawStdoutLines: [Data] = []
     private var isClosed = false
 
@@ -521,11 +685,51 @@ private final class MCPStdioSession {
         process.standardOutput = stdoutPipe
         process.standardError = stderrPipe
 
-        try process.run()
+        let exitGroup = DispatchGroup()
+        exitGroup.enter()
+        process.terminationHandler = { _ in
+            exitGroup.leave()
+        }
+
+        do {
+            try process.run()
+        } catch {
+            exitGroup.leave()
+            throw error
+        }
+
         self.process = process
         self.stdinHandle = stdinPipe.fileHandleForWriting
-        self.stdoutHandle = stdoutPipe.fileHandleForReading
-        self.stderrHandle = stderrPipe.fileHandleForReading
+        self.exitGroup = exitGroup
+
+        // Drain stdout concurrently into `stdoutStream` so line reads support bounded deadlines
+        // and unread buffered bytes are preserved for final stdout purity checks.
+        let stdoutHandle = stdoutPipe.fileHandleForReading
+        let stream = self.stdoutStream
+        DispatchQueue.global(qos: .userInitiated).async {
+            while true {
+                let chunk = stdoutHandle.availableData
+                if chunk.isEmpty {
+                    stream.markEOF()
+                    break
+                }
+                stream.append(chunk)
+            }
+        }
+
+        // Drain stderr concurrently while the child runs so verbose warnings never fill the pipe buffer.
+        let stderrHandle = stderrPipe.fileHandleForReading
+        let stderrBuffer = self.stderrLock
+        let stderrDone = self.stderrGroup
+        stderrDone.enter()
+        DispatchQueue.global(qos: .userInitiated).async {
+            defer { stderrDone.leave() }
+            while true {
+                let chunk = stderrHandle.availableData
+                if chunk.isEmpty { break }
+                stderrBuffer.withLock { $0.append(chunk) }
+            }
+        }
     }
 
     func sendNotification(method: String, params: [String: Any]? = nil) throws {
@@ -539,9 +743,12 @@ private final class MCPStdioSession {
         try writeJSONLine(payload)
     }
 
-    func sendRequest(id: Int, method: String, params: [String: Any] = [:]) throws -> (
-        rawLine: Data, json: [String: Any]
-    ) {
+    func sendRequest(
+        id: Int,
+        method: String,
+        params: [String: Any] = [:],
+        timeoutSeconds: TimeInterval = CLITestHarness.defaultMCPRequestTimeoutSeconds
+    ) throws -> (rawLine: Data, json: [String: Any]) {
         let payload: [String: Any] = [
             "jsonrpc": "2.0",
             "id": id,
@@ -549,13 +756,38 @@ private final class MCPStdioSession {
             "params": params,
         ]
         try writeJSONLine(payload)
-        let line = try readNextLine()
-        rawStdoutLines.append(line)
-        let json = try CLITestHarness.parseJSONObject(line)
-        return (line, json)
+
+        switch stdoutStream.readNextLine(timeoutSeconds: timeoutSeconds) {
+        case .line(let line):
+            rawStdoutLines.append(line)
+            let json = try CLITestHarness.parseJSONObject(line)
+            return (line, json)
+        case .eof(let trailing):
+            abortAndReap()
+            let stderrText = String(decoding: stderrLock.withLock { $0 }, as: UTF8.self)
+            let trailingText = String(decoding: trailing, as: UTF8.self)
+            throw RackError.ioError(
+                path: "mcp-stdout",
+                detail:
+                    "Unexpected EOF waiting for response to \(method) (id=\(id)). "
+                    + "trailingStdout=\(trailingText.prefix(200)) stderr=\(stderrText.prefix(400))"
+            )
+        case .timedOut(let buffered):
+            abortAndReap()
+            let stderrText = String(decoding: stderrLock.withLock { $0 }, as: UTF8.self)
+            let bufferedText = String(decoding: buffered, as: UTF8.self)
+            throw RackError.ioError(
+                path: "mcp-stdout",
+                detail:
+                    "Timed out after \(timeoutSeconds)s waiting for response to \(method) (id=\(id)). "
+                    + "bufferedStdout=\(bufferedText.prefix(200)) stderr=\(stderrText.prefix(400))"
+            )
+        }
     }
 
-    func initializeHandshake() throws -> [String: Any] {
+    func initializeHandshake(
+        timeoutSeconds: TimeInterval = CLITestHarness.defaultMCPRequestTimeoutSeconds
+    ) throws -> [String: Any] {
         let (_, initResp) = try sendRequest(
             id: 1,
             method: "initialize",
@@ -563,22 +795,53 @@ private final class MCPStdioSession {
                 "protocolVersion": "2025-11-25",
                 "capabilities": [:],
                 "clientInfo": ["name": "cmdrack-test-client", "version": "1.0.0"],
-            ]
+            ],
+            timeoutSeconds: timeoutSeconds
         )
         try sendNotification(method: "notifications/initialized")
         return initResp
     }
 
     @discardableResult
-    func closeAndWait() -> (exitCode: Int32, remainingStdout: Data, stderr: Data) {
+    func closeAndWait(
+        timeoutSeconds: TimeInterval = CLITestHarness.defaultMCPCloseTimeoutSeconds
+    ) throws -> (exitCode: Int32, remainingStdout: Data, stderr: Data) {
         if !isClosed {
             isClosed = true
             try? stdinHandle.close()
         }
-        let remainingStdout = stdoutHandle.readDataToEndOfFile()
-        let stderr = stderrHandle.readDataToEndOfFile()
+
+        if exitGroup.wait(timeout: .now() + timeoutSeconds) == .timedOut {
+            CLITestHarness.terminateAndReap(process, exitGroup: exitGroup)
+            let (remainingStdout, _) = stdoutStream.drainRemaining(timeoutSeconds: 2.0)
+            _ = stderrGroup.wait(timeout: .now() + 2.0)
+            let stderrText = String(decoding: stderrLock.withLock { $0 }, as: UTF8.self)
+            let stdoutText = String(decoding: remainingStdout, as: UTF8.self)
+            throw RackError.ioError(
+                path: "mcp-server",
+                detail:
+                    "MCP server did not exit within \(timeoutSeconds)s after closing stdin. "
+                    + "remainingStdout=\(stdoutText.prefix(200)) stderr=\(stderrText.prefix(400))"
+            )
+        }
+
         process.waitUntilExit()
-        return (process.terminationStatus, remainingStdout, stderr)
+        let (remainingStdout, stdoutReachedEOF) = stdoutStream.drainRemaining(timeoutSeconds: 3.0)
+        let stderrReachedEOF = stderrGroup.wait(timeout: .now() + 3.0) == .success
+        let stderrData = stderrLock.withLock { $0 }
+
+        if !stdoutReachedEOF || !stderrReachedEOF {
+            let stderrText = String(decoding: stderrData, as: UTF8.self)
+            throw RackError.ioError(
+                path: "mcp-server",
+                detail:
+                    "MCP server exited (\(process.terminationStatus)) but pipes did not reach EOF "
+                    + "(stdoutEOF=\(stdoutReachedEOF), stderrEOF=\(stderrReachedEOF)). "
+                    + "stderr=\(stderrText.prefix(400))"
+            )
+        }
+
+        return (process.terminationStatus, remainingStdout, stderrData)
     }
 
     deinit {
@@ -586,31 +849,23 @@ private final class MCPStdioSession {
             try? stdinHandle.close()
         }
         if process.isRunning {
-            process.terminate()
-            process.waitUntilExit()
+            CLITestHarness.terminateAndReap(process, exitGroup: exitGroup)
         }
+    }
+
+    private func abortAndReap() {
+        if !isClosed {
+            isClosed = true
+            try? stdinHandle.close()
+        }
+        CLITestHarness.terminateAndReap(process, exitGroup: exitGroup)
+        _ = stderrGroup.wait(timeout: .now() + 2.0)
     }
 
     private func writeJSONLine(_ object: [String: Any]) throws {
         var data = try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
         data.append(0x0A)
         try stdinHandle.write(contentsOf: data)
-    }
-
-    private func readNextLine() throws -> Data {
-        let newline: UInt8 = 0x0A
-        while true {
-            if let newlineIndex = readBuffer.firstIndex(of: newline) {
-                let line = Data(readBuffer[..<newlineIndex])
-                readBuffer = Data(readBuffer[readBuffer.index(after: newlineIndex)...])
-                return line
-            }
-            let chunk = stdoutHandle.availableData
-            if chunk.isEmpty {
-                throw RackError.ioError(path: "mcp-stdout", detail: "Unexpected EOF before JSON-RPC response line.")
-            }
-            readBuffer.append(chunk)
-        }
     }
 }
 
@@ -849,17 +1104,20 @@ struct CmdRackCLICommandTests {
         )
         #expect(consumed.operations[2] == PlanOperation(engine: .brew, action: .install, target: "coteditor"))
 
-        // 2. switch-sdk plan with --version and --project (human-readable output too).
+        // 2. switch-sdk plan with --version and --project (including spaces & single quotes).
+        let quotedProjectDir = root.appendingPathComponent("proj 'demo' dir", isDirectory: true)
         let switchResult = try CLITestHarness.runCLI(
             arguments: [
                 "plan", "--action", "switch-sdk", "--target", "python",
-                "--version", "3.13.2", "--project", root.path,
+                "--version", "3.13.2", "--project", quotedProjectDir.path,
             ],
             root: root
         )
         #expect(switchResult.exitCode == CLIExitCode.success.rawValue)
         #expect(switchResult.stdoutString.contains("cmdrack://review-plan/"))
-        #expect(switchResult.stdoutString.contains("vfox use -p python@3.13.2"))
+        let expectedSwitchCLI =
+            "cd \(ShellConfigStore.posixSingleQuoted(quotedProjectDir.path)) && vfox use -p python@3.13.2"
+        #expect(switchResult.stdoutString.contains(expectedSwitchCLI))
 
         // 3. Invalid / empty targets and invalid actions -> exit code 2 + JSON error envelope.
         let emptyTarget = try CLITestHarness.runCLI(
@@ -1149,7 +1407,7 @@ struct MCPProtocolTests {
         let rpcError = try #require(resourcesResp["error"] as? [String: Any])
         #expect(rpcError["code"] as? Int == -32601)
 
-        let outcome = session.closeAndWait()
+        let outcome = try session.closeAndWait()
         #expect(outcome.exitCode == 0)
         #expect(outcome.remainingStdout.isEmpty)
         for line in session.rawStdoutLines {
@@ -1231,7 +1489,7 @@ struct MCPProtocolTests {
         #expect(invalidPlanPayload["ok"] as? Bool == false)
         #expect((invalidPlanPayload["error"] as? [String: Any])?["code"] as? String == "invalid_target")
 
-        let outcome = session.closeAndWait()
+        let outcome = try session.closeAndWait()
         #expect(outcome.exitCode == 0)
         #expect(outcome.remainingStdout.isEmpty)
 
@@ -1411,7 +1669,7 @@ struct MCPProtocolTests {
         let missingQueryPayload = try extractToolEnvelope(from: missingQueryResp, expectError: true)
         #expect(missingQueryPayload["ok"] as? Bool == false)
 
-        let outcome = session.closeAndWait()
+        let outcome = try session.closeAndWait()
         #expect(outcome.exitCode == 0)
         #expect(outcome.remainingStdout.isEmpty)
 
@@ -1508,9 +1766,524 @@ struct MCPProtocolTests {
         #expect(corruptEnvelope["ok"] as? Bool == false)
         #expect((corruptEnvelope["error"] as? [String: Any])?["code"] as? String == "database_error")
 
-        let outcome = session.closeAndWait()
+        let outcome = try session.closeAndWait()
         #expect(outcome.exitCode == 0)
         #expect(outcome.remainingStdout.isEmpty)
+    }
+
+    // MARK: - CodeRabbit PR #8 Regression Tests
+
+    @Test("CMDRACK_TEST_ROOT strips host HOMEBREW_PREFIX overrides while honoring overrides inside test root")
+    func isolatedRootStripsHostPrefixAndHonorsInRootPrefix() throws {
+        let root = try CLITestHarness.makeIsolatedRoot(prefix: "cli-isolated-env")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        // 1. Inherited host prefix / XDG / VFOX / ZDOTDIR / CASK_OPTS pointing outside root must be ignored.
+        let hostOverrideResult = try CLITestHarness.runCLI(
+            arguments: ["status", "--json"],
+            root: root,
+            extraEnv: [
+                "HOMEBREW_PREFIX": "/opt/homebrew",
+                "HOMEBREW_CELLAR": "/opt/homebrew/Cellar",
+                "HOMEBREW_REPOSITORY": "/opt/homebrew",
+                "XDG_CONFIG_HOME": "/etc",
+                "HOMEBREW_XDG_CONFIG_HOME": "/etc",
+                "VFOX_HOME": "/opt/vfox",
+                "ZDOTDIR": "/etc",
+                "HOMEBREW_CASK_OPTS": "--appdir=/Applications",
+            ]
+        )
+        #expect(hostOverrideResult.exitCode == CLIExitCode.success.rawValue)
+        let hostJSON = try CLITestHarness.parseJSONObject(hostOverrideResult.stdout)
+        let hostData = try #require(hostJSON["data"] as? [String: Any])
+        let hostBrew = try #require(hostData["homebrew"] as? [String: Any])
+        #expect(hostBrew["status"] as? String == HomebrewProbeStatus.notInstalled.rawValue)
+
+        // 2. Custom HOMEBREW_PREFIX located inside test root MUST be honored.
+        let customPrefix = root.appendingPathComponent("custom-homebrew", isDirectory: true)
+        let customPaths = AppPaths.isolated(
+            root: root,
+            environment: ["HOMEBREW_PREFIX": customPrefix.path]
+        )
+        try CLITestHarness.installFakeEngineBinaries(paths: customPaths)
+
+        let inRootResult = try CLITestHarness.runCLI(
+            arguments: ["status", "--json"],
+            root: root,
+            extraEnv: ["HOMEBREW_PREFIX": customPrefix.path]
+        )
+        #expect(inRootResult.exitCode == CLIExitCode.success.rawValue)
+        let inRootJSON = try CLITestHarness.parseJSONObject(inRootResult.stdout)
+        let inRootData = try #require(inRootJSON["data"] as? [String: Any])
+        let inRootBrew = try #require(inRootData["homebrew"] as? [String: Any])
+        #expect(inRootBrew["status"] as? String == HomebrewProbeStatus.ready.rawValue)
+        #expect(inRootBrew["version"] as? String == "7.0.21")
+    }
+
+    @Test(
+        "human stderr sanitizes control chars/secrets and oversized combining-mark error preserves CLIResponseEnvelope")
+    func stderrSanitizationAndOversizedErrorEnvelope() throws {
+        let root = try CLITestHarness.makeIsolatedRoot(prefix: "cli-err-safety")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        // 1. Human-readable stderr error strips ANSI, BEL, bidi, embedded newlines, and redacts secrets.
+        let taintedAction = "bad\u{1B}[31m\u{0007}\u{202E}\ninjected ghp_StderrSecret123456"
+        let humanErr = try CLITestHarness.runCLI(
+            arguments: ["plan", "--action", taintedAction, "--target", "jq"],
+            root: root
+        )
+        #expect(humanErr.exitCode == CLIExitCode.validationError.rawValue)
+        #expect(!humanErr.stderrString.contains("ghp_StderrSecret123456"))
+        #expect(!humanErr.stderrString.contains("\u{1B}"))
+        #expect(!humanErr.stderrString.contains("\u{0007}"))
+        #expect(!humanErr.stderrString.contains("\u{202E}"))
+        let stderrLines = humanErr.stderrString.split(separator: "\n", omittingEmptySubsequences: true)
+        #expect(stderrLines.count == 2)
+        #expect(stderrLines[0].hasPrefix("error [invalid_action]: "))
+        #expect(stderrLines[1].hasPrefix("hint: "))
+
+        // 2. Oversized combining-mark flood on rejected --action preserves full valid CLIResponseEnvelope.
+        let combiningFlood = "a" + String(repeating: "\u{0301}", count: 5_000)
+        let oversizedErr = try CLITestHarness.runCLI(
+            arguments: ["plan", "--action", combiningFlood, "--target", "jq", "--json"],
+            root: root
+        )
+        #expect(oversizedErr.exitCode == CLIExitCode.validationError.rawValue)
+        #expect(oversizedErr.stdout.count <= CLITestHarness.maxEnvelopeBytes)
+        let errJSON = try CLITestHarness.parseJSONObject(oversizedErr.stdout)
+        #expect(errJSON["ok"] as? Bool == false)
+        #expect(errJSON["truncated"] as? Bool == true)
+        #expect((errJSON["correlation_id"] as? String)?.isEmpty == false)
+        #expect(errJSON["stale"] as? Bool != nil)
+        #expect(errJSON["catalog_ready"] as? Bool != nil)
+        #expect(errJSON["degraded"] as? Bool != nil)
+        let errObj = try #require(errJSON["error"] as? [String: Any])
+        #expect(errObj["code"] as? String == "invalid_action")
+        #expect((errObj["message"] as? String)?.isEmpty == false)
+    }
+
+    @Test("search reports accurate total_matched/truncated under limit=1 and redacts echoed queries")
+    func searchLimitedTruncationAndRedactedEcho() throws {
+        let root = try CLITestHarness.makeIsolatedRoot(prefix: "cli-search-reg")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let extraRecords = [
+            BrewCatalogRecord(
+                kind: .formula,
+                token: "jq-extra",
+                fullName: "jq-extra",
+                displayName: "jq-extra",
+                desc: "Extra JSON query helper.",
+                version: "1.0.0",
+                tap: "homebrew/core"
+            )
+        ]
+        let paths = try CLITestHarness.createPopulatedFixture(root: root, extraBrewRecords: extraRecords)
+
+        // 1. CLI search with --limit 1 against 2 matching rows reports total_matched >= 2 and truncated == true.
+        let limitedCLI = try CLITestHarness.runCLI(
+            arguments: ["search", "jq", "--limit", "1", "--json"],
+            root: root
+        )
+        #expect(limitedCLI.exitCode == CLIExitCode.success.rawValue)
+        let limitedJSON = try CLITestHarness.parseJSONObject(limitedCLI.stdout)
+        #expect(limitedJSON["truncated"] as? Bool == true)
+        let limitedData = try #require(limitedJSON["data"] as? [String: Any])
+        let limitedItems = try #require(limitedData["items"] as? [[String: Any]])
+        #expect(limitedItems.count == 1)
+        #expect((limitedData["total_matched"] as? Int ?? 0) >= 2)
+
+        // 2. CLI search redacts secrets echoed in data.query.
+        let secretQuery = "https://alice:s3cr3t@proxy.local ghp_QuerySecret987654"
+        let secretSearch = try CLITestHarness.runCLI(
+            arguments: ["search", secretQuery, "--json"],
+            root: root
+        )
+        #expect(secretSearch.exitCode == CLIExitCode.success.rawValue)
+        #expect(!secretSearch.stdoutString.contains("s3cr3t"))
+        #expect(!secretSearch.stdoutString.contains("ghp_QuerySecret987654"))
+        let secretJSON = try CLITestHarness.parseJSONObject(secretSearch.stdout)
+        let secretData = try #require(secretJSON["data"] as? [String: Any])
+        let echoedQuery = try #require(secretData["query"] as? String)
+        #expect(echoedQuery.contains("[REDACTED]"))
+        #expect(echoedQuery.contains("***:***@"))
+
+        // 3. Cold-start fallback brew search with --limit 1 against 3 returned items reports truncated == true.
+        let coldRoot = try CLITestHarness.makeIsolatedRoot(prefix: "cli-search-cold-limit")
+        defer { try? FileManager.default.removeItem(at: coldRoot) }
+        try CLITestHarness.installFakeEngineBinaries(paths: AppPaths.isolated(root: coldRoot))
+        let coldLimited = try CLITestHarness.runCLI(
+            arguments: ["search", "jq", "--limit", "1", "--json"],
+            root: coldRoot
+        )
+        #expect(coldLimited.exitCode == CLIExitCode.success.rawValue)
+        let coldJSON = try CLITestHarness.parseJSONObject(coldLimited.stdout)
+        #expect(coldJSON["truncated"] as? Bool == true)
+        let coldData = try #require(coldJSON["data"] as? [String: Any])
+        #expect((coldData["items"] as? [[String: Any]])?.count == 1)
+        #expect(coldData["total_matched"] as? Int == 3)
+
+        // 4. MCP search also reports truncated == true under limit=1 and redacts echoed query + mcp.jsonl.
+        let session = try MCPStdioSession(root: root)
+        _ = try session.initializeHandshake()
+        let (_, mcpLimitedResp) = try session.sendRequest(
+            id: 60,
+            method: "tools/call",
+            params: ["name": "rack_search_and_classify", "arguments": ["query": "node", "limit": 1]]
+        )
+        let mcpLimited = try extractToolEnvelope(from: mcpLimitedResp, expectError: false)
+        #expect(mcpLimited["truncated"] as? Bool == true)
+        let mcpLimitedData = try #require(mcpLimited["data"] as? [String: Any])
+        #expect((mcpLimitedData["items"] as? [[String: Any]])?.count == 1)
+        #expect((mcpLimitedData["total_matched"] as? Int ?? 0) >= 2)
+
+        let (_, mcpSecretResp) = try session.sendRequest(
+            id: 61,
+            method: "tools/call",
+            params: ["name": "rack_search_and_classify", "arguments": ["query": "ghp_MCPSearchSecret321"]]
+        )
+        let mcpSecret = try extractToolEnvelope(from: mcpSecretResp, expectError: false)
+        let mcpSecretQuery = try #require((mcpSecret["data"] as? [String: Any])?["query"] as? String)
+        #expect(!mcpSecretQuery.contains("ghp_MCPSearchSecret321"))
+        #expect(mcpSecretQuery.contains("[REDACTED]"))
+
+        let outcome = try session.closeAndWait()
+        #expect(outcome.exitCode == 0)
+        #expect(outcome.remainingStdout.isEmpty)
+        let rawAudit = try String(contentsOf: paths.mcpLogFileURL, encoding: .utf8)
+        #expect(!rawAudit.contains("ghp_MCPSearchSecret321"))
+    }
+
+    @Test(
+        "rack_inventory matches pre-truncation alias paths, redacts filters, degrades partial DBs, caps SDK versions, and always advances pages"
+    )
+    func inventoryRegressionFixes() throws {
+        let root = try CLITestHarness.makeIsolatedRoot(prefix: "mcp-inv-reg")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let paths = try CLITestHarness.createPopulatedFixture(root: root)
+
+        // Add:
+        // (a) an alias whose targetPath exceeds 200 chars with a unique suffix past char 200 (#6)
+        // (b) a huge fake `vfox` returning 250 installed versions for `nodejs` (#9a)
+        let deepPath =
+            "/Applications/" + String(repeating: "nested-folder/", count: 16) + "UniqueDeepSuffixBeyond200.app"
+        #expect(deepPath.count > 220)
+        do {
+            let dbManager = try DatabaseManager(paths: paths, readonly: false)
+            defer { try? dbManager.closeAll() }
+            let stateStore = StateStore(databaseManager: dbManager)
+            try stateStore.upsertLaunchAlias(
+                LaunchAlias(
+                    alias: "deepapp",
+                    targetPath: deepPath,
+                    bundleID: "com.example.deep",
+                    caskToken: nil,
+                    origin: .manual,
+                    enabled: true,
+                    syncTerminalFunc: true
+                )
+            )
+        }
+
+        var manyVersionLines = ["├─┬nodejs"]
+        for minor in 0..<250 {
+            let branch = minor == 249 ? "│ └──" : "│ ├──"
+            manyVersionLines.append("\(branch)22.\(minor).0-canary.20261213")
+        }
+        let manyVersionsOutput = manyVersionLines.joined(separator: "\n")
+        let fakeVfoxManyVersions = """
+            #!/bin/sh
+            if [ "$1" = "--version" ]; then
+              echo "vfox version 1.1.1"
+              exit 0
+            fi
+            if [ "$1" = "current" ] && [ "$2" = "--json" ]; then
+              echo '{"sdks":[{"sdk":"nodejs","required":"22.0.0-canary.20261213","scope":"global","installed":true,"active":"22.0.0-canary.20261213"}]}'
+              exit 0
+            fi
+            if [ "$1" = "ls" ]; then
+              cat <<'EOF'
+            \(manyVersionsOutput)
+            EOF
+              exit 0
+            fi
+            exit 0
+            """
+        try fakeVfoxManyVersions.write(to: paths.vfoxExecutableURL, atomically: true, encoding: .utf8)
+        try UnsafeDarwinBridge.setPermissionsOrThrow(0o755, atPath: paths.vfoxExecutableURL.path)
+
+        let session = try MCPStdioSession(root: root)
+        _ = try session.initializeHandshake()
+
+        // 1. #6: Alias filter matches suffix beyond char 200, while output target_path stays <= 200 chars.
+        let (_, deepResp) = try session.sendRequest(
+            id: 70,
+            method: "tools/call",
+            params: [
+                "name": "rack_inventory",
+                "arguments": ["scope": "aliases", "filter": "UniqueDeepSuffixBeyond200"],
+            ]
+        )
+        let deepEnvelope = try extractToolEnvelope(from: deepResp, expectError: false)
+        let deepItems = try #require((deepEnvelope["data"] as? [String: Any])?["items"] as? [[String: Any]])
+        #expect(deepItems.count == 1)
+        #expect(deepItems[0]["name"] as? String == "deepapp")
+        let truncatedPath = try #require(deepItems[0]["target_path"] as? String)
+        #expect(truncatedPath.count <= 200)
+
+        // 2. #8: Echoed filter redacts credentials without breaking request handling.
+        let (_, secretFilterResp) = try session.sendRequest(
+            id: 71,
+            method: "tools/call",
+            params: [
+                "name": "rack_inventory",
+                "arguments": ["scope": "all", "filter": "ghp_FilterSecret654321"],
+            ]
+        )
+        let secretFilterEnvelope = try extractToolEnvelope(from: secretFilterResp, expectError: false)
+        let echoedFilter = try #require((secretFilterEnvelope["data"] as? [String: Any])?["filter"] as? String)
+        #expect(!echoedFilter.contains("ghp_FilterSecret654321"))
+        #expect(echoedFilter.contains("[REDACTED]"))
+
+        // 3. #9a: SDK with 250 installed versions is capped cleanly to 20 with truncation metadata & <= 8 KB envelope.
+        let (_, vfoxResp) = try session.sendRequest(
+            id: 72,
+            method: "tools/call",
+            params: ["name": "rack_inventory", "arguments": ["scope": "vfox"]]
+        )
+        let vfoxEnvelope = try extractToolEnvelope(from: vfoxResp, expectError: false)
+        #expect(vfoxEnvelope["truncated"] as? Bool == true)
+        let vfoxItems = try #require((vfoxEnvelope["data"] as? [String: Any])?["items"] as? [[String: Any]])
+        #expect(vfoxItems.count == 1)
+        let versions = try #require(vfoxItems[0]["installed_versions"] as? [String])
+        #expect(versions.count == 20)
+        #expect(vfoxItems[0]["installed_versions_truncated"] as? Bool == true)
+        #expect(vfoxItems[0]["installed_versions_total_count"] as? Int == 250)
+
+        // 4. #9b: Oversized first alias (> 10 KB UTF-8 via combining marks) compacts first item so pagination advances.
+        let floodPath = "/Applications/a" + String(repeating: "\u{0301}", count: 5_000) + ".app"
+        do {
+            let dbManager = try DatabaseManager(paths: paths, readonly: false)
+            defer { try? dbManager.closeAll() }
+            let stateStore = StateStore(databaseManager: dbManager)
+            try stateStore.upsertLaunchAlias(
+                LaunchAlias(
+                    alias: "000-oversized-first",
+                    targetPath: floodPath,
+                    bundleID: "com.example.flood",
+                    caskToken: nil,
+                    origin: .manual,
+                    enabled: true,
+                    syncTerminalFunc: true
+                )
+            )
+        }
+        let (_, floodPage0Resp) = try session.sendRequest(
+            id: 73,
+            method: "tools/call",
+            params: ["name": "rack_inventory", "arguments": ["scope": "aliases", "limit": 10, "offset": 0]]
+        )
+        let floodPage0 = try extractToolEnvelope(from: floodPage0Resp, expectError: false)
+        #expect(floodPage0["truncated"] as? Bool == true)
+        let floodPage0Data = try #require(floodPage0["data"] as? [String: Any])
+        let floodPage0Items = try #require(floodPage0Data["items"] as? [[String: Any]])
+        #expect(floodPage0Items.count == 1)
+        #expect(floodPage0Items[0]["name"] as? String == "000-oversized-first")
+        #expect(floodPage0Data["has_more"] as? Bool == true)
+
+        let (_, floodPage1Resp) = try session.sendRequest(
+            id: 74,
+            method: "tools/call",
+            params: ["name": "rack_inventory", "arguments": ["scope": "aliases", "limit": 10, "offset": 1]]
+        )
+        let floodPage1 = try extractToolEnvelope(from: floodPage1Resp, expectError: false)
+        let floodPage1Items = try #require((floodPage1["data"] as? [String: Any])?["items"] as? [[String: Any]])
+        #expect(!floodPage1Items.isEmpty)
+        #expect(floodPage1Items.allSatisfy { ($0["name"] as? String) != "000-oversized-first" })
+
+        // 5. #10: MCP switch_sdk plan emits POSIX-single-quoted `cd <project> && vfox use -p ...`.
+        let quotedDir = root.appendingPathComponent("team 'alpha' app", isDirectory: true)
+        let (_, switchResp) = try session.sendRequest(
+            id: 75,
+            method: "tools/call",
+            params: [
+                "name": "rack_plan_action",
+                "arguments": [
+                    "action": "switch_sdk",
+                    "targets": ["python"],
+                    "version": "3.13.2",
+                    "project_path": quotedDir.path,
+                ],
+            ]
+        )
+        let switchEnvelope = try extractToolEnvelope(from: switchResp, expectError: false)
+        let suggestedCommands = try #require(
+            (switchEnvelope["data"] as? [String: Any])?["suggested_cli_commands"] as? [String]
+        )
+        #expect(
+            suggestedCommands == [
+                "cd \(ShellConfigStore.posixSingleQuoted(quotedDir.path)) && vfox use -p python@3.13.2"
+            ]
+        )
+
+        let outcome = try session.closeAndWait()
+        #expect(outcome.exitCode == 0)
+        #expect(outcome.remainingStdout.isEmpty)
+
+        // 6. #7: `.all` scope sets degraded=true whenever EITHER state.db or catalog.db is missing.
+        let catalogOnlyRoot = try CLITestHarness.makeIsolatedRoot(prefix: "mcp-inv-cat-only")
+        defer { try? FileManager.default.removeItem(at: catalogOnlyRoot) }
+        let catalogOnlyPaths = try CLITestHarness.createPopulatedFixture(root: catalogOnlyRoot)
+        try FileManager.default.removeItem(at: catalogOnlyPaths.stateDBURL)
+
+        let catSession = try MCPStdioSession(root: catalogOnlyRoot)
+        _ = try catSession.initializeHandshake()
+        let (_, catOnlyResp) = try catSession.sendRequest(
+            id: 76,
+            method: "tools/call",
+            params: ["name": "rack_inventory", "arguments": ["scope": "all"]]
+        )
+        let catOnlyEnvelope = try extractToolEnvelope(from: catOnlyResp, expectError: false)
+        #expect(catOnlyEnvelope["ok"] as? Bool == true)
+        #expect(catOnlyEnvelope["degraded"] as? Bool == true)
+        let catOutcome = try catSession.closeAndWait()
+        #expect(catOutcome.exitCode == 0)
+
+        let stateOnlyRoot = try CLITestHarness.makeIsolatedRoot(prefix: "mcp-inv-state-only")
+        defer { try? FileManager.default.removeItem(at: stateOnlyRoot) }
+        let stateOnlyPaths = try CLITestHarness.createPopulatedFixture(root: stateOnlyRoot)
+        try FileManager.default.removeItem(at: stateOnlyPaths.catalogDBURL)
+
+        let stateSession = try MCPStdioSession(root: stateOnlyRoot)
+        _ = try stateSession.initializeHandshake()
+        let (_, stateOnlyResp) = try stateSession.sendRequest(
+            id: 77,
+            method: "tools/call",
+            params: ["name": "rack_inventory", "arguments": ["scope": "all"]]
+        )
+        let stateOnlyEnvelope = try extractToolEnvelope(from: stateOnlyResp, expectError: false)
+        #expect(stateOnlyEnvelope["ok"] as? Bool == true)
+        #expect(stateOnlyEnvelope["degraded"] as? Bool == true)
+        let stateOutcome = try stateSession.closeAndWait()
+        #expect(stateOutcome.exitCode == 0)
+    }
+
+    @Test("MCP surfaces mcp.jsonl audit write failure on stderr while keeping tool result & stdout pure")
+    func mcpAuditWriteFailureSurfacesOnStderr() throws {
+        let root = try CLITestHarness.makeIsolatedRoot(prefix: "mcp-audit-warn")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let paths = AppPaths.isolated(root: root)
+        try FileManager.default.createDirectory(at: paths.logsDirURL, withIntermediateDirectories: true)
+        let decoyTarget = root.appendingPathComponent("decoy-audit.jsonl", isDirectory: false)
+        try Data().write(to: decoyTarget)
+        try FileManager.default.createSymbolicLink(at: paths.mcpLogFileURL, withDestinationURL: decoyTarget)
+
+        let session = try MCPStdioSession(root: root)
+        _ = try session.initializeHandshake()
+
+        let (_, inspectResp) = try session.sendRequest(
+            id: 80,
+            method: "tools/call",
+            params: ["name": "rack_inspect_env", "arguments": [:]]
+        )
+        let envelope = try extractToolEnvelope(from: inspectResp, expectError: false)
+        #expect(envelope["ok"] as? Bool == true)
+        let correlationID = try #require(envelope["correlation_id"] as? String)
+
+        let outcome = try session.closeAndWait()
+        #expect(outcome.exitCode == 0)
+        #expect(outcome.remainingStdout.isEmpty)
+
+        let stderrText = String(decoding: outcome.stderr, as: UTF8.self)
+        #expect(stderrText.contains(correlationID.lowercased()))
+        #expect(stderrText.contains("config_symlink_detected"))
+        for line in session.rawStdoutLines {
+            let parsed = try CLITestHarness.parseJSONObject(line)
+            #expect(parsed["jsonrpc"] as? String == "2.0")
+        }
+    }
+
+    @Test(
+        "test harness preserves unread stdout buffer, drains verbose stderr concurrently, and enforces bounded deadlines"
+    )
+    func testHarnessPurityBufferStderrDrainAndDeadlines() throws {
+        // 1. #13: Verify StdoutStreamBuffer retains already-buffered trailing stdout bytes on drainRemaining.
+        let buffer = StdoutStreamBuffer()
+        buffer.append(Data("{\"jsonrpc\":\"2.0\"}\nextra-trailing-bytes".utf8))
+        buffer.markEOF()
+        if case .line(let firstLine) = buffer.readNextLine(timeoutSeconds: 1.0) {
+            #expect(String(decoding: firstLine, as: UTF8.self) == #"{"jsonrpc":"2.0"}"#)
+        } else {
+            Issue.record("Expected first line from StdoutStreamBuffer")
+        }
+        let (trailing, reachedEOF) = buffer.drainRemaining(timeoutSeconds: 1.0)
+        #expect(reachedEOF == true)
+        #expect(String(decoding: trailing, as: UTF8.self) == "extra-trailing-bytes")
+
+        // 2. #14a: Concurrent stderr drain prevents deadlock even when MCP server emits > 64 KB to stderr.
+        let verboseRoot = try CLITestHarness.makeIsolatedRoot(prefix: "mcp-stderr-drain")
+        defer { try? FileManager.default.removeItem(at: verboseRoot) }
+        let verbosePaths = AppPaths.isolated(root: verboseRoot)
+        try FileManager.default.createDirectory(at: verbosePaths.logsDirURL, withIntermediateDirectories: true)
+        let longRelativeTarget =
+            Array(repeating: String(repeating: "d", count: 80), count: 8).joined(separator: "/") + "/audit.jsonl"
+        try FileManager.default.createSymbolicLink(
+            atPath: verbosePaths.mcpLogFileURL.path,
+            withDestinationPath: longRelativeTarget
+        )
+
+        let verboseSession = try MCPStdioSession(root: verboseRoot)
+        _ = try verboseSession.initializeHandshake()
+        // Trigger ~90 KB of stderr audit-symlink warnings (> 64 KB macOS pipe buffer) to verify no deadlock.
+        for reqID in 100..<210 {
+            let (_, resp) = try verboseSession.sendRequest(
+                id: reqID,
+                method: "tools/call",
+                params: ["name": "rack_inventory", "arguments": ["scope": "aliases"]]
+            )
+            #expect((try extractToolEnvelope(from: resp, expectError: false))["ok"] as? Bool == true)
+        }
+        let verboseOutcome = try verboseSession.closeAndWait()
+        #expect(verboseOutcome.exitCode == 0)
+        #expect(verboseOutcome.remainingStdout.isEmpty)
+        #expect(verboseOutcome.stderr.count > 65_536)
+
+        // 3. #14b: Bounded deadlines terminate & reap stalled CLI and MCP processes cleanly.
+        let slowRoot = try CLITestHarness.makeIsolatedRoot(prefix: "cli-timeout-test")
+        defer { try? FileManager.default.removeItem(at: slowRoot) }
+        let slowPaths = AppPaths.isolated(root: slowRoot)
+        try FileManager.default.createDirectory(
+            at: slowPaths.homebrewPrefixURL.appendingPathComponent("bin", isDirectory: true),
+            withIntermediateDirectories: true
+        )
+        let slowBrew = """
+            #!/bin/sh
+            sleep 3
+            echo "Homebrew 7.0.21"
+            """
+        try slowBrew.write(to: slowPaths.homebrewExecutableURL, atomically: true, encoding: .utf8)
+        try UnsafeDarwinBridge.setPermissionsOrThrow(0o755, atPath: slowPaths.homebrewExecutableURL.path)
+
+        #expect(throws: RackError.self) {
+            _ = try CLITestHarness.runCLI(
+                arguments: ["status", "--json"],
+                root: slowRoot,
+                timeoutSeconds: 0.3
+            )
+        }
+
+        let slowSession = try MCPStdioSession(root: slowRoot)
+        _ = try slowSession.initializeHandshake()
+        #expect(throws: RackError.self) {
+            _ = try slowSession.sendRequest(
+                id: 200,
+                method: "tools/call",
+                params: ["name": "rack_inspect_env", "arguments": [:]],
+                timeoutSeconds: 0.3
+            )
+        }
     }
 
     // MARK: - Helpers
