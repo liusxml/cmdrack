@@ -18,110 +18,239 @@ struct CmdRackCLI: AsyncParsableCommand {
     )
 }
 
-private func writeJSONLine(_ json: String) {
-    if let data = (json + "\n").data(using: .utf8) {
-        FileHandle.standardOutput.write(data)
+// MARK: - Shared Read-Only Bootstrap & Output Helpers
+
+struct CLIValidationFailure: Error, Sendable, Equatable {
+    let code: String
+    let message: String
+    let recovery: String?
+    let exitCode: CLIExitCode
+
+    init(
+        code: String,
+        message: String,
+        recovery: String? = nil,
+        exitCode: CLIExitCode = .validationError
+    ) {
+        self.code = code
+        self.message = message
+        self.recovery = recovery
+        self.exitCode = exitCode
     }
 }
 
-struct StatusCommand: AsyncParsableCommand {
-    static let configuration = CommandConfiguration(
-        commandName: "status",
-        abstract: "Inspect local Homebrew, vfox, and Zsh environment health."
-    )
+struct EmptyPayload: Codable, Sendable, Equatable {}
 
-    @Flag(name: .long, help: "Emit machine-readable JSON.")
-    var json: Bool = false
+struct ReadOnlyRuntimeContext: Sendable {
+    let paths: AppPaths
+    let processRole: ProcessRole
+    let correlationID: UUID
+    let databaseManager: DatabaseManager
+    let catalogStore: CatalogStore
+    let stateStore: StateStore
+    let planStore: PlanStore
+    let commandRunner: StructuredPipeRunner
+    let httpFetcher: EphemeralHTTPFetcher
+    let probeService: EnvironmentProbeService
+    let proxySyncService: ProxySyncService
+    let shellConfigStore: ShellConfigStore
+    let runtimeGuardrail: RuntimeGuardrail
+    let vfoxService: VfoxService
+    let aiClientAdapter: AIClientConfigAdapter
+    let logger: DiagnosticsLogger
 
-    func run() async throws {
-        writeJSONLine(#"{"ok":true,"version":"\#(RackCoreInfo.version)","catalog_ready":false,"degraded":true}"#)
+    static func resolveAppPaths(
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> AppPaths {
+        if let rawTestRoot = environment["CMDRACK_TEST_ROOT"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+            !rawTestRoot.isEmpty
+        {
+            return AppPaths.isolated(
+                root: URL(fileURLWithPath: rawTestRoot, isDirectory: true),
+                environment: environment
+            )
+        }
+        return AppPaths.live(environment: environment)
     }
-}
 
-struct SearchCommand: AsyncParsableCommand {
-    static let configuration = CommandConfiguration(
-        commandName: "search",
-        abstract: "Search Homebrew and vfox catalogs with runtime guardrail classification."
-    )
-
-    @Argument(help: "Query string.")
-    var query: String
-
-    @Flag(name: .long, help: "Emit machine-readable JSON.")
-    var json: Bool = false
-
-    func run() async throws {
-        let escaped = query.replacingOccurrences(of: "\"", with: "\\\"")
-        writeJSONLine(#"{"ok":true,"query":"\#(escaped)","items":[],"catalog_ready":false,"degraded":true}"#)
-    }
-}
-
-struct PlanCommand: AsyncParsableCommand {
-    static let configuration = CommandConfiguration(
-        commandName: "plan",
-        abstract: "Create a pure-intent dry-run plan and return a cmdrack://review-plan deep link."
-    )
-
-    @Option(name: .long, help: "Action type (install|upgrade|uninstall|switch-sdk).")
-    var action: String = "install"
-
-    @Option(name: .long, parsing: .upToNextOption, help: "Target package or SDK names.")
-    var target: [String] = []
-
-    @Flag(name: .long, help: "Emit machine-readable JSON.")
-    var json: Bool = false
-
-    func run() async throws {
-        writeJSONLine(#"{"ok":true,"action":"\#(action)","targets":\#(target.count)}"#)
-    }
-}
-
-struct SkillCommand: AsyncParsableCommand {
-    static let configuration = CommandConfiguration(
-        commandName: "skill",
-        abstract: "Export Coding Agent SKILL.md rules.",
-        subcommands: [Export.self]
-    )
-
-    struct Export: AsyncParsableCommand {
-        static let configuration = CommandConfiguration(
-            commandName: "export",
-            abstract: "Write SKILL.md to stdout (or --output path)."
+    init(
+        processRole: ProcessRole,
+        correlationID: UUID = UUID(),
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) throws(RackError) {
+        let resolvedPaths = Self.resolveAppPaths(environment: environment)
+        let dbManager = try DatabaseManager(paths: resolvedPaths, readonly: true)
+        let catalog = CatalogStore(databaseManager: dbManager)
+        let state = StateStore(databaseManager: dbManager)
+        let plans = PlanStore(paths: resolvedPaths)
+        let runner = StructuredPipeRunner(
+            processRole: processRole,
+            paths: resolvedPaths,
+            correlationID: correlationID,
+            allowInteractiveSudo: false,
+            inheritedEnvironment: environment
+        )
+        let fetcher = EphemeralHTTPFetcher()
+        let probe = EnvironmentProbeService(
+            paths: resolvedPaths,
+            commandRunner: runner,
+            httpFetcher: fetcher
+        )
+        let proxySync = ProxySyncService(
+            paths: resolvedPaths,
+            commandRunner: runner,
+            stateStore: state
+        )
+        let shellStore = ShellConfigStore(
+            paths: resolvedPaths,
+            commandRunner: runner,
+            stateStore: state
+        )
+        let guardrail = RuntimeGuardrail(catalogStore: catalog)
+        let vfox = VfoxService(
+            paths: resolvedPaths,
+            commandRunner: runner,
+            httpFetcher: fetcher,
+            catalogStore: catalog,
+            stateStore: state,
+            proxySyncService: proxySync
+        )
+        let aiAdapter = AIClientConfigAdapter(paths: resolvedPaths)
+        let category = processRole == .mcp ? "mcp" : "cli"
+        let diagnosticsLogger = DiagnosticsLogger(
+            processRole: processRole,
+            correlationID: correlationID,
+            category: category,
+            paths: resolvedPaths
         )
 
-        @Option(name: .long, help: "Optional output file path.")
-        var output: String?
+        self.paths = resolvedPaths
+        self.processRole = processRole
+        self.correlationID = correlationID
+        self.databaseManager = dbManager
+        self.catalogStore = catalog
+        self.stateStore = state
+        self.planStore = plans
+        self.commandRunner = runner
+        self.httpFetcher = fetcher
+        self.probeService = probe
+        self.proxySyncService = proxySync
+        self.shellConfigStore = shellStore
+        self.runtimeGuardrail = guardrail
+        self.vfoxService = vfox
+        self.aiClientAdapter = aiAdapter
+        self.logger = diagnosticsLogger
+    }
 
-        func run() async throws {
-            let content = """
-                ---
-                name: cmdrack
-                description: Inspect local macOS Homebrew & vfox state via cmdrack CLI.
-                ---
-                # CmdRack Guardrails
-                - CLI tools & GUI apps: use Homebrew (`brew`).
-                - Language SDKs (Node, Python, Java, Go, Rust, Bun, Maven): use `vfox`.
-                - Always inspect via `cmdrack status --json` and preview via `cmdrack plan --json`.
-                """
-            if let output {
-                try content.write(toFile: output, atomically: true, encoding: .utf8)
-            } else {
-                writeJSONLine(content)
-            }
-        }
+    func close() {
+        try? databaseManager.closeAll()
     }
 }
 
-struct MCPServerCommand: AsyncParsableCommand {
-    static let configuration = CommandConfiguration(
-        commandName: "mcp-server",
-        abstract: "Start the stdio Model Context Protocol server."
-    )
+enum CLIOutputWriter {
+    static func writeStandardOutput(_ data: Data) {
+        FileHandle.standardOutput.write(data)
+    }
 
-    func run() async throws {
-        let message = "cmdrack mcp-server Phase 3 implementation pending.\n"
-        if let data = message.data(using: .utf8) {
-            FileHandle.standardError.write(data)
+    static func writeStandardOutputLine(_ text: String) {
+        let data = Data((text + "\n").utf8)
+        FileHandle.standardOutput.write(data)
+    }
+
+    static func writeStandardErrorLine(_ text: String) {
+        let redacted = CredentialRedactor.redact(text)
+        let data = Data((redacted + "\n").utf8)
+        FileHandle.standardError.write(data)
+    }
+
+    static func sanitizeAndRedact(_ text: String, maxLength: Int = 200) -> String {
+        let stripped = CredentialRedactor.sanitizeUntrustedText(text, maxLength: Int.max)
+        let redacted = CredentialRedactor.redact(stripped)
+        return CredentialRedactor.sanitizeUntrustedText(redacted, maxLength: maxLength)
+    }
+
+    static func encodeErrorEnvelope(
+        code: String,
+        message: String,
+        recovery: String?,
+        correlationID: UUID,
+        catalogReady: Bool,
+        degraded: Bool
+    ) -> Data {
+        let cleanMessage = sanitizeAndRedact(message, maxLength: 400)
+        let cleanRecovery = recovery.map { sanitizeAndRedact($0, maxLength: 300) }
+        let envelope = CLIResponseEnvelope<EmptyPayload>(
+            ok: false,
+            correlationID: correlationID,
+            stale: !catalogReady,
+            catalogReady: catalogReady,
+            degraded: degraded,
+            truncated: false,
+            data: nil,
+            error: CLIErrorPayload(
+                code: code,
+                message: cleanMessage,
+                recovery: cleanRecovery
+            )
+        )
+        let encoder = ActionPlan.makeJSONEncoder()
+        if let encoded = try? encoder.encode(envelope),
+            encoded.count <= ResponseBudgetEnforcer.maxResponseBytes
+        {
+            return encoded
         }
+        return Data(#"{"ok":false,"error":{"code":"internal_error","message":"Encoding failed."}}"#.utf8)
+    }
+
+    static func emitFailure(
+        code: String,
+        message: String,
+        recovery: String?,
+        exitCode: CLIExitCode,
+        json: Bool,
+        correlationID: UUID,
+        catalogReady: Bool = false,
+        degraded: Bool = true
+    ) -> ExitCode {
+        if json {
+            let payload = encodeErrorEnvelope(
+                code: code,
+                message: message,
+                recovery: recovery,
+                correlationID: correlationID,
+                catalogReady: catalogReady,
+                degraded: degraded
+            )
+            var line = payload
+            line.append(0x0A)
+            writeStandardOutput(line)
+        } else {
+            let cleanMessage = CredentialRedactor.redact(message)
+            writeStandardErrorLine("error [\(code)]: \(cleanMessage)")
+            if let recovery, !recovery.isEmpty {
+                writeStandardErrorLine("hint: \(CredentialRedactor.redact(recovery))")
+            }
+        }
+        return ExitCode(exitCode.rawValue)
+    }
+
+    static func emitRackError(
+        _ error: RackError,
+        json: Bool,
+        correlationID: UUID,
+        catalogReady: Bool = false,
+        degraded: Bool = true
+    ) -> ExitCode {
+        let payload = CLIErrorPayload(error: error)
+        return emitFailure(
+            code: payload.code,
+            message: payload.message,
+            recovery: payload.recovery,
+            exitCode: error.cliExitCode,
+            json: json,
+            correlationID: correlationID,
+            catalogReady: catalogReady,
+            degraded: degraded
+        )
     }
 }
