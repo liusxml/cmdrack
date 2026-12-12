@@ -244,8 +244,16 @@ struct ShellConfigStoreTests {
         #expect(s3.lowerBound < s4.lowerBound)
         #expect(s4.lowerBound < s5.lowerBound)
 
-        // Section 1 conditional brew shellenv.
-        #expect(script.contains(#"[[ -x /opt/homebrew/bin/brew && ":$PATH:" != *":/opt/homebrew/bin:"* ]]"#))
+        // Default brew prefix derives from paths.homebrewPrefixURL.path (no hardcoded /opt/homebrew override).
+        let isolatedBrewBin = paths.homebrewPrefixURL.appendingPathComponent("bin/brew").path
+        let isolatedBrewDir = paths.homebrewPrefixURL.appendingPathComponent("bin").path
+        #expect(script.contains(isolatedBrewBin))
+        #expect(script.contains(isolatedBrewDir))
+        // Live default AppPaths renders standard Apple Silicon /opt/homebrew/bin/brew shellenv.
+        let standardPaths = AppPaths(homeDirectoryURL: root, environment: [:])
+        let standardStore = ShellConfigStore(paths: standardPaths)
+        let standardScript = try standardStore.renderManagedShellScript(entries: [])
+        #expect(standardScript.contains(#"[[ -x /opt/homebrew/bin/brew && ":$PATH:" != *":/opt/homebrew/bin:"* ]]"#))
         // Section 2 POSIX single-quoting & disabled filtering.
         #expect(script.contains("export APP_ENV='dev'\\''s $(rm -rf /) $HOME'"))
         #expect(!script.contains("DISABLED_VAR"))
@@ -335,9 +343,6 @@ struct ShellConfigStoreTests {
             var collected: [RackDomainEvent] = []
             for await event in stream {
                 collected.append(event)
-                if collected.count >= 2 {
-                    break
-                }
             }
             return collected
         }
@@ -421,9 +426,12 @@ struct ShellConfigStoreTests {
 
         await bus.finishAll()
         let events = await eventCollector.value
-        #expect(events.count == 2)
-        #expect(events[0] == .shellConfigChanged(timestamp: fixedDate1))
-        #expect(events[1] == .shellConfigChanged(timestamp: fixedDate2))
+        #expect(
+            events == [
+                .shellConfigChanged(timestamp: fixedDate1),
+                .shellConfigChanged(timestamp: fixedDate2),
+            ]
+        )
     }
 
     @Test("Blocks symlinked shell.zsh or managed shell directory")
@@ -619,5 +627,300 @@ struct ShellConfigStoreTests {
         } catch .commandFailed {
             // Expected.
         }
+    }
+
+    // MARK: - 5. Hardened Scanner, Redaction, Fence, CRLF, Concurrency & Diff Guarantees
+
+    @Test("Scans managed shell.zsh sourced through .zshrc fence and checks init-order edge cases")
+    func scanManagedFenceSourcingAndInitOrderEdgeCases() async throws {
+        let (root, paths) = try makeIsolatedWorkspace(prefix: "fence-scan")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let store = ShellConfigStore(paths: paths, commandRunner: StructuredPipeRunner(paths: paths))
+
+        // 1. `.zshrc` contains ONLY the managed fence, and `shell.zsh` provides brew -> vfox => `.optimal`!
+        _ = try await store.writeManagedShellScript(entries: [])
+        _ = try await store.injectManagedFenceIntoZshrc()
+        let managedOnlyScan = try store.scanStartupChain()
+        #expect(managedOnlyScan.hasManagedFence == true)
+        #expect(managedOnlyScan.initOrderStatus == .optimal)
+        #expect(managedOnlyScan.brewShellenvLocations.count == 1)
+        #expect(managedOnlyScan.vfoxActivateLocations.count == 1)
+        #expect(managedOnlyScan.brewShellenvLocations[0].filePath == paths.managedShellFileURL.path)
+
+        // 2. When `shell.zsh` is missing, managed fence does NOT invent initializers (`.bothMissing`).
+        try FileManager.default.removeItem(at: paths.managedShellFileURL)
+        let missingManagedScan = try store.scanStartupChain()
+        #expect(missingManagedScan.hasManagedFence == true)
+        #expect(missingManagedScan.initOrderStatus == .bothMissing)
+
+        // 3. `vfox activate zsh` followed ONLY by a conditionally guarded `brew shellenv` is `.outOfOrder`!
+        try """
+        eval "$(vfox activate zsh)"
+        [[ -x /opt/homebrew/bin/brew && ":$PATH:" != *":/opt/homebrew/bin:"* ]] && eval "$(/opt/homebrew/bin/brew shellenv)"
+        """.write(to: paths.targetZshrcURL, atomically: true, encoding: .utf8)
+        let guardedAfterVfoxScan = try store.scanStartupChain()
+        #expect(guardedAfterVfoxScan.initOrderStatus == .outOfOrder)
+    }
+
+    @Test("Handles empty exports, repeated dynamic overrides, and redacts credentials across full scan JSON")
+    func exportParsingAndCredentialRedaction() throws {
+        let (root, paths) = try makeIsolatedWorkspace(prefix: "export-redact")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let secretToken = "ghp_supersecretfixturetoken987654321"
+        let secretKey = "sk-live-secret-api-key-value-12345"
+        let secretPass = "VerySecretProxyPass99"
+        try """
+        export EMPTY_VAR=
+        export BARE_VAR
+        export OVERRIDE_ME="initial"
+        export OVERRIDE_ME="$DYNAMIC_ONE"
+        export OVERRIDE_ME="middle"
+        export OVERRIDE_ME="$DYNAMIC_TWO"
+        export RESTORED="first"
+        export RESTORED="$TEMP_DYN"
+        export RESTORED="final_literal"
+        export GITHUB_TOKEN="\(secretToken)"
+        export MY_API_KEY='\(secretKey)'
+        export HTTP_PROXY="https://admin:\(secretPass)@proxy.internal:8080"
+        """.write(to: paths.targetZshrcURL, atomically: true, encoding: .utf8)
+
+        let store = ShellConfigStore(paths: paths)
+        let scan = try store.scanStartupChain()
+
+        // Empty assignment (`export EMPTY_VAR=`) sets literal "", while bare `export BARE_VAR` is ignored.
+        #expect(scan.effectiveLiteralExports["EMPTY_VAR"] == "")
+        #expect(scan.effectiveLiteralExports["BARE_VAR"] == nil)
+
+        // Repeated dynamic export still clears intervening literal value; later literal restores it.
+        #expect(scan.effectiveLiteralExports["OVERRIDE_ME"] == nil)
+        #expect(scan.dynamicExportNames.contains("OVERRIDE_ME"))
+        #expect(scan.effectiveLiteralExports["RESTORED"] == "final_literal")
+
+        // Sensitive credentials never appear in `effectiveLiteralExports` or anywhere in JSON-encoded scan result.
+        #expect(scan.effectiveLiteralExports["GITHUB_TOKEN"] == nil)
+        #expect(scan.effectiveLiteralExports["MY_API_KEY"] == nil)
+        #expect(scan.effectiveLiteralExports["HTTP_PROXY"] == nil)
+
+        let encoded = try JSONEncoder().encode(scan)
+        let encodedJSON = String(decoding: encoded, as: UTF8.self)
+        #expect(!encodedJSON.contains(secretToken))
+        #expect(!encodedJSON.contains(secretKey))
+        #expect(!encodedJSON.contains(secretPass))
+    }
+
+    @Test("Preserves CRLF outside managed fence, validates strict UTF-8, and enforces line-anchored fence markers")
+    func crlfStrictUTF8AndLineAnchoredMarkers() async throws {
+        let (root, paths) = try makeIsolatedWorkspace(prefix: "crlf-fence")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let store = ShellConfigStore(paths: paths, commandRunner: StructuredPipeRunner(paths: paths))
+
+        // 1. CRLF preservation across inject + update + remove.
+        let crlfOriginal = "export FIRST_VAR=1\r\nexport SECOND_VAR=2\r\n"
+        try Data(crlfOriginal.utf8).write(to: paths.targetZshrcURL)
+
+        let injected = try await store.injectManagedFenceIntoZshrc()
+        #expect(injected.changed == true)
+        let injectedText = try String(contentsOf: paths.targetZshrcURL, encoding: .utf8)
+        #expect(injectedText.hasPrefix(crlfOriginal))
+
+        let removed = try await store.removeManagedFenceFromZshrc()
+        #expect(removed.changed == true)
+        #expect(try String(contentsOf: paths.targetZshrcURL, encoding: .utf8) == crlfOriginal)
+
+        // Updating an existing CRLF-delimited fence preserves CRLF before & after the fence.
+        let crlfFenced =
+            "export TOP_VAR=1\r\n\r\n# >>> cmdrack initialize >>>\r\n# old\r\n# <<< cmdrack initialize <<<\r\nexport BOT_VAR=2\r\n"
+        try Data(crlfFenced.utf8).write(to: paths.targetZshrcURL)
+        let refreshed = try await store.injectManagedFenceIntoZshrc()
+        #expect(refreshed.changed == true)
+        #expect(refreshed.renderedContent.hasPrefix("export TOP_VAR=1\r\n\r\n"))
+        #expect(refreshed.renderedContent.hasSuffix("\r\nexport BOT_VAR=2\r\n"))
+        let removedCrlfFenced = try await store.removeManagedFenceFromZshrc()
+        #expect(removedCrlfFenced.renderedContent == "export TOP_VAR=1\r\nexport BOT_VAR=2\r\n")
+
+        // 2. Inline marker strings inside shell code are NOT treated as standalone fence markers.
+        let inlineMarkers = """
+            echo "# >>> cmdrack initialize >>>"
+            echo "# <<< cmdrack initialize <<<"
+            """ + "\n"
+        try inlineMarkers.write(to: paths.targetZshrcURL, atomically: true, encoding: .utf8)
+        #expect(try store.scanStartupChain().hasManagedFence == false)
+        let inlinePreview = try store.previewManagedFenceInjection()
+        #expect(inlinePreview.hasChanges == true)
+        #expect(inlinePreview.proposedContent.hasPrefix(inlineMarkers))
+
+        // 3. Malformed standalone fence combinations all fail with .shellSyntaxInvalid.
+        let badFences = [
+            "# <<< cmdrack initialize <<<\n# >>> cmdrack initialize >>>\n",
+            "# >>> cmdrack initialize >>>\n# >>> cmdrack initialize >>>\n# <<< cmdrack initialize <<<\n",
+            "# >>> cmdrack initialize >>>\n# <<< cmdrack initialize <<<\n# <<< cmdrack initialize <<<\n",
+            "# >>> cmdrack initialize >>>\n# <<< cmdrack initialize <<<\n# >>> cmdrack initialize >>>\n# <<< cmdrack initialize <<<\n",
+            "# >>> cmdrack initialize >>>\nexport ONLY_OPEN=1\n",
+        ]
+        for bad in badFences {
+            try bad.write(to: paths.targetZshrcURL, atomically: true, encoding: .utf8)
+            do {
+                _ = try store.previewManagedFenceInjection()
+                Issue.record("Expected shellSyntaxInvalid for malformed fence:\n\(bad)")
+            } catch .shellSyntaxInvalid {
+                // Expected.
+            }
+        }
+
+        // 4. Invalid UTF-8 bytes in `.zshrc` fail cleanly with `.ioError` without mutating disk.
+        let badBytes = Data([0xFF, 0xFE, 0x0A])
+        try badBytes.write(to: paths.targetZshrcURL)
+        do {
+            _ = try store.previewManagedFenceInjection()
+            Issue.record("Expected ioError on invalid UTF-8 preview injection.")
+        } catch .ioError {
+            // Expected.
+        }
+        do {
+            _ = try store.previewManagedFenceRemoval()
+            Issue.record("Expected ioError on invalid UTF-8 preview removal.")
+        } catch .ioError {
+            // Expected.
+        }
+        do {
+            _ = try await store.injectManagedFenceIntoZshrc()
+            Issue.record("Expected ioError on invalid UTF-8 injection.")
+        } catch .ioError {
+            // Expected.
+        }
+        #expect(try Data(contentsOf: paths.targetZshrcURL) == badBytes)
+    }
+
+    @Test("Serializes shell.zsh writes FIFO, detects concurrent .zshrc edits, and checks preset/runner errors")
+    func serializationConcurrencyPresetPrecheckAndDiffNewlines() async throws {
+        let (root, paths) = try makeIsolatedWorkspace(prefix: "conc-runner")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        // 1. Fail-fast installPreset precheck when registerShellInitEntry == true and stateStore == nil.
+        let noStateStore = ShellConfigStore(paths: paths, stateStore: nil)
+        let installer = RecordingPresetInstaller()
+        do {
+            _ = try await noStateStore.installPreset(id: "starship", registerShellInitEntry: true, using: installer)
+            Issue.record("Expected databaseError before invoking installer when stateStore is nil.")
+        } catch .databaseError {
+            // Expected.
+        }
+        #expect(await installer.calls.isEmpty)
+
+        // When registerShellInitEntry == false, installPreset succeeds without a stateStore.
+        let installedWithoutState = try await noStateStore.installPreset(
+            id: "starship",
+            registerShellInitEntry: false,
+            using: installer
+        )
+        #expect(installedWithoutState.id == "starship")
+        #expect(await installer.calls.count == 1)
+
+        // 2. Runner timeouts / exec failures preserve .commandFailed instead of remapping to .shellSyntaxInvalid.
+        for exitCode in [StructuredPipeRunner.timeoutExitCode, Int32(-1), Int32(127)] {
+            let runner = MockZshRunner { _ async throws(RackError) -> CommandOutput in
+                throw .commandFailed(command: "/bin/zsh -n", exitCode: exitCode, stderrSummary: "exec failure")
+            }
+            let failingStore = ShellConfigStore(paths: paths, commandRunner: runner)
+            do {
+                _ = try await failingStore.writeManagedShellScript(entries: [])
+                Issue.record("Expected commandFailed for exitCode \(exitCode).")
+            } catch .commandFailed(_, let code, _) {
+                #expect(code == exitCode)
+            }
+        }
+
+        // 3. Concurrent `.zshrc` mutation during `/bin/zsh -n` validation raises `.ioError` without clobbering.
+        try "export BASE=1\n".write(to: paths.targetZshrcURL, atomically: true, encoding: .utf8)
+        let zshrcStore = ShellConfigStore(paths: paths, commandRunner: StructuredPipeRunner(paths: paths))
+        let externalZshrc = "export BASE=1\nexport USER_EDITED=true\n"
+        do {
+            _ = try await zshrcStore.mutateTargetZshrc(
+                allowSymlinkTargetWrite: false,
+                now: Date(),
+                onAfterSyntaxCheckForTesting: {
+                    try? externalZshrc.write(to: paths.targetZshrcURL, atomically: true, encoding: .utf8)
+                },
+                transform: { original in
+                    original + "export ADDED=1\n"
+                }
+            )
+            Issue.record("Expected ioError when .zshrc changes concurrently during validation.")
+        } catch .ioError {
+            // Expected.
+        }
+        #expect(try String(contentsOf: paths.targetZshrcURL, encoding: .utf8) == externalZshrc)
+
+        // 4. FIFO serialization on `writeManagedShellScript`: slower first write cannot overwrite newer second write.
+        actor GateRunner: CommandRunning {
+            private var callCount = 0
+            private var firstStartedContinuation: CheckedContinuation<Void, Never>?
+            private var firstReleaseContinuation: CheckedContinuation<Void, Never>?
+            private var firstStarted = false
+            private var released = false
+
+            func waitForFirstStart() async {
+                if firstStarted { return }
+                await withCheckedContinuation { continuation in
+                    firstStartedContinuation = continuation
+                }
+            }
+
+            func releaseFirst() {
+                released = true
+                firstReleaseContinuation?.resume()
+                firstReleaseContinuation = nil
+            }
+
+            func run(_ spec: CommandSpec) async throws(RackError) -> CommandOutput {
+                callCount += 1
+                if callCount == 1 {
+                    firstStarted = true
+                    firstStartedContinuation?.resume()
+                    firstStartedContinuation = nil
+                    if !released {
+                        await withCheckedContinuation { continuation in
+                            firstReleaseContinuation = continuation
+                        }
+                    }
+                }
+                return CommandOutput(exitCode: 0, stdout: Data(), stderr: Data(), durationMS: 1)
+            }
+        }
+
+        let gate = GateRunner()
+        let serializedStore = ShellConfigStore(paths: paths, commandRunner: gate)
+        let firstTask = Task {
+            try await serializedStore.writeManagedShellScript(entries: [
+                ShellEntry(kind: .env, name: "WRITE_ORDER", value: "first")
+            ])
+        }
+        await gate.waitForFirstStart()
+        let secondTask = Task {
+            try await serializedStore.writeManagedShellScript(entries: [
+                ShellEntry(kind: .env, name: "WRITE_ORDER", value: "second")
+            ])
+        }
+        try await Task.sleep(for: .milliseconds(25))
+        await gate.releaseFirst()
+
+        _ = try await firstTask.value
+        _ = try await secondTask.value
+        let finalShell = try String(contentsOf: paths.managedShellFileURL, encoding: .utf8)
+        #expect(finalShell.contains("export WRITE_ORDER='second'"))
+        #expect(!finalShell.contains("export WRITE_ORDER='first'"))
+
+        // 5. UnifiedDiffBuilder emits a real hunk + `\ No newline at end of file` for trailing-LF-only diffs.
+        let trailingLFDiff = UnifiedDiffBuilder.makeUnifiedDiff(
+            oldText: "export A=1",
+            newText: "export A=1\n",
+            fileName: ".zshrc"
+        )
+        #expect(trailingLFDiff.contains("-export A=1"))
+        #expect(trailingLFDiff.contains(#"\ No newline at end of file"#))
+        #expect(trailingLFDiff.contains("+export A=1"))
     }
 }

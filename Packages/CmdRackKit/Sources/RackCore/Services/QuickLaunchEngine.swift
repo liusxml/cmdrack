@@ -539,6 +539,10 @@ public actor QuickLaunchEngine {
 
     private var scannedApps: [InstalledAppRecord] = []
     private var cachedIndex: QuickLaunchIndex = QuickLaunchIndex(apps: [], aliases: [])
+    private var pendingShellSync = false
+
+    /// Indicates whether a recent alias change has not yet been successfully flushed to `shell.zsh`.
+    public var hasPendingShellSync: Bool { pendingShellSync }
 
     public init(
         paths: AppPaths = .live(),
@@ -892,6 +896,8 @@ public actor QuickLaunchEngine {
 
         let timestamp = event.timestamp
         for token in upsertTokens {
+            let existingAutoForToken = currentAliases.filter { $0.caskToken == token && $0.origin == .autoCask }
+
             guard let record = try catalogStore.installedRecord(kind: .cask, token: token) else {
                 skippedNonAppTokens.append(token)
                 continue
@@ -899,36 +905,79 @@ public actor QuickLaunchEngine {
 
             let appPaths = record.appPaths.filter { $0.lowercased().hasSuffix(".app") }
             guard !appPaths.isEmpty else {
+                if !existingAutoForToken.isEmpty {
+                    try stateStore.deleteAutoCaskAliases(forCaskToken: token)
+                    removed.append(contentsOf: existingAutoForToken)
+                    currentAliases.removeAll { $0.caskToken == token && $0.origin == .autoCask }
+                }
                 skippedNonAppTokens.append(token)
                 continue
             }
 
-            let existingAutoForToken = currentAliases.filter { $0.caskToken == token && $0.origin == .autoCask }
+            let resolvedApps = appPaths.map { rawPath in
+                Self.readAppBundleRecord(at: URL(fileURLWithPath: rawPath).standardizedFileURL)
+            }
 
-            for rawAppPath in appPaths {
-                let appURL = URL(fileURLWithPath: rawAppPath).standardizedFileURL
-                let appRecord = Self.readAppBundleRecord(at: appURL)
+            // Reconcile existing `.autoCask` aliases by stable identity:
+            // (1) exact normalized targetPath -> (2) matching bundleID -> (3) single-app rename under same caskToken.
+            var remainingExisting = existingAutoForToken
+            var matchedPairs: [(existing: LaunchAlias, app: InstalledAppRecord)] = []
+            var unmatchedApps: [InstalledAppRecord] = []
 
-                if let existing = existingAutoForToken.first(where: {
-                    URL(fileURLWithPath: $0.targetPath).standardizedFileURL.path == appRecord.path
+            for app in resolvedApps {
+                if let matchIdx = remainingExisting.firstIndex(where: {
+                    URL(fileURLWithPath: $0.targetPath).standardizedFileURL.path == app.path
                 }) {
-                    let refreshed = LaunchAlias(
-                        id: existing.id,
-                        alias: existing.alias,
-                        targetPath: appRecord.path,
-                        bundleID: appRecord.bundleID ?? existing.bundleID,
-                        caskToken: token,
-                        origin: .autoCask,
-                        enabled: existing.enabled,
-                        syncTerminalFunc: existing.syncTerminalFunc,
-                        createdAt: existing.createdAt,
-                        updatedAt: timestamp
-                    )
-                    try stateStore.upsertLaunchAlias(refreshed)
-                    updated.append(refreshed)
-                    continue
+                    matchedPairs.append((remainingExisting.remove(at: matchIdx), app))
+                } else {
+                    unmatchedApps.append(app)
                 }
+            }
 
+            var stillUnmatchedApps: [InstalledAppRecord] = []
+            for app in unmatchedApps {
+                if let bundleID = app.bundleID,
+                    !bundleID.isEmpty,
+                    let matchIdx = remainingExisting.firstIndex(where: { $0.bundleID == bundleID })
+                {
+                    matchedPairs.append((remainingExisting.remove(at: matchIdx), app))
+                } else {
+                    stillUnmatchedApps.append(app)
+                }
+            }
+
+            if stillUnmatchedApps.count == 1 && remainingExisting.count == 1 {
+                matchedPairs.append((remainingExisting.removeFirst(), stillUnmatchedApps.removeFirst()))
+            }
+
+            for pair in matchedPairs {
+                let existing = pair.existing
+                let appRecord = pair.app
+                let refreshed = LaunchAlias(
+                    id: existing.id,
+                    alias: existing.alias,
+                    targetPath: appRecord.path,
+                    bundleID: appRecord.bundleID ?? existing.bundleID,
+                    caskToken: token,
+                    origin: .autoCask,
+                    enabled: existing.enabled,
+                    syncTerminalFunc: existing.syncTerminalFunc,
+                    createdAt: existing.createdAt,
+                    updatedAt: timestamp
+                )
+                try stateStore.upsertLaunchAlias(refreshed)
+                updated.append(refreshed)
+            }
+
+            // Prune retired `.autoCask` aliases no longer present in the upgraded Cask (manual aliases untouched).
+            for retired in remainingExisting {
+                try stateStore.deleteLaunchAlias(id: retired.id)
+                takenAliasNames.remove(retired.alias.lowercased())
+                currentAliases.removeAll { $0.id == retired.id }
+                removed.append(retired)
+            }
+
+            for appRecord in stillUnmatchedApps {
                 guard
                     let suggested = Self.suggestAlias(
                         forAppName: appRecord.name,
@@ -959,9 +1008,13 @@ public actor QuickLaunchEngine {
         _ = try refreshIndex(rescanApplications: true)
 
         let hasChanges = !created.isEmpty || !updated.isEmpty || !removed.isEmpty
+        if hasChanges {
+            pendingShellSync = true
+        }
         var shellSynced = false
-        if hasChanges && syncShellConfig, let shellConfigStore {
+        if (hasChanges || pendingShellSync) && syncShellConfig, let shellConfigStore {
             try await syncShellFunctions(using: shellConfigStore, now: timestamp)
+            pendingShellSync = false
             shellSynced = true
         }
 
@@ -1003,10 +1056,13 @@ public actor QuickLaunchEngine {
         }
 
         if !removed.isEmpty {
+            pendingShellSync = true
             _ = try refreshIndex(rescanApplications: false)
-            if syncShellConfig, let shellConfigStore {
-                try await syncShellFunctions(using: shellConfigStore, now: now)
-            }
+        }
+
+        if (!removed.isEmpty || pendingShellSync) && syncShellConfig, let shellConfigStore {
+            try await syncShellFunctions(using: shellConfigStore, now: now)
+            pendingShellSync = false
         }
 
         return removed
@@ -1068,9 +1124,11 @@ public actor QuickLaunchEngine {
         )
         try stateStore.upsertLaunchAlias(record)
         _ = try refreshIndex(rescanApplications: false)
+        pendingShellSync = true
 
         if syncShellConfig, let shellConfigStore {
             try await syncShellFunctions(using: shellConfigStore, now: now)
+            pendingShellSync = false
         }
         return record
     }
@@ -1112,9 +1170,11 @@ public actor QuickLaunchEngine {
         )
         try stateStore.upsertLaunchAlias(updated)
         _ = try refreshIndex(rescanApplications: false)
+        pendingShellSync = true
 
         if syncShellConfig, let shellConfigStore {
             try await syncShellFunctions(using: shellConfigStore, now: now)
+            pendingShellSync = false
         }
         return updated
     }
@@ -1126,9 +1186,11 @@ public actor QuickLaunchEngine {
     ) async throws(RackError) {
         try stateStore.deleteLaunchAlias(id: id)
         _ = try refreshIndex(rescanApplications: false)
+        pendingShellSync = true
 
         if syncShellConfig, let shellConfigStore {
             try await syncShellFunctions(using: shellConfigStore, now: now)
+            pendingShellSync = false
         }
     }
 
@@ -1155,13 +1217,7 @@ public actor QuickLaunchEngine {
     }
 
     private func syncShellFunctions(using store: ShellConfigStore, now: Date) async throws(RackError) {
-        let entries = try stateStore.listShellEntries(enabledOnly: true)
-        let aliases = try stateStore.listLaunchAliases(enabledOnly: true)
-        _ = try await store.writeManagedShellScript(
-            entries: entries,
-            launchAliases: aliases,
-            now: now
-        )
+        _ = try await store.syncManagedShell(from: stateStore, now: now)
     }
 
     private static func nonEmpty(_ value: String?) -> String? {

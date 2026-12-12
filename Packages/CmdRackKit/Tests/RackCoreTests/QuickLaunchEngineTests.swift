@@ -540,4 +540,244 @@ struct QuickLaunchEngineTests {
         FileHandle.standardError.write(Data(summary.utf8))
         #expect(p95MS < maxP95MS, "QuickLaunchEngine search P95 was \(formattedP95) ms (limit < \(maxP95MS) ms)")
     }
+
+    // MARK: - 5. Upgrade Reconciliation, Pending Shell Sync Recovery & Concurrent Serialization
+
+    @Test("Reconciles renamed/moved Cask apps by bundleID or single-app rename and prunes retired apps")
+    func reconcilesRenamedAndRetiredCaskAppsOnUpgrade() async throws {
+        let (root, paths) = try makeIsolatedWorkspace(prefix: "upgrade-reconcile")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let appsDir = paths.defaultApplicationsDirectoryURL
+        try FileManager.default.createDirectory(at: appsDir, withIntermediateDirectories: true)
+
+        let oldEditor = try createFakeAppBundle(
+            in: appsDir,
+            bundleFilename: "OldEditor",
+            displayName: "OldEditor",
+            bundleID: "com.example.editor"
+        )
+        let helperApp = try createFakeAppBundle(
+            in: appsDir,
+            bundleFilename: "EditorHelper",
+            displayName: "EditorHelper",
+            bundleID: "com.example.editor.helper"
+        )
+        let singleOldApp = try createFakeAppBundle(
+            in: appsDir,
+            bundleFilename: "SoloToolOld"
+        )
+
+        let dbManager = try DatabaseManager(paths: paths, readonly: false)
+        defer { try? dbManager.closeAll() }
+        let stateStore = StateStore(databaseManager: dbManager)
+        let catalogStore = CatalogStore(databaseManager: dbManager)
+        let engine = QuickLaunchEngine(paths: paths, stateStore: stateStore, catalogStore: catalogStore)
+
+        // Manual alias tied to the same caskToken must never be pruned or modified.
+        let manualAlias = try await engine.createManualAlias(
+            alias: "myed",
+            targetPath: oldEditor.path,
+            caskToken: "editor-suite",
+            syncShellConfig: false
+        )
+
+        try catalogStore.replaceInstalledInventory([
+            InstalledInventoryRecord(
+                kind: .cask,
+                token: "editor-suite",
+                tap: "homebrew/cask",
+                installedVersion: "1.0",
+                appPaths: [oldEditor.path, helperApp.path]
+            ),
+            InstalledInventoryRecord(
+                kind: .cask,
+                token: "solo-tool",
+                tap: "homebrew/cask",
+                installedVersion: "1.0",
+                appPaths: [singleOldApp.path]
+            ),
+        ])
+
+        let initial = try await engine.handleCaskInventoryChanged(
+            CaskInventoryChanged(installedTokens: ["editor-suite", "solo-tool"]),
+            syncShellConfig: false
+        )
+        #expect(initial.created.count == 3)
+
+        // Customize the OldEditor autoCask alias (rename + disable syncTerminalFunc) to verify settings survive upgrade!
+        let oldEditorAlias = try #require(initial.created.first { $0.targetPath == oldEditor.path })
+        let customized = try await engine.updateAlias(
+            id: oldEditorAlias.id,
+            newAlias: "edcustom",
+            enabled: true,
+            syncTerminalFunc: false,
+            syncShellConfig: false
+        )
+        let soloAlias = try #require(initial.created.first { $0.caskToken == "solo-tool" })
+
+        // Upgrade: OldEditor -> NewEditor (same bundleID), EditorHelper dropped; SoloToolOld -> SoloToolNew (no bundleID).
+        let newEditor = try createFakeAppBundle(
+            in: appsDir,
+            bundleFilename: "NewEditor",
+            displayName: "NewEditor",
+            bundleID: "com.example.editor"
+        )
+        let singleNewApp = try createFakeAppBundle(
+            in: appsDir,
+            bundleFilename: "SoloToolNew"
+        )
+        try catalogStore.replaceInstalledInventory([
+            InstalledInventoryRecord(
+                kind: .cask,
+                token: "editor-suite",
+                tap: "homebrew/cask",
+                installedVersion: "2.0",
+                appPaths: [newEditor.path]
+            ),
+            InstalledInventoryRecord(
+                kind: .cask,
+                token: "solo-tool",
+                tap: "homebrew/cask",
+                installedVersion: "2.0",
+                appPaths: [singleNewApp.path]
+            ),
+        ])
+
+        let upgraded = try await engine.handleCaskInventoryChanged(
+            CaskInventoryChanged(upgradedTokens: ["editor-suite", "solo-tool"]),
+            syncShellConfig: false
+        )
+        #expect(upgraded.created.isEmpty)
+        #expect(upgraded.removed.count == 1)
+        #expect(upgraded.removed[0].targetPath == helperApp.path)
+
+        let autoAfter = try await engine.listAliases(origin: .autoCask)
+        #expect(autoAfter.count == 2)
+
+        let reconciledEditor = try #require(autoAfter.first { $0.id == customized.id })
+        #expect(reconciledEditor.alias == "edcustom")
+        #expect(reconciledEditor.syncTerminalFunc == false)
+        #expect(reconciledEditor.targetPath == newEditor.path)
+
+        let reconciledSolo = try #require(autoAfter.first { $0.id == soloAlias.id })
+        #expect(reconciledSolo.alias == soloAlias.alias)
+        #expect(reconciledSolo.targetPath == singleNewApp.path)
+
+        // Upgrading a Cask that drops ALL `.app` artifacts prunes its remaining `.autoCask` aliases while keeping `.manual`.
+        try catalogStore.replaceInstalledInventory([
+            InstalledInventoryRecord(
+                kind: .cask,
+                token: "editor-suite",
+                tap: "homebrew/cask",
+                installedVersion: "3.0",
+                appPaths: []
+            )
+        ])
+        let droppedApps = try await engine.handleCaskInventoryChanged(
+            CaskInventoryChanged(upgradedTokens: ["editor-suite"]),
+            syncShellConfig: false
+        )
+        #expect(droppedApps.removed.map(\.id) == [customized.id])
+        #expect(droppedApps.skippedNonAppTokens == ["editor-suite"])
+        let remainingManual = try await engine.listAliases(origin: .manual)
+        #expect(remainingManual.map(\.id) == [manualAlias.id])
+    }
+
+    @Test(
+        "Tracks pending shell sync on transient failure and retries cleanly on replay even when DB rows already match")
+    func retriesPendingShellSyncAfterFailure() async throws {
+        let (root, paths) = try makeIsolatedWorkspace(prefix: "pending-sync")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        actor ToggleRunner: CommandRunning {
+            var shouldFail = true
+
+            func setShouldFail(_ value: Bool) {
+                shouldFail = value
+            }
+
+            func run(_ spec: CommandSpec) async throws(RackError) -> CommandOutput {
+                if shouldFail {
+                    throw .commandFailed(command: spec.executablePath, exitCode: 127, stderrSummary: "transient fail")
+                }
+                return CommandOutput(exitCode: 0, stdout: Data(), stderr: Data(), durationMS: 1)
+            }
+        }
+
+        let appsDir = paths.defaultApplicationsDirectoryURL
+        try FileManager.default.createDirectory(at: appsDir, withIntermediateDirectories: true)
+        let cotURL = try createFakeAppBundle(
+            in: appsDir,
+            bundleFilename: "CotEditor",
+            displayName: "CotEditor",
+            bundleID: "com.coteditor.CotEditor"
+        )
+
+        let dbManager = try DatabaseManager(paths: paths, readonly: false)
+        defer { try? dbManager.closeAll() }
+        let stateStore = StateStore(databaseManager: dbManager)
+        let catalogStore = CatalogStore(databaseManager: dbManager)
+        let toggleRunner = ToggleRunner()
+        let shellStore = ShellConfigStore(paths: paths, commandRunner: toggleRunner, stateStore: stateStore)
+        let engine = QuickLaunchEngine(
+            paths: paths,
+            stateStore: stateStore,
+            catalogStore: catalogStore,
+            shellConfigStore: shellStore
+        )
+
+        try catalogStore.replaceInstalledInventory([
+            InstalledInventoryRecord(
+                kind: .cask,
+                token: "coteditor",
+                tap: "homebrew/cask",
+                installedVersion: "5.0",
+                appPaths: [cotURL.path]
+            )
+        ])
+
+        // 1. Install succeeds in DB, then shell sync fails -> pendingShellSync remains true!
+        do {
+            _ = try await engine.handleCaskInventoryChanged(
+                CaskInventoryChanged(installedTokens: ["coteditor"]),
+                syncShellConfig: true
+            )
+            Issue.record("Expected transient shell sync error.")
+        } catch .commandFailed {
+            // Expected.
+        }
+        #expect(await engine.hasPendingShellSync == true)
+        #expect(!FileManager.default.fileExists(atPath: paths.managedShellFileURL.path))
+
+        // 2. Flip runner healthy and replay an event whose DB mutation is now a no-op -> pending sync flushes!
+        await toggleRunner.setShouldFail(false)
+        let replay = try await engine.handleCaskInventoryChanged(
+            CaskInventoryChanged(uninstalledTokens: ["already-gone"]),
+            syncShellConfig: true
+        )
+        #expect(replay.shellSynced == true)
+        #expect(await engine.hasPendingShellSync == false)
+        let syncedShell = try String(contentsOf: paths.managedShellFileURL, encoding: .utf8)
+        #expect(syncedShell.contains("function ce "))
+
+        // 3. Uninstall fails during shell sync -> replaying pruneOrphanedAutoCaskAliases flushes pending sync!
+        await toggleRunner.setShouldFail(true)
+        do {
+            _ = try await engine.handleCaskInventoryChanged(
+                CaskInventoryChanged(uninstalledTokens: ["coteditor"]),
+                syncShellConfig: true
+            )
+            Issue.record("Expected transient shell sync error on uninstall.")
+        } catch .commandFailed {
+            // Expected.
+        }
+        #expect(await engine.hasPendingShellSync == true)
+
+        await toggleRunner.setShouldFail(false)
+        _ = try await engine.pruneOrphanedAutoCaskAliases(syncShellConfig: true)
+        #expect(await engine.hasPendingShellSync == false)
+        let shellAfterFlush = try String(contentsOf: paths.managedShellFileURL, encoding: .utf8)
+        #expect(!shellAfterFlush.contains("function ce "))
+    }
 }

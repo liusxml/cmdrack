@@ -13,16 +13,23 @@ struct AIClientConfigAdapterTests {
     }
 
     @discardableResult
-    private func createFakeCmdRackBundle(in applicationsDir: URL) throws -> (bundleURL: URL, cliURL: URL) {
-        let bundleURL = applicationsDir.appendingPathComponent("CmdRack.app", isDirectory: true)
+    private func createFakeCmdRackBundle(
+        in applicationsDir: URL,
+        bundleName: String = "CmdRack.app",
+        createExecutable: Bool = true,
+        permissions: UInt16 = 0o755
+    ) throws -> (bundleURL: URL, cliURL: URL) {
+        let bundleURL = applicationsDir.appendingPathComponent(bundleName, isDirectory: true)
         let helpersDir =
             bundleURL
             .appendingPathComponent("Contents", isDirectory: true)
             .appendingPathComponent("Helpers", isDirectory: true)
         try FileManager.default.createDirectory(at: helpersDir, withIntermediateDirectories: true)
         let cliURL = helpersDir.appendingPathComponent("cmdrack", isDirectory: false)
-        try Data("#!/bin/sh\nexit 0\n".utf8).write(to: cliURL)
-        try UnsafeDarwinBridge.setPermissionsOrThrow(0o755, atPath: cliURL.path)
+        if createExecutable {
+            try Data("#!/bin/sh\nexit 0\n".utf8).write(to: cliURL)
+            try UnsafeDarwinBridge.setPermissionsOrThrow(permissions, atPath: cliURL.path)
+        }
         return (bundleURL, cliURL)
     }
 
@@ -146,7 +153,9 @@ struct AIClientConfigAdapterTests {
         defer { try? FileManager.default.removeItem(at: root) }
 
         let adapter = AIClientConfigAdapter(paths: paths)
-        let bundleURL = URL(fileURLWithPath: "/Applications/CmdRack.app")
+        let userApps = paths.homeDirectoryURL.appendingPathComponent("Applications", isDirectory: true)
+        let (bundleURL, cliURL) = try createFakeCmdRackBundle(in: userApps)
+        let expectedCLIPath = cliURL.resolvingSymlinksInPath().standardizedFileURL.path
         let t1 = Date(timeIntervalSince1970: 1_797_200_000)
 
         // 1. Fresh registration when config file does not exist yet.
@@ -200,7 +209,7 @@ struct AIClientConfigAdapterTests {
         let mergedServers = try #require(mergedObj["mcpServers"] as? [String: Any])
         #expect(mergedServers["filesystem"] != nil)
         let cmdrackNode = try #require(mergedServers["cmdrack"] as? [String: Any])
-        #expect(cmdrackNode["command"] as? String == "/Applications/CmdRack.app/Contents/Helpers/cmdrack")
+        #expect(cmdrackNode["command"] as? String == expectedCLIPath)
         #expect(cmdrackNode["args"] as? [String] == ["mcp-server"])
 
         // 3. Re-registering same config is a clean idempotent no-op.
@@ -256,7 +265,8 @@ struct AIClientConfigAdapterTests {
             withIntermediateDirectories: true
         )
         let adapter = AIClientConfigAdapter(paths: paths)
-        let bundleURL = URL(fileURLWithPath: "/Applications/CmdRack.app")
+        let userApps = paths.homeDirectoryURL.appendingPathComponent("Applications", isDirectory: true)
+        let (bundleURL, _) = try createFakeCmdRackBundle(in: userApps)
 
         // String-embedded `//`, `/*`, and escaped quotes `\"` must NOT trigger false positives.
         #expect(AIClientConfigAdapter.containsJSONCComments(#"{"url":"https://a.b","note":"/* ok */"}"#) == false)
@@ -302,7 +312,8 @@ struct AIClientConfigAdapterTests {
         try FileManager.default.createSymbolicLink(at: paths.claudeDesktopConfigURL, withDestinationURL: realFile)
 
         let adapter = AIClientConfigAdapter(paths: paths)
-        let bundleURL = URL(fileURLWithPath: "/Applications/CmdRack.app")
+        let userApps = paths.homeDirectoryURL.appendingPathComponent("Applications", isDirectory: true)
+        let (bundleURL, _) = try createFakeCmdRackBundle(in: userApps)
 
         do {
             _ = try adapter.registerClaudeDesktop(appBundleURL: bundleURL, allowSymlinkTargetWrite: false)
@@ -474,10 +485,18 @@ struct AIClientConfigAdapterTests {
         #expect(isExecutable == true)
         #expect(matchesExpected == true)
 
-        // Re-installing updates existing managed symlink cleanly without error.
-        let updated = try adapter.installCLISymlink(appBundleURL: URL(fileURLWithPath: "/Applications/CmdRack.app"))
+        // Re-installing updates existing managed symlink cleanly to a second real executable bundle.
+        let (userBundleV2, userCLIV2) = try createFakeCmdRackBundle(in: userApps, bundleName: "CmdRackV2.app")
+        let expectedV2Path = userCLIV2.resolvingSymlinksInPath().standardizedFileURL.path
+        let updated = try adapter.installCLISymlink(appBundleURL: userBundleV2)
         #expect(updated.usedFallbackLocation == false)
-        #expect(updated.targetURL.path == "/Applications/CmdRack.app/Contents/Helpers/cmdrack")
+        #expect(updated.targetURL.path == expectedV2Path)
+        #expect(
+            try UnsafeDarwinBridge.readSymlinkDestination(atPath: adapter.primaryCLISymlinkURL.path) == expectedV2Path)
+        #expect(
+            adapter.cliSymlinkStatus(expectedAppBundleURL: userBundleV2).primaryState
+                == .managedSymlink(targetPath: expectedV2Path, isTargetExecutable: true, matchesExpectedBundle: true)
+        )
 
         // Remove cleanly.
         let removed = try adapter.removeCLISymlink()
@@ -520,7 +539,8 @@ struct AIClientConfigAdapterTests {
         let primaryBinDir = paths.homebrewPrefixURL.appendingPathComponent("bin", isDirectory: true)
         try FileManager.default.createDirectory(at: primaryBinDir, withIntermediateDirectories: true)
         let adapter = AIClientConfigAdapter(paths: paths)
-        let bundleURL = URL(fileURLWithPath: "/Applications/CmdRack.app")
+        let userApps = paths.homeDirectoryURL.appendingPathComponent("Applications", isDirectory: true)
+        let (bundleURL, _) = try createFakeCmdRackBundle(in: userApps)
 
         // Case 1: Unrelated regular file at primary path.
         try Data("unrelated binary content".utf8).write(to: adapter.primaryCLISymlinkURL)
@@ -571,7 +591,8 @@ struct AIClientConfigAdapterTests {
         }
 
         let adapter = AIClientConfigAdapter(paths: paths)
-        let bundleURL = URL(fileURLWithPath: "/Applications/CmdRack.app")
+        let userApps = paths.homeDirectoryURL.appendingPathComponent("Applications", isDirectory: true)
+        let (bundleURL, _) = try createFakeCmdRackBundle(in: userApps)
         let sameTimestamp = Date(timeIntervalSince1970: 1_797_300_000)
 
         // 1. Two backups within the exact same second produce distinct backup files without overwriting.
@@ -636,5 +657,357 @@ struct AIClientConfigAdapterTests {
         #expect(AIClientConfigAdapter.isPermissionDeniedError(posixErr) == true)
         #expect(AIClientConfigAdapter.isPermissionDeniedError(wrappedErr) == true)
         #expect(AIClientConfigAdapter.isPermissionDeniedError(otherErr) == false)
+    }
+
+    // MARK: - 6. Hardened Security, Concurrency, UTF-8, TOML & Relative Symlink Guarantees
+
+    @Test(
+        "Verifies executable helper before write operations while keeping previews, snippets, and removals independent")
+    func verifiesExecutableHelperBeforeWritesOnly() throws {
+        let (root, paths) = try makeIsolatedWorkspace(prefix: "exec-helper")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let adapter = AIClientConfigAdapter(paths: paths)
+        let userApps = paths.homeDirectoryURL.appendingPathComponent("Applications", isDirectory: true)
+
+        let (missingHelperBundle, _) = try createFakeCmdRackBundle(
+            in: userApps,
+            bundleName: "CmdRackMissing.app",
+            createExecutable: false
+        )
+        let (nonExecBundle, _) = try createFakeCmdRackBundle(
+            in: userApps,
+            bundleName: "CmdRackNonExec.app",
+            createExecutable: true,
+            permissions: 0o644
+        )
+
+        // Previews and snippets remain read-only and succeed even without a runnable helper binary.
+        _ = try adapter.generateClientSnippet(for: .claudeDesktop, appBundleURL: missingHelperBundle)
+        _ = try adapter.previewClaudeDesktopRegistration(appBundleURL: missingHelperBundle)
+
+        // Writes MUST fail with `.ioError` for missing or non-executable helpers.
+        for invalidBundle in [missingHelperBundle, nonExecBundle] {
+            do {
+                _ = try adapter.registerClaudeDesktop(appBundleURL: invalidBundle)
+                Issue.record("Expected ioError for missing/non-executable helper in registerClaudeDesktop.")
+            } catch .ioError {
+                // Expected.
+            }
+            do {
+                _ = try adapter.installCLISymlink(appBundleURL: invalidBundle)
+                Issue.record("Expected ioError for missing/non-executable helper in installCLISymlink.")
+            } catch .ioError {
+                // Expected.
+            }
+        }
+
+        // Unregistering and removing symlinks still work even if the previously linked binary is gone.
+        let (realBundle, realCLI) = try createFakeCmdRackBundle(in: userApps, bundleName: "CmdRackReal.app")
+        _ = try adapter.registerClaudeDesktop(appBundleURL: realBundle)
+        _ = try adapter.installCLISymlink(appBundleURL: realBundle)
+        try FileManager.default.removeItem(at: realCLI)
+
+        let unregistered = try adapter.unregisterClaudeDesktop()
+        guard case let .applied(_, _, _, changed) = unregistered else {
+            Issue.record("Expected .applied when unregistering after helper deletion.")
+            return
+        }
+        #expect(changed == true)
+        let removedLinks = try adapter.removeCLISymlink()
+        #expect(removedLinks == [adapter.primaryCLISymlinkURL])
+    }
+
+    @Test("Degrades Claude Desktop removal to removal guidance and rejects invalid UTF-8 cleanly")
+    func removalDegradationGuidanceAndInvalidUTF8() throws {
+        let (root, paths) = try makeIsolatedWorkspace(prefix: "removal-utf8")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        try FileManager.default.createDirectory(
+            at: paths.claudeDesktopConfigURL.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        let adapter = AIClientConfigAdapter(paths: paths)
+        let userApps = paths.homeDirectoryURL.appendingPathComponent("Applications", isDirectory: true)
+        let (bundleURL, _) = try createFakeCmdRackBundle(in: userApps)
+
+        // 1. JSONC config: removal preview & unregister return removal guidance (never add-snippet!).
+        let jsonc = "{\n  // comment\n  \"mcpServers\": { \"cmdrack\": {} }\n}\n"
+        try jsonc.write(to: paths.claudeDesktopConfigURL, atomically: true, encoding: .utf8)
+
+        let removePreview = try adapter.previewClaudeDesktopRemoval()
+        guard case let .degradedToSnippet(previewReason, previewGuidance, _) = removePreview else {
+            Issue.record("Expected .degradedToSnippet on JSONC removal preview.")
+            return
+        }
+        #expect(previewReason == .jsoncCommentsDetected)
+        #expect(previewGuidance.supportsAutomaticMerge == false)
+        #expect(previewGuidance.snippet.localizedCaseInsensitiveContains("remove"))
+        #expect(!previewGuidance.snippet.contains("mcp-server"))
+
+        let removeResult = try adapter.unregisterClaudeDesktop()
+        guard case let .degradedToSnippet(applyReason, applyGuidance, _) = removeResult else {
+            Issue.record("Expected .degradedToSnippet on JSONC unregister.")
+            return
+        }
+        #expect(applyReason == .jsoncCommentsDetected)
+        #expect(applyGuidance.supportsAutomaticMerge == false)
+        #expect(applyGuidance.snippet.localizedCaseInsensitiveContains("remove"))
+        #expect(try String(contentsOf: paths.claudeDesktopConfigURL, encoding: .utf8) == jsonc)
+
+        // 2. Invalid UTF-8 bytes in Claude Desktop config degrade cleanly to .malformedJSON without mutating disk.
+        let invalidUTF8 = Data([0xFF, 0xFE, 0x7B, 0x7D])
+        try invalidUTF8.write(to: paths.claudeDesktopConfigURL)
+
+        let registerInvalid = try adapter.registerClaudeDesktop(appBundleURL: bundleURL)
+        guard case let .degradedToSnippet(regReason, _, _) = registerInvalid else {
+            Issue.record("Expected .degradedToSnippet on invalid UTF-8 registration.")
+            return
+        }
+        #expect(regReason == .malformedJSON)
+        #expect(try Data(contentsOf: paths.claudeDesktopConfigURL) == invalidUTF8)
+
+        // 3. Audit flags invalid UTF-8 in both JSON and TOML as .unparseableConfig.
+        let invalidTOMLURL = paths.homeDirectoryURL.appendingPathComponent(".codex/config.toml")
+        try FileManager.default.createDirectory(
+            at: invalidTOMLURL.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        try invalidUTF8.write(to: invalidTOMLURL)
+
+        let auditReport = adapter.auditRegisteredConfigurations()
+        let claudeAudit = try #require(auditReport.entries.first { $0.client == .claudeDesktop })
+        let codexAudit = try #require(auditReport.entries.first { $0.client == .codex })
+        #expect(claudeAudit.health == .unparseableConfig)
+        #expect(codexAudit.health == .unparseableConfig)
+    }
+
+    @Test("Detects concurrent external edits to claude_desktop_config.json without clobbering them")
+    func claudeDesktopConcurrentEditConflictDetection() throws {
+        let (root, paths) = try makeIsolatedWorkspace(prefix: "claude-conflict")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        try FileManager.default.createDirectory(
+            at: paths.claudeDesktopConfigURL.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        try #"{"theme":"dark"}"#.write(to: paths.claudeDesktopConfigURL, atomically: true, encoding: .utf8)
+
+        let adapter = AIClientConfigAdapter(paths: paths)
+        let userApps = paths.homeDirectoryURL.appendingPathComponent("Applications", isDirectory: true)
+        let (bundleURL, _) = try createFakeCmdRackBundle(in: userApps)
+
+        let externalEdit = #"{"theme":"light","userNote":"concurrent-edit"}"#
+        do {
+            _ = try adapter.registerClaudeDesktop(
+                appBundleURL: bundleURL,
+                onBeforeCommitForTesting: {
+                    try? externalEdit.write(to: paths.claudeDesktopConfigURL, atomically: true, encoding: .utf8)
+                }
+            )
+            Issue.record("Expected ioError when claude_desktop_config.json changes concurrently before commit.")
+        } catch .ioError {
+            // Expected.
+        }
+
+        // External edit must remain intact on disk.
+        #expect(try String(contentsOf: paths.claudeDesktopConfigURL, encoding: .utf8) == externalEdit)
+    }
+
+    @Test("Audits multiple brew overlaps in TOML, decodes TOML escapes/single-quotes, and rejects non-helper binaries")
+    func tomlOverlapsEscapesAndNonHelperAudit() throws {
+        let (root, paths) = try makeIsolatedWorkspace(prefix: "toml-audit")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let userApps = paths.homeDirectoryURL.appendingPathComponent("Applications", isDirectory: true)
+        let (quotedBundle, _) = try createFakeCmdRackBundle(in: userApps, bundleName: #"Rack"Lab.app"#)
+        let (normalBundle, normalCLI) = try createFakeCmdRackBundle(in: userApps, bundleName: "CmdRack.app")
+
+        // Create a real executable GUI binary under Contents/MacOS/CmdRack (NOT the cmdrack helper!).
+        let macOSDir = normalBundle.appendingPathComponent("Contents/MacOS", isDirectory: true)
+        try FileManager.default.createDirectory(at: macOSDir, withIntermediateDirectories: true)
+        let guiBinary = macOSDir.appendingPathComponent("CmdRack", isDirectory: false)
+        try Data("#!/bin/sh\nexit 0\n".utf8).write(to: guiBinary)
+        try UnsafeDarwinBridge.setPermissionsOrThrow(0o755, atPath: guiBinary.path)
+
+        let adapter = AIClientConfigAdapter(paths: paths)
+
+        // 1. Round-trip bundle with embedded quote through Codex TOML snippet + audit + multiple brew overlaps!
+        let codexSnippet = try adapter.generateClientSnippet(for: .codex, appBundleURL: quotedBundle)
+        let codexConfigURL = paths.homeDirectoryURL.appendingPathComponent(".codex/config.toml")
+        try FileManager.default.createDirectory(
+            at: codexConfigURL.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        let tomlWithTwoOverlaps = """
+            \(codexSnippet.snippet)
+
+            [mcp_servers.brew_z]
+            command = '/opt/homebrew/bin/brew'
+            args = ['mcp-server']
+
+            [mcp_servers.brew_a]
+            command = "brew"
+            args = ["mcp-server"]
+            """
+        try tomlWithTwoOverlaps.write(to: codexConfigURL, atomically: true, encoding: .utf8)
+
+        // 2. Single-quoted literal TOML command pointing to normal helper.
+        let literalTomlURL = root.appendingPathComponent("literal.toml")
+        try """
+        [mcp_servers.cmdrack]
+        command = '\(normalCLI.path)'
+        args = ['mcp-server']
+        """.write(to: literalTomlURL, atomically: true, encoding: .utf8)
+
+        // 3. Claude Desktop pointing to GUI executable `Contents/MacOS/CmdRack` instead of `Contents/Helpers/cmdrack`.
+        try FileManager.default.createDirectory(
+            at: paths.claudeDesktopConfigURL.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        try """
+        {"mcpServers":{"cmdrack":{"command":"\(guiBinary.path)","args":["mcp-server"]}}}
+        """.write(to: paths.claudeDesktopConfigURL, atomically: true, encoding: .utf8)
+
+        // Audit with `expectedAppBundleURL: nil` MUST still reject `Contents/MacOS/CmdRack`!
+        let report = adapter.auditRegisteredConfigurations(
+            expectedAppBundleURL: nil,
+            additionalTargets: [(.codex, literalTomlURL)]
+        )
+        let codexEntries = report.entries.filter { $0.client == .codex }
+        #expect(codexEntries.count == 2)
+        #expect(codexEntries.allSatisfy { $0.health == .healthy })
+
+        let claudeEntry = try #require(report.entries.first { $0.client == .claudeDesktop })
+        #expect(claudeEntry.health == .unsupportedInstallLocation)
+
+        #expect(report.brewMCPOverlaps.map(\.serverName) == ["brew_a", "brew_z"])
+
+        // Direct unit tests for TOML string escape decoding edge cases.
+        #expect(AIClientConfigAdapter.parseTOMLStringValue(#"'literal \n path'"#) == #"literal \n path"#)
+        #expect(AIClientConfigAdapter.parseTOMLStringValue(#""a\"b\\c\n\r\t\b\f""#) == "a\"b\\c\n\r\t\u{08}\u{0C}")
+        #expect(AIClientConfigAdapter.parseTOMLStringValue(#""\u0041\U00000042""#) == "AB")
+        #expect(AIClientConfigAdapter.parseTOMLStringValue(#""bad\qescape""#) == nil)
+        #expect(AIClientConfigAdapter.parseTOMLStringValue(#""unterminated"#) == nil)
+        #expect(AIClientConfigAdapter.parseTOMLStringValue("'unterminated") == nil)
+        #expect(AIClientConfigAdapter.parseTOMLStringValue("unquoted") == nil)
+        #expect(AIClientConfigAdapter.parseTOMLStringValue("") == nil)
+    }
+
+    @Test("Resolves relative CLI symlink targets against the symlink parent directory and preserves raw target path")
+    func relativeCLISymlinkResolution() throws {
+        let (root, paths) = try makeIsolatedWorkspace(prefix: "rel-symlink")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let userApps = paths.homeDirectoryURL.appendingPathComponent("Applications", isDirectory: true)
+        let (userBundle, _) = try createFakeCmdRackBundle(in: userApps)
+        let adapter = AIClientConfigAdapter(paths: paths)
+
+        // In AppPaths.isolated(root:), primaryCLISymlinkURL is `<root>/opt/homebrew/bin/cmdrack`,
+        // while `userApps` is `<root>/Applications`. Relative from `<root>/opt/homebrew/bin`:
+        let primaryBinDir = adapter.primaryCLISymlinkURL.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: primaryBinDir, withIntermediateDirectories: true)
+        let relativeDestination = "../../../Applications/CmdRack.app/Contents/Helpers/cmdrack"
+        try FileManager.default.createSymbolicLink(
+            atPath: adapter.primaryCLISymlinkURL.path,
+            withDestinationPath: relativeDestination
+        )
+
+        let status = adapter.cliSymlinkStatus(expectedAppBundleURL: userBundle)
+        guard case let .managedSymlink(targetPath, isExecutable, matchesExpected) = status.primaryState else {
+            Issue.record("Expected managedSymlink for relative symlink target.")
+            return
+        }
+        #expect(targetPath == relativeDestination)
+        #expect(isExecutable == true)
+        #expect(matchesExpected == true)
+
+        // Safe non-recursive removal succeeds on the relative managed symlink too.
+        let removed = try adapter.removeCLISymlink()
+        #expect(removed == [adapter.primaryCLISymlinkURL])
+        #expect(adapter.cliSymlinkStatus().primaryState == .notPresent)
+    }
+
+    @Test("UnsafeDarwinBridge atomic unique file and identity-checked symlink primitives enforce race safety")
+    func unsafeDarwinBridgeAtomicPrimitives() throws {
+        let (root, _) = try makeIsolatedWorkspace(prefix: "darwin-primitives")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        // 1. createUniqueSecureFileAtomically avoids clobbering on EEXIST.
+        let f1 = try UnsafeDarwinBridge.createUniqueSecureFileAtomically(
+            inDirectory: root,
+            preferredFilename: "backup.json",
+            permissions: 0o600,
+            contents: Data("first".utf8)
+        )
+        let f2 = try UnsafeDarwinBridge.createUniqueSecureFileAtomically(
+            inDirectory: root,
+            preferredFilename: "backup.json",
+            permissions: 0o600,
+            contents: Data("second".utf8)
+        )
+        #expect(f1 != f2)
+        #expect(try String(contentsOf: f1, encoding: .utf8) == "first")
+        #expect(try String(contentsOf: f2, encoding: .utf8) == "second")
+
+        // 2. placeSymlinkAtomically returns .conflictExists on EEXIST when replacing is nil.
+        let existingFile = root.appendingPathComponent("occupied")
+        try Data("keep".utf8).write(to: existingFile)
+        let conflictStatus = UnsafeDarwinBridge.placeSymlinkAtomically(
+            atPath: existingFile.path,
+            destinationPath: "/Applications/CmdRack.app/Contents/Helpers/cmdrack",
+            replacing: nil
+        )
+        #expect(conflictStatus == .conflictExists)
+        #expect(try String(contentsOf: existingFile, encoding: .utf8) == "keep")
+
+        // 3. placeSymlinkAtomically & unlinkSymlinkIfMatching reject mismatched symlink identity.
+        let linkURL = root.appendingPathComponent("managed-link")
+        #expect(
+            UnsafeDarwinBridge.placeSymlinkAtomically(
+                atPath: linkURL.path,
+                destinationPath: "/Applications/CmdRack.app/Contents/Helpers/cmdrack",
+                replacing: nil
+            ) == .installed
+        )
+        let stat = UnsafeDarwinBridge.inspectPath(linkURL.path)
+        let wrongIdentity = UnsafeDarwinBridge.SymlinkIdentity(
+            inode: (stat.inode ?? 0) &+ 999,
+            deviceID: stat.deviceID,
+            destination: "/Applications/CmdRack.app/Contents/Helpers/cmdrack"
+        )
+        #expect(
+            UnsafeDarwinBridge.placeSymlinkAtomically(
+                atPath: linkURL.path,
+                destinationPath: "/Applications/Other.app/Contents/Helpers/cmdrack",
+                replacing: wrongIdentity
+            ) == .conflictExists
+        )
+        do {
+            _ = try UnsafeDarwinBridge.unlinkSymlinkIfMatching(atPath: linkURL.path, expected: wrongIdentity)
+            Issue.record("Expected ioError on symlink inode mismatch.")
+        } catch .ioError {
+            // Expected.
+        }
+
+        let wrongDestIdentity = UnsafeDarwinBridge.SymlinkIdentity(
+            inode: try #require(stat.inode),
+            deviceID: stat.deviceID,
+            destination: "/Applications/Different.app/Contents/Helpers/cmdrack"
+        )
+        do {
+            _ = try UnsafeDarwinBridge.unlinkSymlinkIfMatching(atPath: linkURL.path, expected: wrongDestIdentity)
+            Issue.record("Expected ioError on symlink destination mismatch.")
+        } catch .ioError {
+            // Expected.
+        }
+
+        let rightIdentity = UnsafeDarwinBridge.SymlinkIdentity(
+            inode: try #require(stat.inode),
+            deviceID: stat.deviceID,
+            destination: "/Applications/CmdRack.app/Contents/Helpers/cmdrack"
+        )
+        #expect(try UnsafeDarwinBridge.unlinkSymlinkIfMatching(atPath: linkURL.path, expected: rightIdentity) == true)
+        #expect(try UnsafeDarwinBridge.unlinkSymlinkIfMatching(atPath: linkURL.path, expected: rightIdentity) == false)
     }
 }

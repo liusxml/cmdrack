@@ -1,4 +1,5 @@
 public import Foundation
+import Synchronization
 
 // MARK: - AI Client Integration Models
 
@@ -210,6 +211,8 @@ public struct AIClientConfigAdapter: Sendable {
     public static let mcpServerKey = "cmdrack"
     public static let mcpServerArguments = ["mcp-server"]
 
+    private static let pathLocks = ConfigPathLockTable()
+
     public let paths: AppPaths
 
     public init(paths: AppPaths = .live()) {
@@ -313,20 +316,37 @@ public struct AIClientConfigAdapter: Sendable {
         try prepareClaudeDesktopMutation(cliPathToRegister: nil)
     }
 
-    /// Losslessly merges `mcpServers.cmdrack` into `paths.claudeDesktopConfigURL` after backing up
-    /// the existing file and validating strict RFC 8259 JSON. Degrades cleanly without mutating disk
-    /// if JSONC comments or malformed JSON are detected.
+    /// Losslessly merges `mcpServers.cmdrack` into `paths.claudeDesktopConfigURL` after verifying
+    /// the embedded helper binary is executable, backing up the existing file, and validating strict
+    /// RFC 8259 JSON. Degrades cleanly without mutating disk if JSONC comments or invalid JSON/UTF-8
+    /// are detected.
     public func registerClaudeDesktop(
         appBundleURL: URL,
         allowSymlinkTargetWrite: Bool = false,
         now: Date = Date()
     ) throws(RackError) -> ClaudeDesktopConfigApplyResult {
-        let validatedBundle = try validateHostAppBundleURL(from: appBundleURL)
-        let cliPath = Self.embeddedCLIURL(forAppBundleURL: validatedBundle).path
-        return try applyClaudeDesktopMutation(
-            cliPathToRegister: cliPath,
+        try registerClaudeDesktop(
+            appBundleURL: appBundleURL,
             allowSymlinkTargetWrite: allowSymlinkTargetWrite,
-            now: now
+            now: now,
+            onBeforeCommitForTesting: nil
+        )
+    }
+
+    internal func registerClaudeDesktop(
+        appBundleURL: URL,
+        allowSymlinkTargetWrite: Bool = false,
+        now: Date = Date(),
+        onBeforeCommitForTesting: (() -> Void)?
+    ) throws(RackError) -> ClaudeDesktopConfigApplyResult {
+        let validatedBundle = try validateHostAppBundleURL(from: appBundleURL)
+        let cliURL = Self.embeddedCLIURL(forAppBundleURL: validatedBundle)
+        try Self.verifyExecutableHelper(at: cliURL)
+        return try applyClaudeDesktopMutation(
+            cliPathToRegister: cliURL.path,
+            allowSymlinkTargetWrite: allowSymlinkTargetWrite,
+            now: now,
+            onBeforeCommitForTesting: onBeforeCommitForTesting
         )
     }
 
@@ -339,7 +359,8 @@ public struct AIClientConfigAdapter: Sendable {
         try applyClaudeDesktopMutation(
             cliPathToRegister: nil,
             allowSymlinkTargetWrite: allowSymlinkTargetWrite,
-            now: now
+            now: now,
+            onBeforeCommitForTesting: nil
         )
     }
 
@@ -387,17 +408,26 @@ public struct AIClientConfigAdapter: Sendable {
             }
 
             if client == .codex || url.pathExtension.lowercased() == "toml" {
-                let text = String(decoding: rawData, as: UTF8.self)
-                let (entry, overlap) = auditTOMLConfig(
+                guard let text = String(data: rawData, encoding: .utf8) else {
+                    entries.append(
+                        RegisteredClientAuditEntry(
+                            client: client,
+                            configPath: normalizedPath,
+                            registeredCommandPath: nil,
+                            health: .unparseableConfig,
+                            detail: "Configuration file is not valid UTF-8."
+                        )
+                    )
+                    continue
+                }
+                let (entry, foundOverlaps) = auditTOMLConfig(
                     text: text,
                     client: client,
                     configPath: normalizedPath,
                     expectedCLIPath: expectedCLIPath
                 )
                 entries.append(entry)
-                if let overlap {
-                    overlaps.append(overlap)
-                }
+                overlaps.append(contentsOf: foundOverlaps)
             } else {
                 let (entry, foundOverlaps) = auditJSONConfig(
                     data: rawData,
@@ -448,6 +478,7 @@ public struct AIClientConfigAdapter: Sendable {
     public func installCLISymlink(appBundleURL: URL) throws(RackError) -> CLISymlinkInstallResult {
         let validatedBundle = try validateHostAppBundleURL(from: appBundleURL)
         let cliTargetURL = Self.embeddedCLIURL(forAppBundleURL: validatedBundle)
+        try Self.verifyExecutableHelper(at: cliTargetURL)
 
         switch tryPlaceManagedSymlink(at: primaryCLISymlinkURL, pointingTo: cliTargetURL) {
         case .installed:
@@ -491,19 +522,23 @@ public struct AIClientConfigAdapter: Sendable {
         }
     }
 
-    /// Safely removes only CmdRack-managed CLI symlinks at primary and fallback locations,
-    /// leaving any unrelated binaries untouched.
+    /// Safely removes only CmdRack-managed CLI symlinks at primary and fallback locations using
+    /// non-recursive identity-verified `unlink(2)`, leaving any unrelated binaries untouched.
     @discardableResult
     public func removeCLISymlink() throws(RackError) -> [URL] {
         var removed: [URL] = []
         for candidateURL in [primaryCLISymlinkURL, fallbackCLISymlinkURL] {
-            let state = Self.inspectSymlinkLocation(at: candidateURL, expectedCLIPath: nil)
-            guard case .managedSymlink = state else { continue }
-            do {
-                try FileManager.default.removeItem(at: candidateURL)
+            let unlinked = try Self.pathLocks.withLock(for: candidateURL) { () throws(RackError) -> Bool in
+                guard let identity = Self.verifiedManagedSymlinkIdentity(at: candidateURL) else {
+                    return false
+                }
+                return try UnsafeDarwinBridge.unlinkSymlinkIfMatching(
+                    atPath: candidateURL.path,
+                    expected: identity
+                )
+            }
+            if unlinked {
                 removed.append(candidateURL)
-            } catch {
-                throw .ioError(path: candidateURL.path, detail: error.localizedDescription)
             }
         }
         return removed
@@ -675,22 +710,60 @@ public struct AIClientConfigAdapter: Sendable {
     private func prepareClaudeDesktopMutation(
         cliPathToRegister: String?
     ) throws(RackError) -> ClaudeDesktopConfigPreview {
-        let configURL = paths.claudeDesktopConfigURL
-        let fallbackCLIPath =
-            cliPathToRegister ?? "/Applications/CmdRack.app/Contents/Helpers/cmdrack"
-        let snippet = makeClientSnippet(for: .claudeDesktop, cliPath: fallbackCLIPath)
+        try prepareClaudeDesktopMutationWithSnapshot(
+            at: paths.claudeDesktopConfigURL,
+            cliPathToRegister: cliPathToRegister
+        ).preview
+    }
 
+    private func makeClaudeDesktopRemovalGuidance(configURL: URL) -> AIClientIntegrationSnippet {
+        AIClientIntegrationSnippet(
+            client: .claudeDesktop,
+            format: .json,
+            title: "Manual Claude Desktop Removal Guidance",
+            snippet:
+                #"Remove only the "cmdrack" entry under "mcpServers" in claude_desktop_config.json while preserving all other MCP servers and settings."#,
+            suggestedConfigDirectoryURL: configURL.deletingLastPathComponent(),
+            suggestedConfigFileURL: configURL,
+            supportsAutomaticMerge: false
+        )
+    }
+
+    private func prepareClaudeDesktopMutationWithSnapshot(
+        at readURL: URL,
+        cliPathToRegister: String?
+    ) throws(RackError) -> (preview: ClaudeDesktopConfigPreview, snapshotData: Data?) {
+        let configURL = paths.claudeDesktopConfigURL
+        let degradationSnippet: AIClientIntegrationSnippet =
+            if let cliPathToRegister {
+                makeClientSnippet(for: .claudeDesktop, cliPath: cliPathToRegister)
+            } else {
+                makeClaudeDesktopRemovalGuidance(configURL: configURL)
+            }
+
+        let snapshotData: Data?
         let existingText: String
-        let fileExists = FileManager.default.fileExists(atPath: configURL.path)
-        if fileExists {
+        if FileManager.default.fileExists(atPath: readURL.path) {
             let data: Data
             do {
-                data = try Data(contentsOf: configURL)
+                data = try Data(contentsOf: readURL)
             } catch {
-                throw .ioError(path: configURL.path, detail: error.localizedDescription)
+                throw .ioError(path: readURL.path, detail: error.localizedDescription)
             }
-            existingText = String(decoding: data, as: UTF8.self)
+            snapshotData = data
+            guard let strictText = String(data: data, encoding: .utf8) else {
+                return (
+                    .degradedToSnippet(
+                        reason: .malformedJSON,
+                        snippet: degradationSnippet,
+                        configURL: configURL
+                    ),
+                    snapshotData
+                )
+            }
+            existingText = strictText
         } else {
+            snapshotData = nil
             existingText = ""
         }
 
@@ -701,10 +774,13 @@ public struct AIClientConfigAdapter: Sendable {
             rootObject = [:]
         } else {
             if Self.containsJSONCComments(existingText) {
-                return .degradedToSnippet(
-                    reason: .jsoncCommentsDetected,
-                    snippet: snippet,
-                    configURL: configURL
+                return (
+                    .degradedToSnippet(
+                        reason: .jsoncCommentsDetected,
+                        snippet: degradationSnippet,
+                        configURL: configURL
+                    ),
+                    snapshotData
                 )
             }
 
@@ -712,18 +788,24 @@ public struct AIClientConfigAdapter: Sendable {
             do {
                 parsedObject = try JSONSerialization.jsonObject(with: Data(existingText.utf8), options: [])
             } catch {
-                return .degradedToSnippet(
-                    reason: .malformedJSON,
-                    snippet: snippet,
-                    configURL: configURL
+                return (
+                    .degradedToSnippet(
+                        reason: .malformedJSON,
+                        snippet: degradationSnippet,
+                        configURL: configURL
+                    ),
+                    snapshotData
                 )
             }
 
             guard let dict = parsedObject as? [String: Any] else {
-                return .degradedToSnippet(
-                    reason: .nonObjectRoot,
-                    snippet: snippet,
-                    configURL: configURL
+                return (
+                    .degradedToSnippet(
+                        reason: .nonObjectRoot,
+                        snippet: degradationSnippet,
+                        configURL: configURL
+                    ),
+                    snapshotData
                 )
             }
             rootObject = dict
@@ -732,10 +814,13 @@ public struct AIClientConfigAdapter: Sendable {
         var mcpServers: [String: Any]
         if let existingServers = rootObject["mcpServers"] {
             guard let serversDict = existingServers as? [String: Any] else {
-                return .degradedToSnippet(
-                    reason: .invalidMCPServersNode,
-                    snippet: snippet,
-                    configURL: configURL
+                return (
+                    .degradedToSnippet(
+                        reason: .invalidMCPServersNode,
+                        snippet: degradationSnippet,
+                        configURL: configURL
+                    ),
+                    snapshotData
                 )
             }
             mcpServers = serversDict
@@ -753,14 +838,17 @@ public struct AIClientConfigAdapter: Sendable {
             proposedText = try Self.encodeStandardJSONObject(rootObject)
         } else {
             guard mcpServers[Self.mcpServerKey] != nil else {
-                return .ready(
-                    TextChangePreview(
-                        targetPath: configURL.path,
-                        previousContent: existingText,
-                        proposedContent: existingText,
-                        unifiedDiff: "",
-                        hasChanges: false
-                    )
+                return (
+                    .ready(
+                        TextChangePreview(
+                            targetPath: configURL.path,
+                            previousContent: existingText,
+                            proposedContent: existingText,
+                            unifiedDiff: "",
+                            hasChanges: false
+                        )
+                    ),
+                    snapshotData
                 )
             }
             mcpServers.removeValue(forKey: Self.mcpServerKey)
@@ -773,21 +861,25 @@ public struct AIClientConfigAdapter: Sendable {
             newText: proposedText,
             fileName: configURL.lastPathComponent
         )
-        return .ready(
-            TextChangePreview(
-                targetPath: configURL.path,
-                previousContent: existingText,
-                proposedContent: proposedText,
-                unifiedDiff: diff,
-                hasChanges: existingText != proposedText
-            )
+        return (
+            .ready(
+                TextChangePreview(
+                    targetPath: configURL.path,
+                    previousContent: existingText,
+                    proposedContent: proposedText,
+                    unifiedDiff: diff,
+                    hasChanges: existingText != proposedText
+                )
+            ),
+            snapshotData
         )
     }
 
     private func applyClaudeDesktopMutation(
         cliPathToRegister: String?,
         allowSymlinkTargetWrite: Bool,
-        now: Date
+        now: Date,
+        onBeforeCommitForTesting: (() -> Void)?
     ) throws(RackError) -> ClaudeDesktopConfigApplyResult {
         let configuredURL = paths.claudeDesktopConfigURL
         let status = UnsafeDarwinBridge.inspectPath(configuredURL.path)
@@ -804,43 +896,82 @@ public struct AIClientConfigAdapter: Sendable {
             writeURL = configuredURL
         }
 
-        let preview = try prepareClaudeDesktopMutation(cliPathToRegister: cliPathToRegister)
-        switch preview {
-        case let .degradedToSnippet(reason, snippet, configURL):
-            return .degradedToSnippet(reason: reason, snippet: snippet, configURL: configURL)
-        case let .ready(change):
-            guard change.hasChanges else {
-                return .applied(configURL: writeURL, backupURL: nil, unifiedDiff: "", changed: false)
-            }
-
-            let parentDir = writeURL.deletingLastPathComponent()
-            do {
-                try FileManager.default.createDirectory(at: parentDir, withIntermediateDirectories: true)
-            } catch {
-                throw .ioError(path: parentDir.path, detail: error.localizedDescription)
-            }
-
-            let backupURL: URL?
-            if FileManager.default.fileExists(atPath: writeURL.path) {
-                backupURL = try createBackup(
-                    of: writeURL,
-                    filename: configuredURL.lastPathComponent,
-                    now: now
-                )
-            } else {
-                backupURL = nil
-            }
-
-            try UnsafeDarwinBridge.createSecureFileAtomically(
-                atPath: writeURL.path,
-                permissions: 0o600,
-                contents: Data(change.proposedContent.utf8)
+        return try Self.pathLocks.withLock(for: writeURL) { () throws(RackError) -> ClaudeDesktopConfigApplyResult in
+            let prepared = try prepareClaudeDesktopMutationWithSnapshot(
+                at: writeURL,
+                cliPathToRegister: cliPathToRegister
             )
-            return .applied(
-                configURL: writeURL,
-                backupURL: backupURL,
-                unifiedDiff: change.unifiedDiff,
-                changed: true
+            switch prepared.preview {
+            case let .degradedToSnippet(reason, snippet, configURL):
+                return .degradedToSnippet(reason: reason, snippet: snippet, configURL: configURL)
+            case let .ready(change):
+                guard change.hasChanges else {
+                    return .applied(configURL: writeURL, backupURL: nil, unifiedDiff: "", changed: false)
+                }
+
+                onBeforeCommitForTesting?()
+
+                // Re-verify live bytes match snapshot right before backup & atomic commit so
+                // concurrent out-of-process edits are never silently overwritten.
+                let liveData = try Self.readOptionalFileBytes(at: writeURL)
+                guard liveData == prepared.snapshotData else {
+                    throw .ioError(
+                        path: writeURL.path,
+                        detail: "Claude Desktop configuration changed concurrently before commit; retry safely."
+                    )
+                }
+
+                let parentDir = writeURL.deletingLastPathComponent()
+                do {
+                    try FileManager.default.createDirectory(at: parentDir, withIntermediateDirectories: true)
+                } catch {
+                    throw .ioError(path: parentDir.path, detail: error.localizedDescription)
+                }
+
+                let backupURL: URL?
+                if let snapshotBytes = prepared.snapshotData {
+                    backupURL = try createBackup(
+                        contents: snapshotBytes,
+                        filename: configuredURL.lastPathComponent,
+                        now: now
+                    )
+                } else {
+                    backupURL = nil
+                }
+
+                try UnsafeDarwinBridge.createSecureFileAtomically(
+                    atPath: writeURL.path,
+                    permissions: 0o600,
+                    contents: Data(change.proposedContent.utf8)
+                )
+                return .applied(
+                    configURL: writeURL,
+                    backupURL: backupURL,
+                    unifiedDiff: change.unifiedDiff,
+                    changed: true
+                )
+            }
+        }
+    }
+
+    private static func readOptionalFileBytes(at url: URL) throws(RackError) -> Data? {
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            return nil
+        }
+        do {
+            return try Data(contentsOf: url)
+        } catch {
+            throw .ioError(path: url.path, detail: error.localizedDescription)
+        }
+    }
+
+    private static func verifyExecutableHelper(at cliURL: URL) throws(RackError) {
+        let resolvedURL = cliURL.resolvingSymlinksInPath().standardizedFileURL
+        let isRegular = (try? resolvedURL.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile ?? false
+        guard isRegular && FileManager.default.isExecutableFile(atPath: resolvedURL.path) else {
+            throw .ioError(
+                path: cliURL.path,
+                detail: "Embedded cmdrack helper binary does not exist or is not executable."
             )
         }
     }
@@ -857,33 +988,18 @@ public struct AIClientConfigAdapter: Sendable {
         }
     }
 
-    private func createBackup(of sourceURL: URL, filename: String, now: Date) throws(RackError) -> URL {
-        let data: Data
-        do {
-            data = try Data(contentsOf: sourceURL)
-        } catch {
-            throw .ioError(path: sourceURL.path, detail: error.localizedDescription)
-        }
-
+    private func createBackup(contents data: Data, filename: String, now: Date) throws(RackError) -> URL {
         let stamp = ShellConfigStore.makeBackupTimestamp(from: now)
         let backupFolder = paths.backupsDirURL.appendingPathComponent(stamp, isDirectory: true)
         try ensureSecureDirectory(at: paths.backupsDirURL)
         try ensureSecureDirectory(at: backupFolder)
 
-        var destinationURL = backupFolder.appendingPathComponent(filename, isDirectory: false)
-        if FileManager.default.fileExists(atPath: destinationURL.path) {
-            destinationURL = backupFolder.appendingPathComponent(
-                "\(filename).\(UUID().uuidString.prefix(8))",
-                isDirectory: false
-            )
-        }
-
-        try UnsafeDarwinBridge.createSecureFileAtomically(
-            atPath: destinationURL.path,
+        return try UnsafeDarwinBridge.createUniqueSecureFileAtomically(
+            inDirectory: backupFolder,
+            preferredFilename: filename,
             permissions: 0o600,
             contents: data
         )
-        return destinationURL
     }
 
     private func ensureSecureDirectory(at url: URL) throws(RackError) {
@@ -908,7 +1024,16 @@ public struct AIClientConfigAdapter: Sendable {
         configPath: String,
         expectedCLIPath: String?
     ) -> (RegisteredClientAuditEntry, [BrewMCPOverlapFinding]) {
-        let rawText = String(decoding: data, as: UTF8.self)
+        guard let rawText = String(data: data, encoding: .utf8) else {
+            let entry = RegisteredClientAuditEntry(
+                client: client,
+                configPath: configPath,
+                registeredCommandPath: nil,
+                health: .unparseableConfig,
+                detail: "Configuration file is not valid UTF-8."
+            )
+            return (entry, [])
+        }
         if Self.containsJSONCComments(rawText) {
             let entry = RegisteredClientAuditEntry(
                 client: client,
@@ -976,12 +1101,12 @@ public struct AIClientConfigAdapter: Sendable {
         client: AIClientKind,
         configPath: String,
         expectedCLIPath: String?
-    ) -> (RegisteredClientAuditEntry, BrewMCPOverlapFinding?) {
+    ) -> (RegisteredClientAuditEntry, [BrewMCPOverlapFinding]) {
         var currentSection: String?
         var cmdrackCommand: String?
         var currentSectionCommand: String?
         var currentSectionHasMCPServerArg = false
-        var overlap: BrewMCPOverlapFinding?
+        var overlaps: [BrewMCPOverlapFinding] = []
 
         func finalizeSection() {
             guard let section = currentSection, let cmd = currentSectionCommand else { return }
@@ -993,7 +1118,7 @@ public struct AIClientConfigAdapter: Sendable {
                 Self.isBrewExecutableCommand(cmd)
             {
                 let name = String(section.dropFirst("mcp_servers.".count))
-                overlap = BrewMCPOverlapFinding(client: client, configPath: configPath, serverName: name)
+                overlaps.append(BrewMCPOverlapFinding(client: client, configPath: configPath, serverName: name))
             }
         }
 
@@ -1009,13 +1134,16 @@ public struct AIClientConfigAdapter: Sendable {
                 currentSectionHasMCPServerArg = false
                 continue
             }
-            if let match = trimmed.firstMatch(of: #/^command\s*=\s*"([^"]+)"/#) {
-                currentSectionCommand = String(match.output.1)
-            } else if trimmed.hasPrefix("args"), trimmed.contains("\"mcp-server\"") {
+            if let match = trimmed.firstMatch(of: #/^command\s*=\s*(.+)$/#) {
+                currentSectionCommand = Self.parseTOMLStringValue(String(match.output.1))
+            } else if trimmed.hasPrefix("args"),
+                trimmed.contains("\"mcp-server\"") || trimmed.contains("'mcp-server'")
+            {
                 currentSectionHasMCPServerArg = true
             }
         }
         finalizeSection()
+        overlaps.sort { $0.serverName < $1.serverName }
 
         guard let cmdrackCommand else {
             let entry = RegisteredClientAuditEntry(
@@ -1025,7 +1153,7 @@ public struct AIClientConfigAdapter: Sendable {
                 health: .notConfigured,
                 detail: "CmdRack MCP server is not registered in this TOML config."
             )
-            return (entry, overlap)
+            return (entry, overlaps)
         }
 
         let entry = evaluateRegisteredCommandPath(
@@ -1034,7 +1162,77 @@ public struct AIClientConfigAdapter: Sendable {
             configPath: configPath,
             expectedCLIPath: expectedCLIPath
         )
-        return (entry, overlap)
+        return (entry, overlaps)
+    }
+
+    internal static func parseTOMLStringValue(_ rawRHS: String) -> String? {
+        let trimmed = rawRHS.trimmingCharacters(in: .whitespaces)
+        guard let first = trimmed.first else { return nil }
+
+        // TOML literal string ('...') — no escape sequences.
+        if first == "'" {
+            let afterOpen = trimmed.index(after: trimmed.startIndex)
+            guard let closeIndex = trimmed[afterOpen...].firstIndex(of: "'") else {
+                return nil
+            }
+            return String(trimmed[afterOpen..<closeIndex])
+        }
+
+        // TOML basic string ("...") — decode standard escape sequences.
+        guard first == "\"" else { return nil }
+        var result = ""
+        var index = trimmed.index(after: trimmed.startIndex)
+        while index < trimmed.endIndex {
+            let ch = trimmed[index]
+            if ch == "\"" {
+                return result
+            }
+            if ch == "\\" {
+                let next = trimmed.index(after: index)
+                guard next < trimmed.endIndex else { return nil }
+                let esc = trimmed[next]
+                switch esc {
+                case "\"":
+                    result.append("\"")
+                    index = trimmed.index(after: next)
+                case "\\":
+                    result.append("\\")
+                    index = trimmed.index(after: next)
+                case "n":
+                    result.append("\n")
+                    index = trimmed.index(after: next)
+                case "r":
+                    result.append("\r")
+                    index = trimmed.index(after: next)
+                case "t":
+                    result.append("\t")
+                    index = trimmed.index(after: next)
+                case "b":
+                    result.append("\u{08}")
+                    index = trimmed.index(after: next)
+                case "f":
+                    result.append("\u{0C}")
+                    index = trimmed.index(after: next)
+                case "u", "U":
+                    let hexLen = (esc == "u") ? 4 : 8
+                    let hexStart = trimmed.index(after: next)
+                    guard let hexEnd = trimmed.index(hexStart, offsetBy: hexLen, limitedBy: trimmed.endIndex),
+                        let codePoint = UInt32(trimmed[hexStart..<hexEnd], radix: 16),
+                        let scalar = UnicodeScalar(codePoint)
+                    else {
+                        return nil
+                    }
+                    result.unicodeScalars.append(scalar)
+                    index = hexEnd
+                default:
+                    return nil
+                }
+            } else {
+                result.append(ch)
+                index = trimmed.index(after: index)
+            }
+        }
+        return nil
     }
 
     private func evaluateRegisteredCommandPath(
@@ -1044,7 +1242,9 @@ public struct AIClientConfigAdapter: Sendable {
         expectedCLIPath: String?
     ) -> RegisteredClientAuditEntry {
         let commandURL = URL(fileURLWithPath: commandPath)
-        guard FileManager.default.isExecutableFile(atPath: commandURL.path) else {
+        let resolvedCommandURL = commandURL.resolvingSymlinksInPath().standardizedFileURL
+        let isRegular = (try? resolvedCommandURL.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile ?? false
+        guard isRegular && FileManager.default.isExecutableFile(atPath: resolvedCommandURL.path) else {
             return RegisteredClientAuditEntry(
                 client: client,
                 configPath: configPath,
@@ -1054,27 +1254,31 @@ public struct AIClientConfigAdapter: Sendable {
             )
         }
 
-        if let bundleURL = AppPaths.resolveHostAppBundleURL(from: commandURL) {
-            guard paths.isSupportedAppInstallLocation(bundleURL) else {
-                return RegisteredClientAuditEntry(
-                    client: client,
-                    configPath: configPath,
-                    registeredCommandPath: commandPath,
-                    health: .unsupportedInstallLocation,
-                    detail: "Registered CmdRack.app is outside /Applications or ~/Applications."
-                )
-            }
-        } else {
+        // Require embedded `cmdrack` helper path (`Contents/Helpers/cmdrack` or legacy `Contents/MacOS/cmdrack`).
+        guard
+            Self.isCmdRackManagedSymlinkTarget(resolvedCommandURL.path),
+            let bundleURL = AppPaths.resolveHostAppBundleURL(from: resolvedCommandURL)
+        else {
             return RegisteredClientAuditEntry(
                 client: client,
                 configPath: configPath,
                 registeredCommandPath: commandPath,
                 health: .unsupportedInstallLocation,
-                detail: "Registered command path does not resolve to an embedded CmdRack.app bundle."
+                detail: "Registered command path does not resolve to an embedded CmdRack.app cmdrack helper."
             )
         }
 
-        let resolvedCommandPath = commandURL.resolvingSymlinksInPath().standardizedFileURL.path
+        guard paths.isSupportedAppInstallLocation(bundleURL) else {
+            return RegisteredClientAuditEntry(
+                client: client,
+                configPath: configPath,
+                registeredCommandPath: commandPath,
+                health: .unsupportedInstallLocation,
+                detail: "Registered CmdRack.app is outside /Applications or ~/Applications."
+            )
+        }
+
+        let resolvedCommandPath = resolvedCommandURL.path
         if let expectedCLIPath, resolvedCommandPath != expectedCLIPath {
             return RegisteredClientAuditEntry(
                 client: client,
@@ -1112,6 +1316,35 @@ public struct AIClientConfigAdapter: Sendable {
         case failed(String)
     }
 
+    private static func resolveSymlinkTargetURL(_ targetPath: String, relativeTo symlinkURL: URL) -> URL {
+        if targetPath.hasPrefix("/") {
+            return URL(fileURLWithPath: targetPath).resolvingSymlinksInPath().standardizedFileURL
+        }
+        return URL(
+            fileURLWithPath: targetPath,
+            relativeTo: symlinkURL.deletingLastPathComponent()
+        ).resolvingSymlinksInPath().standardizedFileURL
+    }
+
+    private static func verifiedManagedSymlinkIdentity(at url: URL) -> UnsafeDarwinBridge.SymlinkIdentity? {
+        let status = UnsafeDarwinBridge.inspectPath(url.path)
+        guard status.exists, status.isSymlink, let inode = status.inode else {
+            return nil
+        }
+        guard let rawTarget = try? UnsafeDarwinBridge.readSymlinkDestination(atPath: url.path) else {
+            return nil
+        }
+        let resolvedTarget = resolveSymlinkTargetURL(rawTarget, relativeTo: url)
+        guard isCmdRackManagedSymlinkTarget(resolvedTarget.path) else {
+            return nil
+        }
+        return UnsafeDarwinBridge.SymlinkIdentity(
+            inode: inode,
+            deviceID: status.deviceID,
+            destination: rawTarget
+        )
+    }
+
     private static func inspectSymlinkLocation(
         at url: URL,
         expectedCLIPath: String?
@@ -1126,13 +1359,14 @@ public struct AIClientConfigAdapter: Sendable {
         guard let targetPath = try? UnsafeDarwinBridge.readSymlinkDestination(atPath: url.path) else {
             return .unrelatedSymlink(targetPath: "<unreadable>")
         }
-        guard isCmdRackManagedSymlinkTarget(targetPath) else {
+        let resolvedURL = resolveSymlinkTargetURL(targetPath, relativeTo: url)
+        guard isCmdRackManagedSymlinkTarget(resolvedURL.path) else {
             return .unrelatedSymlink(targetPath: targetPath)
         }
 
-        let resolvedTarget = URL(fileURLWithPath: targetPath).resolvingSymlinksInPath().standardizedFileURL.path
-        let executable = FileManager.default.isExecutableFile(atPath: resolvedTarget)
-        let matchesExpected = expectedCLIPath.map { resolvedTarget == $0 }
+        let isRegular = (try? resolvedURL.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile ?? false
+        let executable = isRegular && FileManager.default.isExecutableFile(atPath: resolvedURL.path)
+        let matchesExpected = expectedCLIPath.map { resolvedURL.path == $0 }
         return .managedSymlink(
             targetPath: targetPath,
             isTargetExecutable: executable,
@@ -1145,33 +1379,47 @@ public struct AIClientConfigAdapter: Sendable {
         pointingTo targetURL: URL
     ) -> SymlinkPlacementOutcome {
         let fileManager = FileManager.default
-        let state = Self.inspectSymlinkLocation(at: symlinkURL, expectedCLIPath: nil)
+        return Self.pathLocks.withLock(for: symlinkURL) { () -> SymlinkPlacementOutcome in
+            let state = Self.inspectSymlinkLocation(at: symlinkURL, expectedCLIPath: nil)
+            let replacingIdentity: UnsafeDarwinBridge.SymlinkIdentity?
+            switch state {
+            case .unrelatedFile, .unrelatedSymlink:
+                return .unrelatedConflict
+            case .managedSymlink:
+                guard let identity = Self.verifiedManagedSymlinkIdentity(at: symlinkURL) else {
+                    return .unrelatedConflict
+                }
+                replacingIdentity = identity
+            case .notPresent:
+                replacingIdentity = nil
+            }
 
-        switch state {
-        case .unrelatedFile, .unrelatedSymlink:
-            return .unrelatedConflict
-        case .managedSymlink, .notPresent:
-            break
-        }
-
-        let parentDir = symlinkURL.deletingLastPathComponent()
-        do {
+            let parentDir = symlinkURL.deletingLastPathComponent()
             if !fileManager.fileExists(atPath: parentDir.path) {
-                try fileManager.createDirectory(at: parentDir, withIntermediateDirectories: true)
+                do {
+                    try fileManager.createDirectory(at: parentDir, withIntermediateDirectories: true)
+                } catch {
+                    if Self.isPermissionDeniedError(error) {
+                        return .notWritable
+                    }
+                    return .failed(error.localizedDescription)
+                }
             }
-            if case .managedSymlink = state {
-                try fileManager.removeItem(at: symlinkURL)
-            }
-            try fileManager.createSymbolicLink(
+
+            switch UnsafeDarwinBridge.placeSymlinkAtomically(
                 atPath: symlinkURL.path,
-                withDestinationPath: targetURL.path
-            )
-            return .installed
-        } catch {
-            if Self.isPermissionDeniedError(error) {
+                destinationPath: targetURL.path,
+                replacing: replacingIdentity
+            ) {
+            case .installed:
+                return .installed
+            case .permissionDenied:
                 return .notWritable
+            case .conflictExists:
+                return .unrelatedConflict
+            case let .failed(detail):
+                return .failed(detail)
             }
-            return .failed(error.localizedDescription)
         }
     }
 
@@ -1196,5 +1444,46 @@ public struct AIClientConfigAdapter: Sendable {
             return isPermissionDeniedError(underlying)
         }
         return false
+    }
+}
+
+/// Process-wide per-canonical-path synchronous lock table protecting config files and CLI symlinks
+/// against concurrent in-process read-modify-write races.
+private final class ConfigPathLockTable: Sendable {
+    private final class EntryLock: Sendable {
+        let mutex = Mutex<Void>(())
+    }
+
+    private let locks = Mutex<[String: EntryLock]>([:])
+
+    func withLock<T>(for url: URL, body: () -> T) -> T {
+        let entry = lockEntry(for: url)
+        return entry.mutex.withLock { _ in
+            body()
+        }
+    }
+
+    func withLock<T>(for url: URL, body: () throws(RackError) -> T) throws(RackError) -> T {
+        let entry = lockEntry(for: url)
+        return try entry.mutex.withLock { _ throws(RackError) in
+            try body()
+        }
+    }
+
+    private func lockEntry(for url: URL) -> EntryLock {
+        let key = canonicalKey(for: url)
+        return locks.withLock { table -> EntryLock in
+            if let existing = table[key] {
+                return existing
+            }
+            let created = EntryLock()
+            table[key] = created
+            return created
+        }
+    }
+
+    private func canonicalKey(for url: URL) -> String {
+        let parent = url.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL
+        return parent.appendingPathComponent(url.lastPathComponent).path
     }
 }

@@ -233,6 +233,187 @@ public enum UnsafeDarwinBridge: Sendable {
         renamed = true
     }
 
+    public struct SymlinkIdentity: Sendable, Equatable {
+        public let inode: UInt64
+        public let deviceID: UInt64?
+        public let destination: String
+
+        public init(inode: UInt64, deviceID: UInt64?, destination: String) {
+            self.inode = inode
+            self.deviceID = deviceID
+            self.destination = destination
+        }
+    }
+
+    public enum SymlinkPlacementStatus: Sendable, Equatable {
+        case installed
+        case permissionDenied
+        case conflictExists
+        case failed(String)
+    }
+
+    /// Atomically creates a brand-new secure file inside `directoryURL`, starting with `preferredFilename`
+    /// and retrying with a UUID suffix on `EEXIST` via `renamex_np(..., RENAME_EXCL)` so concurrent backups
+    /// can never clobber one another or return duplicate URLs.
+    public static func createUniqueSecureFileAtomically(
+        inDirectory directoryURL: URL,
+        preferredFilename: String,
+        permissions: UInt16 = 0o600,
+        contents: Data,
+        fsyncBeforeRename: Bool = true
+    ) throws(RackError) -> URL {
+        let tempName = ".cmdrack.tmp.\(UUID().uuidString)"
+        let tempPath = directoryURL.appendingPathComponent(tempName).path
+
+        let fd = unsafe Darwin.open(
+            tempPath,
+            Darwin.O_CREAT | Darwin.O_EXCL | Darwin.O_WRONLY | Darwin.O_NOFOLLOW | Darwin.O_CLOEXEC,
+            mode_t(permissions)
+        )
+        guard fd >= 0 else {
+            throw .ioError(path: tempPath, detail: posixErrorMessage(Darwin.errno))
+        }
+
+        var fdClosed = false
+        var renamed = false
+        defer {
+            if !fdClosed {
+                _ = Darwin.close(fd)
+            }
+            if !renamed {
+                _ = unsafe Darwin.unlink(tempPath)
+            }
+        }
+
+        if Darwin.fchmod(fd, mode_t(permissions)) != 0 {
+            throw .ioError(path: tempPath, detail: posixErrorMessage(Darwin.errno))
+        }
+        try writeAllBytes(contents, to: fd, pathForError: tempPath)
+        if fsyncBeforeRename, Darwin.fsync(fd) != 0 {
+            throw .ioError(path: tempPath, detail: posixErrorMessage(Darwin.errno))
+        }
+
+        let closeRC = Darwin.close(fd)
+        fdClosed = true
+        if closeRC != 0 {
+            throw .ioError(path: tempPath, detail: posixErrorMessage(Darwin.errno))
+        }
+
+        for attempt in 0..<32 {
+            let candidateName =
+                attempt == 0
+                ? preferredFilename
+                : "\(preferredFilename).\(UUID().uuidString.prefix(8))"
+            let candidateURL = directoryURL.appendingPathComponent(candidateName, isDirectory: false)
+            if unsafe Darwin.renamex_np(tempPath, candidateURL.path, UInt32(Darwin.RENAME_EXCL)) == 0 {
+                renamed = true
+                return candidateURL
+            }
+            let err = Darwin.errno
+            if err == Darwin.EEXIST {
+                continue
+            }
+            throw .ioError(path: candidateURL.path, detail: posixErrorMessage(err))
+        }
+
+        throw .ioError(
+            path: directoryURL.path, detail: "Failed to allocate a unique backup filename after 32 attempts.")
+    }
+
+    /// Removes a symbolic link via non-recursive `unlink(2)` only after re-verifying `lstat(2)`
+    /// (`isSymlink`, `inode`, `deviceID`) and `readlink(2)` match `expected`.
+    /// Never follows symlinks and never deletes regular files or directories.
+    public static func unlinkSymlinkIfMatching(
+        atPath path: String,
+        expected: SymlinkIdentity
+    ) throws(RackError) -> Bool {
+        let live = try inspectPathStrict(path)
+        guard live.exists else {
+            return false
+        }
+        guard
+            live.isSymlink,
+            live.inode == expected.inode,
+            expected.deviceID == nil || live.deviceID == expected.deviceID
+        else {
+            throw .ioError(path: path, detail: "Path identity changed before symlink removal.")
+        }
+        let liveDestination = try readSymlinkDestination(atPath: path)
+        guard liveDestination == expected.destination else {
+            throw .ioError(path: path, detail: "Symlink destination changed before removal.")
+        }
+
+        if unsafe Darwin.unlink(path) == 0 {
+            return true
+        }
+        let err = Darwin.errno
+        if err == Darwin.ENOENT {
+            return false
+        }
+        throw .ioError(path: path, detail: posixErrorMessage(err))
+    }
+
+    /// Atomically creates or replaces a symbolic link at `path` pointing to `destinationPath` without
+    /// using recursive deletion.
+    /// - When `replacing` is `nil`, uses `renamex_np(..., RENAME_EXCL)` so a concurrently created file is never overwritten.
+    /// - When `replacing` is provided, re-verifies `lstat(2)` + `readlink(2)` match `replacing` before atomic `rename(2)`.
+    public static func placeSymlinkAtomically(
+        atPath path: String,
+        destinationPath: String,
+        replacing expected: SymlinkIdentity?
+    ) -> SymlinkPlacementStatus {
+        let targetURL = URL(fileURLWithPath: path)
+        let parentURL = targetURL.deletingLastPathComponent()
+        let tempPath = parentURL.appendingPathComponent(".cmdrack.link.\(UUID().uuidString)").path
+
+        if unsafe Darwin.symlink(destinationPath, tempPath) != 0 {
+            return classifyPosixSymlinkError(Darwin.errno)
+        }
+
+        var installed = false
+        defer {
+            if !installed {
+                _ = unsafe Darwin.unlink(tempPath)
+            }
+        }
+
+        if let expected {
+            let live = inspectPath(path)
+            guard
+                live.exists,
+                live.isSymlink,
+                live.inode == expected.inode,
+                expected.deviceID == nil || live.deviceID == expected.deviceID,
+                let liveDest = try? readSymlinkDestination(atPath: path),
+                liveDest == expected.destination
+            else {
+                return .conflictExists
+            }
+            if unsafe Darwin.rename(tempPath, path) == 0 {
+                installed = true
+                return .installed
+            }
+            return classifyPosixSymlinkError(Darwin.errno)
+        }
+
+        if unsafe Darwin.renamex_np(tempPath, path, UInt32(Darwin.RENAME_EXCL)) == 0 {
+            installed = true
+            return .installed
+        }
+        let err = Darwin.errno
+        if err == Darwin.EEXIST {
+            return .conflictExists
+        }
+        return classifyPosixSymlinkError(err)
+    }
+
+    private static func classifyPosixSymlinkError(_ err: Int32) -> SymlinkPlacementStatus {
+        if err == Darwin.EACCES || err == Darwin.EPERM || err == Darwin.EROFS {
+            return .permissionDenied
+        }
+        return .failed(posixErrorMessage(err))
+    }
+
     /// Appends `data` to `path` using `O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW`.
     /// Intended for single-line `< 4 KB` append-only audit logs such as `mcp.jsonl`.
     public static func appendBytesAtomically(

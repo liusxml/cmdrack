@@ -1,4 +1,5 @@
 public import Foundation
+import Synchronization
 
 // MARK: - Preset Package Installation Dependency Inversion
 
@@ -394,6 +395,8 @@ public struct ShellConfigStore: Sendable {
     public let eventBus: RackEventBus?
     public let stateStore: StateStore?
 
+    private static let pathSerializers = ShellPathAsyncSerializerTable()
+
     public init(
         paths: AppPaths = .live(),
         commandRunner: any CommandRunning = StructuredPipeRunner(),
@@ -425,6 +428,8 @@ public struct ShellConfigStore: Sendable {
         var pathDefinitions: [ShellLineReference] = []
         var brewLocations: [ShellLineReference] = []
         var vfoxLocations: [ShellLineReference] = []
+        var orderedBrewLocations: [OrderedInitLocation] = []
+        var orderedVfoxLocations: [OrderedInitLocation] = []
         var conflicts: [ShellVersionManagerConflict] = []
         var targetZshrcPreview = ""
         var hasManagedFence = false
@@ -441,7 +446,7 @@ public struct ShellConfigStore: Sendable {
             let rawContent: String
             let fileExistsOnDisk: Bool
             if status.exists && FileManager.default.fileExists(atPath: url.path) {
-                rawContent = try Self.readUTF8File(at: url)
+                rawContent = try Self.readLossyUTF8File(at: url)
                 fileExistsOnDisk = true
             } else {
                 rawContent = ""
@@ -449,12 +454,13 @@ public struct ShellConfigStore: Sendable {
             }
 
             let lines = Self.splitLinesPreservingEmpty(rawContent)
-            let redactedPreview = CredentialRedactor.redact(rawContent)
+            let redactedPreview = Self.redactShellPreview(rawContent)
+            var zshrcManagedFence: ManagedFenceMatch?
 
             if role == .zshrc {
                 targetZshrcPreview = redactedPreview
-                hasManagedFence =
-                    rawContent.contains(Self.fenceStartMarker) && rawContent.contains(Self.fenceEndMarker)
+                zshrcManagedFence = try? Self.locateManagedFence(in: rawContent)
+                hasManagedFence = zshrcManagedFence != nil
             }
 
             snapshots.append(
@@ -479,7 +485,7 @@ public struct ShellConfigStore: Sendable {
                 }
 
                 let codePart = Self.stripInlineComment(trimmed)
-                let redactedLine = CredentialRedactor.redact(trimmed)
+                let redactedLine = Self.redactShellPreview(trimmed)
 
                 // Detect PATH / path definitions.
                 if Self.isPathDefinitionLine(codePart) {
@@ -493,18 +499,23 @@ public struct ShellConfigStore: Sendable {
                     )
                 }
 
-                // Extract top-level export / variable definitions.
-                if let discovered = Self.parseExportStatement(
+                // Extract top-level export / variable definitions (redacting credentials and clearing overwritten literals).
+                if let parsed = Self.parseExportStatement(
                     codePart,
                     filePath: url.path,
                     fileRole: role,
                     lineNumber: lineNumber
                 ) {
-                    exportedVariables.append(discovered)
-                    if let literal = discovered.literalValue {
-                        effectiveLiteralExports[discovered.name] = literal
-                    } else if discovered.isDynamicExpression && seenDynamicNames.insert(discovered.name).inserted {
-                        dynamicExportNames.append(discovered.name)
+                    exportedVariables.append(parsed.variable)
+                    if parsed.containsCredential {
+                        effectiveLiteralExports.removeValue(forKey: parsed.variable.name)
+                    } else if let literal = parsed.variable.literalValue {
+                        effectiveLiteralExports[parsed.variable.name] = literal
+                    } else if parsed.variable.isDynamicExpression {
+                        effectiveLiteralExports.removeValue(forKey: parsed.variable.name)
+                        if seenDynamicNames.insert(parsed.variable.name).inserted {
+                            dynamicExportNames.append(parsed.variable.name)
+                        }
                     }
                 }
 
@@ -520,6 +531,14 @@ public struct ShellConfigStore: Sendable {
                             isConditionalGuard: guarded
                         )
                     )
+                    orderedBrewLocations.append(
+                        OrderedInitLocation(
+                            fileRole: role,
+                            anchorLine: lineNumber,
+                            sourcedSubLine: 0,
+                            isConditionalGuard: guarded
+                        )
+                    )
                 }
 
                 // Detect `vfox activate zsh`.
@@ -530,6 +549,14 @@ public struct ShellConfigStore: Sendable {
                             fileRole: role,
                             lineNumber: lineNumber,
                             lineContent: redactedLine
+                        )
+                    )
+                    orderedVfoxLocations.append(
+                        OrderedInitLocation(
+                            fileRole: role,
+                            anchorLine: lineNumber,
+                            sourcedSubLine: 0,
+                            isConditionalGuard: false
                         )
                     )
                 }
@@ -547,11 +574,70 @@ public struct ShellConfigStore: Sendable {
                     )
                 }
             }
+
+            // Account for Brew / vfox initializers sourced via the managed `.zshrc` fence at its chain position.
+            if role == .zshrc,
+                let fence = zshrcManagedFence,
+                Self.fenceSourcesManagedShell(fence.body),
+                FileManager.default.isReadableFile(atPath: paths.managedShellFileURL.path),
+                let managedContent = try? Self.readLossyUTF8File(at: paths.managedShellFileURL)
+            {
+                let managedLines = Self.splitLinesPreservingEmpty(managedContent)
+                for (managedIndex, rawManagedLine) in managedLines.enumerated() {
+                    let managedLineNumber = managedIndex + 1
+                    let trimmed = rawManagedLine.trimmingCharacters(in: .whitespaces)
+                    if trimmed.isEmpty || trimmed.hasPrefix("#") {
+                        continue
+                    }
+                    let codePart = Self.stripInlineComment(trimmed)
+                    let redactedLine = Self.redactShellPreview(trimmed)
+
+                    if Self.isBrewShellenvLine(codePart) {
+                        let guarded = Self.isConditionalBrewGuardLine(codePart)
+                        brewLocations.append(
+                            ShellLineReference(
+                                filePath: paths.managedShellFileURL.path,
+                                fileRole: .zshrc,
+                                lineNumber: managedLineNumber,
+                                lineContent: redactedLine,
+                                isConditionalGuard: guarded
+                            )
+                        )
+                        orderedBrewLocations.append(
+                            OrderedInitLocation(
+                                fileRole: .zshrc,
+                                anchorLine: fence.startLineNumber,
+                                sourcedSubLine: managedLineNumber,
+                                isConditionalGuard: guarded
+                            )
+                        )
+                    }
+
+                    if Self.isVfoxActivateLine(codePart) {
+                        vfoxLocations.append(
+                            ShellLineReference(
+                                filePath: paths.managedShellFileURL.path,
+                                fileRole: .zshrc,
+                                lineNumber: managedLineNumber,
+                                lineContent: redactedLine
+                            )
+                        )
+                        orderedVfoxLocations.append(
+                            OrderedInitLocation(
+                                fileRole: .zshrc,
+                                anchorLine: fence.startLineNumber,
+                                sourcedSubLine: managedLineNumber,
+                                isConditionalGuard: false
+                            )
+                        )
+                    }
+                }
+            }
         }
 
         let initOrderStatus = Self.evaluateInitOrder(
-            brewLocations: brewLocations,
-            vfoxLocations: vfoxLocations
+            brewLocations: orderedBrewLocations,
+            vfoxLocations: orderedVfoxLocations
         )
         let diagnosticSummary = Self.buildDiagnosticSummary(
             initOrderStatus: initOrderStatus,
@@ -783,7 +869,7 @@ public struct ShellConfigStore: Sendable {
         let targetURL = paths.managedShellFileURL
         let previous: String
         if FileManager.default.fileExists(atPath: targetURL.path) {
-            previous = try Self.readUTF8File(at: targetURL)
+            previous = try Self.readLossyUTF8File(at: targetURL)
         } else {
             previous = ""
         }
@@ -803,6 +889,7 @@ public struct ShellConfigStore: Sendable {
 
     /// Renders, validates via `/bin/zsh -n`, backs up existing `shell.zsh`, atomically writes
     /// `$HOME/.config/cmdrack/shell.zsh` (`0o600`), and publishes `.shellConfigChanged`.
+    /// Serialized FIFO per canonical `shell.zsh` path so slower syntax checks can never overwrite newer writes.
     @discardableResult
     public func writeManagedShellScript(
         entries: [ShellEntry],
@@ -811,6 +898,73 @@ public struct ShellConfigStore: Sendable {
         includeVfoxActivate: Bool = true,
         brewPrefixPath: String? = nil,
         now: Date = Date()
+    ) async throws(RackError) -> ShellConfigWriteResult {
+        try await Self.pathSerializers.withLock(for: paths.managedShellFileURL) {
+            () async throws(RackError) -> ShellConfigWriteResult in
+            try await self.writeManagedShellScriptUnlocked(
+                entries: entries,
+                launchAliases: launchAliases,
+                includeBrewShellenv: includeBrewShellenv,
+                includeVfoxActivate: includeVfoxActivate,
+                brewPrefixPath: brewPrefixPath,
+                now: now
+            )
+        }
+    }
+
+    /// Reads current enabled `ShellEntry` and `LaunchAlias` rows from `stateStore` and writes `shell.zsh`,
+    /// holding the per-path FIFO serializer across the full `StateStore` snapshot -> `zsh -n` -> commit sequence.
+    @discardableResult
+    public func syncManagedShellFromStateStore(
+        includeBrewShellenv: Bool = true,
+        includeVfoxActivate: Bool = true,
+        brewPrefixPath: String? = nil,
+        now: Date = Date()
+    ) async throws(RackError) -> ShellConfigWriteResult {
+        guard let stateStore else {
+            throw .databaseError(detail: "ShellConfigStore was initialized without a StateStore.")
+        }
+        return try await syncManagedShell(
+            from: stateStore,
+            includeBrewShellenv: includeBrewShellenv,
+            includeVfoxActivate: includeVfoxActivate,
+            brewPrefixPath: brewPrefixPath,
+            now: now
+        )
+    }
+
+    /// Serializes snapshot reading from `store`, rendering, `/bin/zsh -n` validation, backup, and
+    /// atomic replacement of `shell.zsh` per canonical destination path.
+    @discardableResult
+    internal func syncManagedShell(
+        from store: StateStore,
+        includeBrewShellenv: Bool = true,
+        includeVfoxActivate: Bool = true,
+        brewPrefixPath: String? = nil,
+        now: Date = Date()
+    ) async throws(RackError) -> ShellConfigWriteResult {
+        try await Self.pathSerializers.withLock(for: paths.managedShellFileURL) {
+            () async throws(RackError) -> ShellConfigWriteResult in
+            let entries = try store.listShellEntries(enabledOnly: true)
+            let aliases = try store.listLaunchAliases(enabledOnly: true)
+            return try await self.writeManagedShellScriptUnlocked(
+                entries: entries,
+                launchAliases: aliases,
+                includeBrewShellenv: includeBrewShellenv,
+                includeVfoxActivate: includeVfoxActivate,
+                brewPrefixPath: brewPrefixPath,
+                now: now
+            )
+        }
+    }
+
+    private func writeManagedShellScriptUnlocked(
+        entries: [ShellEntry],
+        launchAliases: [LaunchAlias],
+        includeBrewShellenv: Bool,
+        includeVfoxActivate: Bool,
+        brewPrefixPath: String?,
+        now: Date
     ) async throws(RackError) -> ShellConfigWriteResult {
         let rendered = try renderManagedShellScript(
             entries: entries,
@@ -833,7 +987,7 @@ public struct ShellConfigStore: Sendable {
 
         let previousContent: String
         if existingStatus.exists {
-            previousContent = try Self.readUTF8File(at: fileURL)
+            previousContent = try Self.readLossyUTF8File(at: fileURL)
         } else {
             previousContent = ""
         }
@@ -870,29 +1024,6 @@ public struct ShellConfigStore: Sendable {
         )
     }
 
-    /// Reads current enabled `ShellEntry` and `LaunchAlias` rows from `stateStore` and writes `shell.zsh`.
-    @discardableResult
-    public func syncManagedShellFromStateStore(
-        includeBrewShellenv: Bool = true,
-        includeVfoxActivate: Bool = true,
-        brewPrefixPath: String? = nil,
-        now: Date = Date()
-    ) async throws(RackError) -> ShellConfigWriteResult {
-        guard let stateStore else {
-            throw .databaseError(detail: "ShellConfigStore was initialized without a StateStore.")
-        }
-        let entries = try stateStore.listShellEntries(enabledOnly: true)
-        let aliases = try stateStore.listLaunchAliases(enabledOnly: true)
-        return try await writeManagedShellScript(
-            entries: entries,
-            launchAliases: aliases,
-            includeBrewShellenv: includeBrewShellenv,
-            includeVfoxActivate: includeVfoxActivate,
-            brewPrefixPath: brewPrefixPath,
-            now: now
-        )
-    }
-
     // MARK: - 4. Target `.zshrc` Fenced-Block Injection & Removal
 
     /// Computes the proposed `.zshrc` content and unified diff preview for inserting/updating
@@ -901,7 +1032,7 @@ public struct ShellConfigStore: Sendable {
         let targetURL = paths.targetZshrcURL
         let previous: String
         if FileManager.default.fileExists(atPath: targetURL.path) {
-            previous = try Self.readUTF8File(at: targetURL)
+            previous = try Self.readStrictUTF8File(at: targetURL).text
         } else {
             previous = ""
         }
@@ -926,7 +1057,7 @@ public struct ShellConfigStore: Sendable {
         let targetURL = paths.targetZshrcURL
         let previous: String
         if FileManager.default.fileExists(atPath: targetURL.path) {
-            previous = try Self.readUTF8File(at: targetURL)
+            previous = try Self.readStrictUTF8File(at: targetURL).text
         } else {
             previous = ""
         }
@@ -956,6 +1087,7 @@ public struct ShellConfigStore: Sendable {
         try await mutateTargetZshrc(
             allowSymlinkTargetWrite: allowSymlinkTargetWrite,
             now: now,
+            onAfterSyntaxCheckForTesting: nil,
             transform: Self.applyManagedFence(to:)
         )
     }
@@ -970,6 +1102,7 @@ public struct ShellConfigStore: Sendable {
         try await mutateTargetZshrc(
             allowSymlinkTargetWrite: allowSymlinkTargetWrite,
             now: now,
+            onAfterSyntaxCheckForTesting: nil,
             transform: Self.removeManagedFence(from:)
         )
     }
@@ -994,6 +1127,12 @@ public struct ShellConfigStore: Sendable {
                 command: "preset:\(presetID)",
                 exitCode: 2,
                 stderrSummary: "Unknown shell tool preset '\(presetID)'."
+            )
+        }
+
+        if registerShellInitEntry && preset.shellInitSnippet != nil && stateStore == nil {
+            throw .databaseError(
+                detail: "ShellConfigStore requires a StateStore to register shell init entry for preset '\(preset.id)'."
             )
         }
 
@@ -1022,16 +1161,14 @@ public struct ShellConfigStore: Sendable {
     // MARK: - Private Implementation Helpers
 
     private func defaultManagedBrewPrefixPath() -> String {
-        if paths.environment["HOMEBREW_PREFIX"] != nil {
-            return paths.homebrewPrefixURL.path
-        }
-        return AppPaths.defaultHomebrewPrefix
+        paths.homebrewPrefixURL.path
     }
 
-    private func mutateTargetZshrc(
+    internal func mutateTargetZshrc(
         allowSymlinkTargetWrite: Bool,
         now: Date,
-        transform: (String) throws(RackError) -> String
+        onAfterSyntaxCheckForTesting: (@Sendable () -> Void)?,
+        transform: @Sendable (String) throws(RackError) -> String
     ) async throws(RackError) -> ShellConfigWriteResult {
         let configuredURL = paths.targetZshrcURL
         let status = UnsafeDarwinBridge.inspectPath(configuredURL.path)
@@ -1049,65 +1186,88 @@ public struct ShellConfigStore: Sendable {
             writeURL = configuredURL
         }
 
-        let targetExists = FileManager.default.fileExists(atPath: writeURL.path)
-        let previousContent: String =
+        return try await Self.pathSerializers.withLock(for: writeURL) {
+            () async throws(RackError) -> ShellConfigWriteResult in
+            let targetExists = FileManager.default.fileExists(atPath: writeURL.path)
+            let originalData: Data?
+            let previousContent: String
             if targetExists {
-                try Self.readUTF8File(at: writeURL)
+                let strict = try Self.readStrictUTF8File(at: writeURL)
+                originalData = strict.data
+                previousContent = strict.text
             } else {
-                ""
+                originalData = nil
+                previousContent = ""
             }
 
-        let proposedContent = try transform(previousContent)
-        let diff = UnifiedDiffBuilder.makeUnifiedDiff(
-            oldText: previousContent,
-            newText: proposedContent,
-            fileName: configuredURL.lastPathComponent
-        )
+            let proposedContent = try transform(previousContent)
+            let diff = UnifiedDiffBuilder.makeUnifiedDiff(
+                oldText: previousContent,
+                newText: proposedContent,
+                fileName: configuredURL.lastPathComponent
+            )
 
-        guard proposedContent != previousContent else {
+            guard proposedContent != previousContent else {
+                return ShellConfigWriteResult(
+                    fileURL: writeURL,
+                    backupURL: nil,
+                    renderedContent: proposedContent,
+                    unifiedDiff: diff,
+                    changed: false
+                )
+            }
+
+            let parentDir = writeURL.deletingLastPathComponent()
+            do {
+                try FileManager.default.createDirectory(at: parentDir, withIntermediateDirectories: true)
+            } catch {
+                throw .ioError(path: parentDir.path, detail: error.localizedDescription)
+            }
+
+            try await self.validateZshSyntax(of: proposedContent, inDirectory: parentDir)
+
+            onAfterSyntaxCheckForTesting?()
+
+            // Re-verify live target bytes match the validated snapshot before backup & commit.
+            let liveData = try Self.readOptionalBytes(at: writeURL)
+            guard liveData == originalData else {
+                throw .ioError(
+                    path: writeURL.path,
+                    detail:
+                        "Target .zshrc was modified concurrently during validation; retry to preserve external edits."
+                )
+            }
+
+            let backupURL: URL? =
+                if let originalData {
+                    try self.createBackup(
+                        contents: originalData,
+                        filename: configuredURL.lastPathComponent,
+                        now: now
+                    )
+                } else {
+                    nil
+                }
+
+            let targetStat = UnsafeDarwinBridge.inspectPath(writeURL.path)
+            let permissions = targetStat.permissions ?? 0o644
+
+            try UnsafeDarwinBridge.createSecureFileAtomically(
+                atPath: writeURL.path,
+                permissions: permissions,
+                contents: Data(proposedContent.utf8)
+            )
+
+            await self.eventBus?.publish(.shellConfigChanged(timestamp: now))
+
             return ShellConfigWriteResult(
                 fileURL: writeURL,
-                backupURL: nil,
+                backupURL: backupURL,
                 renderedContent: proposedContent,
                 unifiedDiff: diff,
-                changed: false
+                changed: true
             )
         }
-
-        let parentDir = writeURL.deletingLastPathComponent()
-        do {
-            try FileManager.default.createDirectory(at: parentDir, withIntermediateDirectories: true)
-        } catch {
-            throw .ioError(path: parentDir.path, detail: error.localizedDescription)
-        }
-
-        try await validateZshSyntax(of: proposedContent, inDirectory: parentDir)
-
-        let backupURL: URL? =
-            if targetExists {
-                try createBackup(of: writeURL, filename: configuredURL.lastPathComponent, now: now)
-            } else {
-                nil
-            }
-
-        let targetStat = UnsafeDarwinBridge.inspectPath(writeURL.path)
-        let permissions = targetStat.permissions ?? 0o644
-
-        try UnsafeDarwinBridge.createSecureFileAtomically(
-            atPath: writeURL.path,
-            permissions: permissions,
-            contents: Data(proposedContent.utf8)
-        )
-
-        await eventBus?.publish(.shellConfigChanged(timestamp: now))
-
-        return ShellConfigWriteResult(
-            fileURL: writeURL,
-            backupURL: backupURL,
-            renderedContent: proposedContent,
-            unifiedDiff: diff,
-            changed: true
-        )
     }
 
     private func validateZshSyntax(of script: String, inDirectory directoryURL: URL) async throws(RackError) {
@@ -1135,6 +1295,14 @@ public struct ShellConfigStore: Sendable {
         do throws(RackError) {
             let output = try await commandRunner.run(spec)
             if output.exitCode != 0 {
+                if Self.isValidatorRunnerFailureExitCode(output.exitCode) {
+                    let detail = Self.formatSyntaxErrorDetail(output.stderrString, exitCode: output.exitCode)
+                    throw .commandFailed(
+                        command: "/bin/zsh -n",
+                        exitCode: output.exitCode,
+                        stderrSummary: detail
+                    )
+                }
                 let detail = Self.formatSyntaxErrorDetail(output.stderrString, exitCode: output.exitCode)
                 throw .shellSyntaxInvalid(stderr: detail)
             }
@@ -1143,12 +1311,22 @@ public struct ShellConfigStore: Sendable {
             case .shellSyntaxInvalid:
                 throw error
             case let .commandFailed(_, exitCode, stderrSummary):
+                if Self.isValidatorRunnerFailureExitCode(exitCode) {
+                    throw error
+                }
                 let detail = Self.formatSyntaxErrorDetail(stderrSummary, exitCode: exitCode)
                 throw .shellSyntaxInvalid(stderr: detail)
             default:
                 throw error
             }
         }
+    }
+
+    private static func isValidatorRunnerFailureExitCode(_ exitCode: Int32) -> Bool {
+        exitCode == StructuredPipeRunner.timeoutExitCode
+            || exitCode < 0
+            || exitCode == 126
+            || exitCode == 127
     }
 
     private static func formatSyntaxErrorDetail(_ raw: String, exitCode: Int32) -> String {
@@ -1166,26 +1344,21 @@ public struct ShellConfigStore: Sendable {
         } catch {
             throw .ioError(path: sourceURL.path, detail: error.localizedDescription)
         }
+        return try createBackup(contents: data, filename: filename, now: now)
+    }
 
+    private func createBackup(contents data: Data, filename: String, now: Date) throws(RackError) -> URL {
         let stamp = Self.makeBackupTimestamp(from: now)
         let backupFolder = paths.backupsDirURL.appendingPathComponent(stamp, isDirectory: true)
         try Self.ensureNonSymlinkDirectory(at: paths.backupsDirURL, permissions: 0o700)
         try Self.ensureNonSymlinkDirectory(at: backupFolder, permissions: 0o700)
 
-        var destinationURL = backupFolder.appendingPathComponent(filename, isDirectory: false)
-        if FileManager.default.fileExists(atPath: destinationURL.path) {
-            destinationURL = backupFolder.appendingPathComponent(
-                "\(filename).\(UUID().uuidString.prefix(8))",
-                isDirectory: false
-            )
-        }
-
-        try UnsafeDarwinBridge.createSecureFileAtomically(
-            atPath: destinationURL.path,
+        return try UnsafeDarwinBridge.createUniqueSecureFileAtomically(
+            inDirectory: backupFolder,
+            preferredFilename: filename,
             permissions: 0o600,
             contents: data
         )
-        return destinationURL
     }
 
     internal static func makeBackupTimestamp(from date: Date) -> String {
@@ -1225,10 +1398,34 @@ public struct ShellConfigStore: Sendable {
         }
     }
 
-    private static func readUTF8File(at url: URL) throws(RackError) -> String {
+    private static func readLossyUTF8File(at url: URL) throws(RackError) -> String {
         do {
             let data = try Data(contentsOf: url)
             return String(decoding: data, as: UTF8.self)
+        } catch {
+            throw .ioError(path: url.path, detail: error.localizedDescription)
+        }
+    }
+
+    private static func readStrictUTF8File(at url: URL) throws(RackError) -> (data: Data, text: String) {
+        let data: Data
+        do {
+            data = try Data(contentsOf: url)
+        } catch {
+            throw .ioError(path: url.path, detail: error.localizedDescription)
+        }
+        guard let text = String(data: data, encoding: .utf8) else {
+            throw .ioError(path: url.path, detail: "File is not valid UTF-8 and cannot be safely rewritten.")
+        }
+        return (data, text)
+    }
+
+    private static func readOptionalBytes(at url: URL) throws(RackError) -> Data? {
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            return nil
+        }
+        do {
+            return try Data(contentsOf: url)
         } catch {
             throw .ioError(path: url.path, detail: error.localizedDescription)
         }
@@ -1253,65 +1450,173 @@ public struct ShellConfigStore: Sendable {
             .replacingOccurrences(of: "`", with: "\\`")
     }
 
-    // MARK: - Fenced Block Manipulation
+    // MARK: - Fenced Block Manipulation (Line-Anchored, CRLF-Preserving)
+
+    private struct ManagedFenceMatch {
+        let range: Range<String.Index>
+        let startLineNumber: Int
+        let body: String
+    }
 
     private static func applyManagedFence(to original: String) throws(RackError) -> String {
-        let normalized = original.replacingOccurrences(of: "\r\n", with: "\n")
-        if let range = try findManagedFenceRange(in: normalized) {
-            var updated = normalized
-            updated.replaceSubrange(range, with: managedFencedBlock)
+        if let match = try locateManagedFence(in: original) {
+            var updated = original
+            updated.replaceSubrange(match.range, with: managedFencedBlock)
             return ensureTrailingNewline(updated)
         }
 
-        if normalized.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        if original.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return managedFencedBlock + "\n"
         }
 
-        let trimmedEnd = normalized.hasSuffix("\n") ? normalized : normalized + "\n"
-        let separator = trimmedEnd.hasSuffix("\n\n") ? "" : "\n"
-        return trimmedEnd + separator + managedFencedBlock + "\n"
+        let withLineBreak = original.unicodeScalars.last == "\n" ? original : original + "\n"
+        let hasBlankSeparator =
+            Self.utf8HasSuffix(withLineBreak, "\r\n\r\n")
+            || Self.utf8HasSuffix(withLineBreak, "\r\n\n")
+            || Self.utf8HasSuffix(withLineBreak, "\n\r\n")
+            || Self.utf8HasSuffix(withLineBreak, "\n\n")
+        let separator = hasBlankSeparator ? "" : "\n"
+        return withLineBreak + separator + managedFencedBlock + "\n"
     }
 
     private static func removeManagedFence(from original: String) throws(RackError) -> String {
-        let normalized = original.replacingOccurrences(of: "\r\n", with: "\n")
-        guard let range = try findManagedFenceRange(in: normalized) else {
+        guard let match = try locateManagedFence(in: original) else {
             return original
         }
 
-        let prefix = String(normalized[..<range.lowerBound])
-        var suffix = String(normalized[range.upperBound...])
-        if suffix.hasPrefix("\n") {
-            suffix.removeFirst()
+        var prefixScalars = Substring(original[..<match.range.lowerBound]).unicodeScalars
+        var suffixScalars = Substring(original[match.range.upperBound...]).unicodeScalars
+
+        // Strip the single line break belonging to the closing fence line itself (using scalars so `\r\n` is 2 scalars).
+        if suffixScalars.starts(with: "\r\n".unicodeScalars) {
+            suffixScalars = suffixScalars.dropFirst(2)
+        } else if suffixScalars.first == "\n" {
+            suffixScalars = suffixScalars.dropFirst(1)
         }
 
-        var cleanedPrefix = prefix
-        if cleanedPrefix.hasSuffix("\n\n") {
-            cleanedPrefix.removeLast()
+        // Remove at most one separator blank line directly before the removed fence without altering CRLF lines.
+        let prefixText = String(prefixScalars)
+        if Self.utf8HasSuffix(prefixText, "\r\n\r\n") || Self.utf8HasSuffix(prefixText, "\n\r\n") {
+            prefixScalars = prefixScalars.dropLast(2)
+        } else if Self.utf8HasSuffix(prefixText, "\r\n\n") || Self.utf8HasSuffix(prefixText, "\n\n") {
+            prefixScalars = prefixScalars.dropLast(1)
         }
 
-        let combined = cleanedPrefix + suffix
+        let combined = String(prefixScalars) + String(suffixScalars)
         if combined.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return ""
         }
-        return ensureTrailingNewline(combined)
+        return combined
     }
 
-    private static func findManagedFenceRange(in text: String) throws(RackError) -> Range<String.Index>? {
-        guard let startRange = text.range(of: fenceStartMarker) else {
-            return nil
+    /// Locates the CmdRack managed fence strictly on standalone complete lines (allowing optional `\r`),
+    /// rejecting ambiguous or malformed marker pairs (end before begin, duplicate begins/ends, unclosed begin).
+    private static func locateManagedFence(in text: String) throws(RackError) -> ManagedFenceMatch? {
+        var foundStart: (lowerBound: String.Index, lineNumber: Int)?
+        var foundMatch: ManagedFenceMatch?
+
+        let scalars = text.unicodeScalars
+        var lineStart = scalars.startIndex
+        var lineNumber = 0
+
+        while lineStart < scalars.endIndex {
+            lineNumber += 1
+            let lineEnd: String.Index
+            let nextLineStart: String.Index
+            if let newlineIdx = scalars[lineStart...].firstIndex(of: "\n") {
+                lineEnd = newlineIdx
+                nextLineStart = scalars.index(after: newlineIdx)
+            } else {
+                lineEnd = scalars.endIndex
+                nextLineStart = scalars.endIndex
+            }
+
+            var contentEnd = lineEnd
+            if contentEnd > lineStart, scalars[scalars.index(before: contentEnd)] == "\r" {
+                contentEnd = scalars.index(before: contentEnd)
+            }
+
+            let lineContent = String(scalars[lineStart..<contentEnd])
+            if lineContent == fenceStartMarker {
+                if foundStart != nil || foundMatch != nil {
+                    throw .shellSyntaxInvalid(
+                        stderr: "Duplicate CmdRack managed fence opening marker in target .zshrc.")
+                }
+                foundStart = (lineStart, lineNumber)
+            } else if lineContent == fenceEndMarker {
+                guard let start = foundStart else {
+                    throw .shellSyntaxInvalid(
+                        stderr: "Unexpected closing CmdRack fence marker without matching opening marker."
+                    )
+                }
+                let body = String(scalars[start.lowerBound..<contentEnd])
+                foundMatch = ManagedFenceMatch(
+                    range: start.lowerBound..<contentEnd,
+                    startLineNumber: start.lineNumber,
+                    body: body
+                )
+                foundStart = nil
+            }
+
+            lineStart = nextLineStart
         }
-        guard let endRange = text.range(of: fenceEndMarker, range: startRange.upperBound..<text.endIndex) else {
+
+        if foundStart != nil {
             throw .shellSyntaxInvalid(stderr: "Unclosed CmdRack managed fence marker in target .zshrc.")
         }
-        return startRange.lowerBound..<endRange.upperBound
+
+        return foundMatch
+    }
+
+    private static func utf8HasSuffix(_ text: String, _ suffix: String) -> Bool {
+        let textBytes = text.utf8
+        let suffixBytes = suffix.utf8
+        guard textBytes.count >= suffixBytes.count else { return false }
+        return textBytes.suffix(suffixBytes.count).elementsEqual(suffixBytes)
+    }
+
+    private static func fenceSourcesManagedShell(_ fenceBody: String) -> Bool {
+        for rawLine in splitLinesPreservingEmpty(fenceBody) {
+            let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
+            if trimmed.isEmpty || trimmed.hasPrefix("#") {
+                continue
+            }
+            let code = stripInlineComment(trimmed)
+            if (code.contains("source ") || code.contains(". ")) && code.contains("cmdrack/shell.zsh") {
+                return true
+            }
+        }
+        return false
     }
 
     private static func ensureTrailingNewline(_ text: String) -> String {
         guard !text.isEmpty else { return "" }
-        return text.hasSuffix("\n") ? text : text + "\n"
+        return text.unicodeScalars.last == "\n" ? text : text + "\n"
     }
 
     // MARK: - Static Zsh Line Parsing & Conflict Detection
+
+    private struct OrderedInitLocation: Comparable {
+        let fileRole: ZshStartupFileRole
+        let anchorLine: Int
+        let sourcedSubLine: Int
+        let isConditionalGuard: Bool
+
+        static func < (lhs: OrderedInitLocation, rhs: OrderedInitLocation) -> Bool {
+            if lhs.fileRole != rhs.fileRole {
+                return lhs.fileRole < rhs.fileRole
+            }
+            if lhs.anchorLine != rhs.anchorLine {
+                return lhs.anchorLine < rhs.anchorLine
+            }
+            return lhs.sourcedSubLine < rhs.sourcedSubLine
+        }
+    }
+
+    private struct ParsedExportResult {
+        let variable: DiscoveredEnvVariable
+        let containsCredential: Bool
+    }
 
     private static func splitLinesPreservingEmpty(_ text: String) -> [String] {
         guard !text.isEmpty else { return [] }
@@ -1368,26 +1673,78 @@ public struct ShellConfigStore: Sendable {
         filePath: String,
         fileRole: ZshStartupFileRole,
         lineNumber: Int
-    ) -> DiscoveredEnvVariable? {
-        guard let match = code.firstMatch(of: #/^\s*(?:export|typeset\s+-x)\s+([A-Za-z_][A-Za-z0-9_]*)=(.+)$/#) else {
+    ) -> ParsedExportResult? {
+        guard let match = code.firstMatch(of: #/^\s*(?:export|typeset\s+-x)\s+([A-Za-z_][A-Za-z0-9_]*)=(.*)$/#) else {
             return nil
         }
         let name = String(match.output.1)
         let rawValue = String(match.output.2).trimmingCharacters(in: .whitespaces)
-        let (literalValue, isDynamic) = evaluateStaticShellValue(rawValue)
+        let (rawLiteral, isDynamic) = evaluateStaticShellValue(rawValue)
 
-        return DiscoveredEnvVariable(
+        let redactedRaw = redactAssignmentValue(name: name, value: rawValue)
+        let isSensitiveKey = isSensitiveEnvVarName(name)
+
+        let safeLiteral: String?
+        let containsCredential: Bool
+        if let rawLiteral {
+            let redactedLiteral = redactAssignmentValue(name: name, value: rawLiteral)
+            let wasRedacted = redactedLiteral != rawLiteral
+            if isSensitiveKey && !rawLiteral.isEmpty {
+                safeLiteral = "[REDACTED]"
+                containsCredential = true
+            } else if wasRedacted {
+                safeLiteral = redactedLiteral
+                containsCredential = true
+            } else {
+                safeLiteral = rawLiteral
+                containsCredential = isSensitiveKey
+            }
+        } else {
+            safeLiteral = nil
+            containsCredential = isSensitiveKey || redactedRaw != rawValue
+        }
+
+        let displayRaw =
+            if isSensitiveKey && !rawValue.isEmpty && redactedRaw == rawValue {
+                "[REDACTED]"
+            } else {
+                redactedRaw
+            }
+
+        let variable = DiscoveredEnvVariable(
             name: name,
-            rawValue: CredentialRedactor.redact(rawValue),
-            literalValue: literalValue,
+            rawValue: displayRaw,
+            literalValue: safeLiteral,
             isDynamicExpression: isDynamic,
             filePath: filePath,
             fileRole: fileRole,
             lineNumber: lineNumber
         )
+        return ParsedExportResult(variable: variable, containsCredential: containsCredential)
+    }
+
+    private static func redactAssignmentValue(name: String, value: String) -> String {
+        guard !value.isEmpty else { return "" }
+        let combined = "\(name)=\(value)"
+        let redacted = CredentialRedactor.redact(combined)
+        let prefix = "\(name)="
+        if redacted.hasPrefix(prefix) {
+            return String(redacted.dropFirst(prefix.count))
+        }
+        return CredentialRedactor.redact(value)
+    }
+
+    private static func isSensitiveEnvVarName(_ name: String) -> Bool {
+        let upper = name.uppercased()
+        let sensitiveSubstrings = ["TOKEN", "SECRET", "PASSWORD", "PASSWD", "API_KEY", "PRIVATE_KEY", "AUTH_KEY"]
+        return sensitiveSubstrings.contains { upper.contains($0) }
     }
 
     private static func evaluateStaticShellValue(_ rawValue: String) -> (literal: String?, isDynamic: Bool) {
+        if rawValue.isEmpty {
+            return ("", false)
+        }
+
         if rawValue.count >= 2 && rawValue.hasPrefix("'") && rawValue.hasSuffix("'") {
             let inner = String(rawValue.dropFirst().dropLast())
             return (inner, false)
@@ -1412,8 +1769,29 @@ public struct ShellConfigStore: Sendable {
         value.contains("$(") || value.contains("`") || value.contains(#/\$[A-Za-z_{]/#)
     }
 
+    private static func redactShellPreview(_ text: String) -> String {
+        guard !text.isEmpty else { return "" }
+        var result = CredentialRedactor.redact(text)
+        result = result.replacing(
+            #/(?i)(\b[A-Za-z_][A-Za-z0-9_]*(?:TOKEN|SECRET|PASSWORD|PASSWD|API_KEY|PRIVATE_KEY|AUTH_KEY)[A-Za-z0-9_]*[ \t]*=[ \t]*")(?:[^"\\\r\n]|\\.)+(")/#
+        ) { match in
+            "\(match.output.1)[REDACTED]\(match.output.2)"
+        }
+        result = result.replacing(
+            #/(?i)(\b[A-Za-z_][A-Za-z0-9_]*(?:TOKEN|SECRET|PASSWORD|PASSWD|API_KEY|PRIVATE_KEY|AUTH_KEY)[A-Za-z0-9_]*[ \t]*=[ \t]*')[^'\r\n]+(')/#
+        ) { match in
+            "\(match.output.1)[REDACTED]\(match.output.2)"
+        }
+        result = result.replacing(
+            #/(?i)(\b[A-Za-z_][A-Za-z0-9_]*(?:TOKEN|SECRET|PASSWORD|PASSWD|API_KEY|PRIVATE_KEY|AUTH_KEY)[A-Za-z0-9_]*[ \t]*=[ \t]*)(?!\[REDACTED\])(?!["'\r\n])[^\s#;]+/#
+        ) { match in
+            "\(match.output.1)[REDACTED]"
+        }
+        return result
+    }
+
     private static func isBrewShellenvLine(_ code: String) -> Bool {
-        code.contains(#/\bbrew\s+shellenv\b/#)
+        code.contains(#/\bbrew['"]?\s+shellenv\b/#)
     }
 
     private static func isConditionalBrewGuardLine(_ code: String) -> Bool {
@@ -1446,8 +1824,8 @@ public struct ShellConfigStore: Sendable {
     }
 
     private static func evaluateInitOrder(
-        brewLocations: [ShellLineReference],
-        vfoxLocations: [ShellLineReference]
+        brewLocations: [OrderedInitLocation],
+        vfoxLocations: [OrderedInitLocation]
     ) -> ShellInitOrderStatus {
         guard let firstVfox = vfoxLocations.min() else {
             return brewLocations.isEmpty ? .bothMissing : .missingVfox
@@ -1455,10 +1833,11 @@ public struct ShellConfigStore: Sendable {
         guard !brewLocations.isEmpty else {
             return .missingBrew
         }
+        let hasBrewBeforeVfox = brewLocations.contains { $0 < firstVfox }
         let unguardedBrewAfterVfox = brewLocations.contains { brewRef in
             !brewRef.isConditionalGuard && brewRef > firstVfox
         }
-        return unguardedBrewAfterVfox ? .outOfOrder : .optimal
+        return (hasBrewBeforeVfox && !unguardedBrewAfterVfox) ? .optimal : .outOfOrder
     }
 
     private static func buildDiagnosticSummary(
@@ -1493,9 +1872,85 @@ public struct ShellConfigStore: Sendable {
     }
 }
 
+// MARK: - Per-Path Async FIFO Serializer
+
+private actor ShellAsyncFIFOLock {
+    private var isLocked = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    nonisolated func withLock<T: Sendable>(
+        _ operation: @Sendable () async throws(RackError) -> T
+    ) async throws(RackError) -> T {
+        await acquire()
+        do throws(RackError) {
+            let value = try await operation()
+            await release()
+            return value
+        } catch {
+            await release()
+            throw error
+        }
+    }
+
+    private func acquire() async {
+        if !isLocked {
+            isLocked = true
+            return
+        }
+        await withCheckedContinuation { continuation in
+            waiters.append(continuation)
+        }
+    }
+
+    private func release() {
+        if waiters.isEmpty {
+            isLocked = false
+        } else {
+            let next = waiters.removeFirst()
+            next.resume()
+        }
+    }
+}
+
+private final class ShellPathAsyncSerializerTable: Sendable {
+    private let locks = Mutex<[String: ShellAsyncFIFOLock]>([:])
+
+    func withLock<T: Sendable>(
+        for url: URL,
+        operation: @Sendable () async throws(RackError) -> T
+    ) async throws(RackError) -> T {
+        let key = canonicalKey(for: url)
+        let lock = locks.withLock { table -> ShellAsyncFIFOLock in
+            if let existing = table[key] {
+                return existing
+            }
+            let created = ShellAsyncFIFOLock()
+            table[key] = created
+            return created
+        }
+        return try await lock.withLock(operation)
+    }
+
+    private func canonicalKey(for url: URL) -> String {
+        let parent = url.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL
+        return parent.appendingPathComponent(url.lastPathComponent).path
+    }
+}
+
 // MARK: - Internal Unified Diff Builder (Shared across RackCore Services)
 
 internal enum UnifiedDiffBuilder: Sendable {
+    private struct DiffLine: Equatable {
+        let text: String
+        let hasNewline: Bool
+    }
+
+    private enum DiffEdit {
+        case context(DiffLine)
+        case removed(DiffLine)
+        case added(DiffLine)
+    }
+
     static func makeUnifiedDiff(oldText: String, newText: String, fileName: String) -> String {
         guard oldText != newText else { return "" }
 
@@ -1512,33 +1967,40 @@ internal enum UnifiedDiffBuilder: Sendable {
         for edit in edits {
             switch edit {
             case let .context(line):
-                output.append(" \(line)")
+                output.append(" \(line.text)")
+                if !line.hasNewline {
+                    output.append(#"\ No newline at end of file"#)
+                }
             case let .removed(line):
-                output.append("-\(line)")
+                output.append("-\(line.text)")
+                if !line.hasNewline {
+                    output.append(#"\ No newline at end of file"#)
+                }
             case let .added(line):
-                output.append("+\(line)")
+                output.append("+\(line.text)")
+                if !line.hasNewline {
+                    output.append(#"\ No newline at end of file"#)
+                }
             }
         }
         return output.joined(separator: "\n") + "\n"
     }
 
-    private enum DiffEdit {
-        case context(String)
-        case removed(String)
-        case added(String)
-    }
-
-    private static func splitLines(_ text: String) -> [String] {
+    private static func splitLines(_ text: String) -> [DiffLine] {
         guard !text.isEmpty else { return [] }
         let normalized = text.replacingOccurrences(of: "\r\n", with: "\n")
-        var lines = normalized.components(separatedBy: "\n")
-        if lines.last == "" {
-            lines.removeLast()
+        let endsWithNewline = normalized.hasSuffix("\n")
+        var rawLines = normalized.components(separatedBy: "\n")
+        if endsWithNewline {
+            rawLines.removeLast()
         }
-        return lines
+        return rawLines.enumerated().map { idx, line in
+            let isLast = idx == rawLines.count - 1
+            return DiffLine(text: line, hasNewline: !isLast || endsWithNewline)
+        }
     }
 
-    private static func computeLineEdits(oldLines: [String], newLines: [String]) -> [DiffEdit] {
+    private static func computeLineEdits(oldLines: [DiffLine], newLines: [DiffLine]) -> [DiffEdit] {
         let oldCount = oldLines.count
         let newCount = newLines.count
 
