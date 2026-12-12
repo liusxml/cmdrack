@@ -56,6 +56,17 @@ public enum BrewEnvPatcher: Sendable {
         charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"
     )
 
+    private static let fileLocks = BrewEnvPathLockTable()
+
+    /// Serializes reads, surgical patches, backups, and rollback restores targeting the same canonical `brew.env` path
+    /// across concurrent `BrewService` and `ProxySyncService` writers.
+    internal static func withLockedFile<T>(
+        at fileURL: URL,
+        body: () throws(RackError) -> T
+    ) throws(RackError) -> T {
+        try fileLocks.withLock(for: fileURL, body: body)
+    }
+
     // MARK: - Parsing
 
     /// Parses valid `KEY=VALUE` assignments from `brew.env` content, ignoring comments and blank lines.
@@ -72,11 +83,13 @@ public enum BrewEnvPatcher: Sendable {
 
     /// Reads and parses key-value entries from `fileURL`, returning `[:]` when the file does not exist.
     public static func readEntries(from fileURL: URL) throws(RackError) -> [String: String] {
-        guard FileManager.default.fileExists(atPath: fileURL.path) else {
-            return [:]
+        try withLockedFile(at: fileURL) { () throws(RackError) in
+            guard FileManager.default.fileExists(atPath: fileURL.path) else {
+                return [:]
+            }
+            let content = try readUTF8File(at: fileURL)
+            return parse(content: content)
         }
-        let content = try readUTF8File(at: fileURL)
-        return parse(content: content)
     }
 
     /// Reads native Homebrew proxy settings from `fileURL` as a `ProxyConfig` snapshot.
@@ -184,6 +197,26 @@ public enum BrewEnvPatcher: Sendable {
         backupRootURL: URL? = nil,
         createIfMissing: Bool = true,
         now: Date = Date()
+    ) throws(RackError) -> BrewEnvPatchResult {
+        try withLockedFile(at: fileURL) { () throws(RackError) in
+            try applyUnlocked(
+                updates: updates,
+                keyOrder: keyOrder,
+                to: fileURL,
+                backupRootURL: backupRootURL,
+                createIfMissing: createIfMissing,
+                now: now
+            )
+        }
+    }
+
+    private static func applyUnlocked(
+        updates: [String: String?],
+        keyOrder: [String],
+        to fileURL: URL,
+        backupRootURL: URL?,
+        createIfMissing: Bool,
+        now: Date
     ) throws(RackError) -> BrewEnvPatchResult {
         let status = try UnsafeDarwinBridge.inspectPathStrict(fileURL.path)
         if status.exists && status.isSymlink {
@@ -1264,25 +1297,27 @@ public struct ProxySyncService: Sendable {
 
     private func capturePreMutationBrewEnvState() throws(RackError) -> PreMutationBrewEnvState {
         let url = paths.authoritativeBrewEnvURL
-        let status = try UnsafeDarwinBridge.inspectPathStrict(url.path)
-        guard status.exists else {
-            return PreMutationBrewEnvState(existed: false, rawData: Data(), permissions: 0o600)
+        return try BrewEnvPatcher.withLockedFile(at: url) { () throws(RackError) in
+            let status = try UnsafeDarwinBridge.inspectPathStrict(url.path)
+            guard status.exists else {
+                return PreMutationBrewEnvState(existed: false, rawData: Data(), permissions: 0o600)
+            }
+            if status.isSymlink {
+                let target = (try? UnsafeDarwinBridge.readSymlinkDestination(atPath: url.path)) ?? ""
+                throw .configSymlinkDetected(path: url.path, target: target)
+            }
+            let data: Data
+            do {
+                data = try Data(contentsOf: url)
+            } catch {
+                throw .ioError(path: url.path, detail: error.localizedDescription)
+            }
+            return PreMutationBrewEnvState(
+                existed: true,
+                rawData: data,
+                permissions: status.permissions ?? 0o600
+            )
         }
-        if status.isSymlink {
-            let target = (try? UnsafeDarwinBridge.readSymlinkDestination(atPath: url.path)) ?? ""
-            throw .configSymlinkDetected(path: url.path, target: target)
-        }
-        let data: Data
-        do {
-            data = try Data(contentsOf: url)
-        } catch {
-            throw .ioError(path: url.path, detail: error.localizedDescription)
-        }
-        return PreMutationBrewEnvState(
-            existed: true,
-            rawData: data,
-            permissions: status.permissions ?? 0o600
-        )
     }
 
     private func rollbackAfterApplyFailure(
@@ -1328,18 +1363,20 @@ public struct ProxySyncService: Sendable {
 
     private func restoreBrewEnvState(_ preBrewEnv: PreMutationBrewEnvState) throws(RackError) {
         let url = paths.authoritativeBrewEnvURL
-        if preBrewEnv.existed {
-            try UnsafeDarwinBridge.createSecureFileAtomically(
-                atPath: url.path,
-                permissions: preBrewEnv.permissions,
-                contents: preBrewEnv.rawData,
-                fsyncBeforeRename: true
-            )
-        } else if FileManager.default.fileExists(atPath: url.path) {
-            do {
-                try FileManager.default.removeItem(at: url)
-            } catch {
-                throw .ioError(path: url.path, detail: error.localizedDescription)
+        try BrewEnvPatcher.withLockedFile(at: url) { () throws(RackError) in
+            if preBrewEnv.existed {
+                try UnsafeDarwinBridge.createSecureFileAtomically(
+                    atPath: url.path,
+                    permissions: preBrewEnv.permissions,
+                    contents: preBrewEnv.rawData,
+                    fsyncBeforeRename: true
+                )
+            } else if FileManager.default.fileExists(atPath: url.path) {
+                do {
+                    try FileManager.default.removeItem(at: url)
+                } catch {
+                    throw .ioError(path: url.path, detail: error.localizedDescription)
+                }
             }
         }
     }
@@ -1636,5 +1673,34 @@ public struct ProxySyncService: Sendable {
             env["NO_PROXY"] = noProxy
         }
         return env
+    }
+}
+
+/// Process-wide per-canonical-path lock table serializing `brew.env` read/patch/backup/write/rollback
+/// critical sections across concurrent `BrewService` and `ProxySyncService` callers.
+private final class BrewEnvPathLockTable: Sendable {
+    private let locks = OSAllocatedUnfairLock<[String: NSLock]>(initialState: [:])
+
+    func withLock<T>(
+        for fileURL: URL,
+        body: () throws(RackError) -> T
+    ) throws(RackError) -> T {
+        let key = Self.canonicalPathKey(for: fileURL)
+        let pathLock = locks.withLock { table -> NSLock in
+            if let existing = table[key] {
+                return existing
+            }
+            let created = NSLock()
+            table[key] = created
+            return created
+        }
+        pathLock.lock()
+        defer { pathLock.unlock() }
+        return try body()
+    }
+
+    private static func canonicalPathKey(for fileURL: URL) -> String {
+        let canonicalParent = fileURL.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL
+        return canonicalParent.appendingPathComponent(fileURL.lastPathComponent, isDirectory: false).path
     }
 }

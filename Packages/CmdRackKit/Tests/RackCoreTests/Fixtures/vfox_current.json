@@ -1,0 +1,39 @@
+{
+  "sdks": [
+    {
+      "sdk": "nodejs",
+      "required": "22.14.0",
+      "scope": "global",
+      "installed": true,
+      "active": "22.14.0"
+    },
+    {
+      "sdk": "python",
+      "required": "3.13.2",
+      "scope": "global",
+      "installed": true,
+      "active": "3.13.2"
+    },
+    {
+      "sdk": "java",
+      "required": "21.0.6+7-zulu",
+      "scope": "global",
+      "installed": true,
+      "active": "21.0.6+7-zulu"
+    },
+    {
+      "sdk": "bun",
+      "required": "1.2.4",
+      "scope": "project",
+      "installed": true,
+      "active": "1.2.4"
+    },
+    {
+      "sdk": "rust",
+      "required": null,
+      "scope": null,
+      "installed": false,
+      "active": null
+    }
+  ]
+}

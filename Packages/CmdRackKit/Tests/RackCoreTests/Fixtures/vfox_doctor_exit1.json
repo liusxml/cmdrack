@@ -1,0 +1,17 @@
+{
+  "ok": false,
+  "findings": [
+    {
+      "id": "shell_hook_order",
+      "severity": "warning",
+      "message": "vfox activate zsh appears before brew shellenv",
+      "detail": "Move eval \"$(vfox activate zsh)\" after Homebrew shellenv initialization so SDK shims stay ahead in PATH."
+    },
+    {
+      "id": "missing_sdk_version",
+      "severity": "error",
+      "message": "Project requires nodejs@22.14.0 which is not installed",
+      "detail": "Run 'vfox install nodejs@22.14.0' to satisfy .vfox.toml."
+    }
+  ]
+}

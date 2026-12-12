@@ -1,0 +1,135 @@
+{
+  "formulae": [
+    {
+      "name": "jq",
+      "full_name": "jq",
+      "tap": "homebrew/core",
+      "oldnames": [],
+      "aliases": [],
+      "desc": "Lightweight and flexible command-line JSON processor",
+      "homepage": "https://jqlang.github.io/jq/",
+      "versions": {
+        "stable": "1.8.2",
+        "head": "HEAD",
+        "bottle": true
+      },
+      "dependencies": ["oniguruma"],
+      "caveats": null,
+      "installed": [
+        {
+          "version": "1.8.2",
+          "built_as_bottle": true
+        }
+      ],
+      "linked_keg": "1.8.2",
+      "outdated": false,
+      "deprecated": false,
+      "disabled": false
+    },
+    {
+      "name": "uv",
+      "full_name": "uv",
+      "tap": "homebrew/core",
+      "oldnames": [],
+      "aliases": [],
+      "desc": "Extremely fast Python package installer and resolver, written in Rust",
+      "homepage": "https://docs.astral.sh/uv/",
+      "versions": {
+        "stable": "0.13.15",
+        "head": "HEAD",
+        "bottle": true
+      },
+      "dependencies": [],
+      "caveats": null,
+      "installed": [
+        {
+          "version": "0.13.14",
+          "built_as_bottle": true
+        }
+      ],
+      "linked_keg": "0.13.14",
+      "outdated": true,
+      "deprecated": false,
+      "disabled": false
+    }
+  ],
+  "casks": [
+    {
+      "token": "coteditor",
+      "full_token": "coteditor",
+      "old_tokens": [],
+      "tap": "homebrew/cask",
+      "name": ["CotEditor"],
+      "desc": "Plain-text editor for web pages, program source codes and more",
+      "homepage": "https://coteditor.com/",
+      "version": "7.2.1",
+      "installed": "7.2.1",
+      "outdated": false,
+      "artifacts": [
+        {
+          "uninstall": [
+            {
+              "quit": "com.coteditor.CotEditor"
+            }
+          ]
+        },
+        {
+          "app": ["CotEditor.app"],
+          "target": "/Applications/CotEditor.app"
+        },
+        {
+          "binary": ["/Applications/CotEditor.app/Contents/SharedSupport/bin/cot"],
+          "target": "/opt/homebrew/bin/cot"
+        }
+      ],
+      "caveats": null,
+      "deprecated": false,
+      "disabled": false
+    },
+    {
+      "token": "visual-studio-code",
+      "full_token": "visual-studio-code",
+      "old_tokens": ["vscode"],
+      "tap": "homebrew/cask",
+      "name": ["Microsoft Visual Studio Code"],
+      "desc": "Open-source code editor",
+      "homepage": "https://code.visualstudio.com/",
+      "version": "1.105.0",
+      "installed": "1.104.2",
+      "outdated": true,
+      "artifacts": [
+        {
+          "app": [
+            "Subdir/VSCode.app",
+            {
+              "target": "Visual Studio Code.app"
+            }
+          ]
+        }
+      ],
+      "caveats": null,
+      "deprecated": false,
+      "disabled": false
+    },
+    {
+      "token": "zoom",
+      "full_token": "zoom",
+      "old_tokens": [],
+      "tap": "homebrew/cask",
+      "name": ["Zoom"],
+      "desc": "Video communication and virtual meeting platform",
+      "homepage": "https://www.zoom.us/",
+      "version": "7.2.5.90525",
+      "installed": "7.2.5.90525",
+      "outdated": false,
+      "artifacts": [
+        {
+          "pkg": ["zoomusInstallerFull.pkg"]
+        }
+      ],
+      "caveats": null,
+      "deprecated": false,
+      "disabled": false
+    }
+  ]
+}
