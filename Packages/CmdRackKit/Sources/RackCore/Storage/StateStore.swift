@@ -235,6 +235,19 @@ public struct StateStore: Sendable {
         }
 
         try databaseManager.writeState { db in
+            let protectedIDs = Set(
+                try String.fetchAll(
+                    db,
+                    sql: "SELECT id FROM launch_aliases WHERE origin != ?",
+                    arguments: [LaunchAliasOrigin.autoCask.rawValue]
+                )
+            )
+            for record in aliases where protectedIDs.contains(record.id) {
+                throw RackError.databaseError(
+                    detail: "Cannot overwrite non-autoCask launch alias with colliding id '\(record.id)'."
+                )
+            }
+
             try db.execute(
                 sql: "DELETE FROM launch_aliases WHERE origin = ?",
                 arguments: [LaunchAliasOrigin.autoCask.rawValue]
@@ -325,8 +338,7 @@ public struct StateStore: Sendable {
         openedAt: Date = Date(),
         maxCount: Int = 20
     ) throws(RackError) {
-        let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
+        guard !path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw .databaseError(detail: "Recent project path must not be empty.")
         }
 
@@ -338,7 +350,7 @@ public struct StateStore: Sendable {
                     ON CONFLICT(path) DO UPDATE SET
                         last_opened_at = excluded.last_opened_at
                     """,
-                arguments: [trimmed, openedAt.timeIntervalSince1970]
+                arguments: [path, openedAt.timeIntervalSince1970]
             )
             if maxCount > 0 {
                 try db.execute(
@@ -488,34 +500,47 @@ public struct PlanStore: Sendable {
         self.currentUserIDProvider = currentUserIDProvider
     }
 
-    /// Validates, cleans up expired/excess plan files, and atomically writes `plan` with `0o600` permissions.
+    /// Validates, encodes, atomically writes `plan` with `0o600` permissions under a cross-process lock,
+    /// and cleans up expired/excess plan files without evicting valid plans on rejected writes or in-place
+    /// replacements at capacity.
     @discardableResult
     public func save(_ plan: ActionPlan, now: Date = Date()) throws(RackError) -> URL {
         try validatePlanStructure(plan, rawID: plan.planID.uuidString.lowercased())
 
-        let plansDirURL = paths.plansDirURL
-        try ensureSecurePlansDirectory(at: plansDirURL)
-        pruneExpiredAndExcessPlans(in: plansDirURL, now: now, keepAtMost: maxStoredPlans - 1)
-
-        let fileURL = planFileURL(for: plan.planID)
-        let targetStatus = UnsafeDarwinBridge.inspectPath(fileURL.path)
-        if targetStatus.exists && targetStatus.isSymlink {
-            let destination = (try? UnsafeDarwinBridge.readSymlinkDestination(atPath: fileURL.path)) ?? ""
-            throw .configSymlinkDetected(path: fileURL.path, target: destination)
-        }
-
         let payload: Data
         do {
-            payload = try ActionPlan.makeJSONEncoder().encode(plan)
+            payload = try Self.makePlanJSONEncoder().encode(plan)
         } catch {
             throw .jsonDecodeFailed(source: "ActionPlan", detail: error.localizedDescription)
         }
 
-        try UnsafeDarwinBridge.createSecureFileAtomically(
-            atPath: fileURL.path,
-            permissions: 0o600,
-            contents: payload
-        )
+        let plansDirURL = paths.plansDirURL
+        try ensureSecurePlansDirectory(at: plansDirURL)
+
+        let lockURL = plansDirURL.appendingPathComponent(".plans.lock", isDirectory: false)
+        let fileURL = planFileURL(for: plan.planID)
+
+        try DatabaseManager.withExclusiveFileLock(at: lockURL) { () throws(RackError) in
+            let targetStatus = UnsafeDarwinBridge.inspectPath(fileURL.path)
+            if targetStatus.exists && targetStatus.isSymlink {
+                let destination = (try? UnsafeDarwinBridge.readSymlinkDestination(atPath: fileURL.path)) ?? ""
+                throw .configSymlinkDetected(path: fileURL.path, target: destination)
+            }
+
+            try UnsafeDarwinBridge.createSecureFileAtomically(
+                atPath: fileURL.path,
+                permissions: 0o600,
+                contents: payload
+            )
+
+            pruneExpiredAndExcessPlans(
+                in: plansDirURL,
+                now: now,
+                excluding: fileURL,
+                keepOtherAtMost: maxStoredPlans - 1
+            )
+        }
+
         return fileURL
     }
 
@@ -562,7 +587,7 @@ public struct PlanStore: Sendable {
 
         let plan: ActionPlan
         do {
-            plan = try ActionPlan.makeJSONDecoder().decode(ActionPlan.self, from: data)
+            plan = try Self.makePlanJSONDecoder().decode(ActionPlan.self, from: data)
         } catch {
             throw .jsonDecodeFailed(source: "ActionPlan", detail: error.localizedDescription)
         }
@@ -629,7 +654,42 @@ public struct PlanStore: Sendable {
         try UnsafeDarwinBridge.setPermissionsOrThrow(0o700, atPath: url.path)
     }
 
-    private func pruneExpiredAndExcessPlans(in dirURL: URL, now: Date, keepAtMost: Int) {
+    private static func makePlanJSONEncoder() -> JSONEncoder {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        encoder.dateEncodingStrategy = .custom { date, dateEncoder in
+            var container = dateEncoder.singleValueContainer()
+            let formatted = Date.ISO8601FormatStyle(includingFractionalSeconds: true).format(date)
+            try container.encode(formatted)
+        }
+        return encoder
+    }
+
+    private static func makePlanJSONDecoder() -> JSONDecoder {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .custom { dateDecoder in
+            let container = try dateDecoder.singleValueContainer()
+            let raw = try container.decode(String.self)
+            if let date = try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(raw) {
+                return date
+            }
+            if let date = try? Date.ISO8601FormatStyle(includingFractionalSeconds: false).parse(raw) {
+                return date
+            }
+            throw DecodingError.dataCorruptedError(
+                in: container,
+                debugDescription: "Invalid ISO-8601 timestamp: '\(raw)'."
+            )
+        }
+        return decoder
+    }
+
+    private func pruneExpiredAndExcessPlans(
+        in dirURL: URL,
+        now: Date,
+        excluding protectedURL: URL,
+        keepOtherAtMost: Int
+    ) {
         let fileManager = FileManager.default
         guard
             let entries = try? fileManager.contentsOfDirectory(
@@ -641,10 +701,14 @@ public struct PlanStore: Sendable {
             return
         }
 
-        let decoder = ActionPlan.makeJSONDecoder()
+        let protectedPath = protectedURL.standardizedFileURL.path
+        let decoder = Self.makePlanJSONDecoder()
         var validCandidates: [(url: URL, timestamp: Date, name: String)] = []
 
         for entryURL in entries where entryURL.pathExtension.lowercased() == "json" {
+            if entryURL.standardizedFileURL.path == protectedPath {
+                continue
+            }
             let status = UnsafeDarwinBridge.inspectPath(entryURL.path)
             if !status.exists || status.isSymlink {
                 continue
@@ -665,7 +729,8 @@ public struct PlanStore: Sendable {
             validCandidates.append((url: entryURL, timestamp: existing.createdAt, name: entryURL.lastPathComponent))
         }
 
-        guard validCandidates.count > keepAtMost else {
+        let maxOthers = max(0, keepOtherAtMost)
+        guard validCandidates.count > maxOthers else {
             return
         }
 
@@ -676,7 +741,7 @@ public struct PlanStore: Sendable {
             return lhs.name < rhs.name
         }
 
-        let excessCount = validCandidates.count - keepAtMost
+        let excessCount = validCandidates.count - maxOthers
         for candidate in validCandidates.prefix(excessCount) {
             try? fileManager.removeItem(at: candidate.url)
         }

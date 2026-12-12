@@ -292,7 +292,7 @@ public struct CatalogStore: Sendable {
                 if !sanitizedTrimmed.isEmpty && !sanitizedTrimmed.contains(where: \.isWhitespace) {
                     let exactQuoted = "\"" + sanitizedTrimmed.replacingOccurrences(of: "\"", with: "\"\"") + "\""
                     let aliasFilter = "{aliases_text oldnames_text} : \(exactQuoted)"
-                    try Self.mergeFTSMatches(
+                    try Self.mergeExactAliasMatches(
                         in: db,
                         matchExpression: aliasFilter,
                         kind: kind,
@@ -316,6 +316,61 @@ public struct CatalogStore: Sendable {
             let sorted = bestByID.values.sorted(by: Self.isHigherRanked)
             return Array(sorted.prefix(limit))
         } ?? []
+    }
+
+    private static func mergeExactAliasMatches(
+        in db: Database,
+        matchExpression: String,
+        kind: PackageKind?,
+        limit: Int,
+        foldedQuery: String,
+        into bestByID: inout [String: BrewSearchResult]
+    ) throws {
+        var arguments: [any DatabaseValueConvertible] = [matchExpression]
+        let kindClause: String
+        if let kind {
+            kindClause = "AND c.kind = ?"
+            arguments.append(kind.rawValue)
+        } else {
+            kindClause = ""
+        }
+        let needle = " \(foldedQuery) "
+        arguments.append(needle)
+        arguments.append(needle)
+        arguments.append(limit)
+
+        let normalizeAliases =
+            "replace(replace(replace(replace(lower(c.aliases_text), ',', ' '), char(9), ' '), char(10), ' '), char(13), ' ')"
+        let normalizeOldnames =
+            "replace(replace(replace(replace(lower(c.oldnames_text), ',', ' '), char(9), ' '), char(10), ' '), char(13), ' ')"
+
+        let cursor = try Row.fetchCursor(
+            db,
+            sql: """
+                SELECT
+                    c.id, c.kind, c.token, c.full_name, c.display_name,
+                    c.aliases_text, c.oldnames_text, c.desc, c.version, c.tap,
+                    c.runtime_owner, c.has_pkg_artifact, c.deprecated, c.disabled,
+                    i.installed_version, i.outdated,
+                    brew_catalog_fts.rank AS rank_score
+                FROM brew_catalog_fts
+                JOIN brew_catalog c ON c.rowid_id = brew_catalog_fts.rowid
+                LEFT JOIN installed_inventory i ON i.id = c.id
+                WHERE brew_catalog_fts MATCH ?
+                \(kindClause)
+                AND (
+                    instr(' ' || \(normalizeAliases) || ' ', ?) > 0
+                    OR instr(' ' || \(normalizeOldnames) || ' ', ?) > 0
+                )
+                ORDER BY brew_catalog_fts.rank
+                LIMIT ?
+                """,
+            arguments: StatementArguments(arguments)
+        )
+        while let row = try cursor.next() {
+            let candidate = classifySearchRow(row, foldedQuery: foldedQuery, hasRankScore: true)
+            mergeCandidate(candidate, into: &bestByID)
+        }
     }
 
     private static func mergeFTSMatches(

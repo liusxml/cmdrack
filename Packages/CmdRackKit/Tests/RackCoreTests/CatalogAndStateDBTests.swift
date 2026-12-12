@@ -43,11 +43,19 @@ struct CatalogAndStateDBTests {
         let catalogJournalMode = try manager.readCatalog { db in
             try String.fetchOne(db, sql: "PRAGMA journal_mode") ?? ""
         }
+        let stateSynchronous = try manager.writeState { db in
+            try Int.fetchOne(db, sql: "PRAGMA synchronous") ?? -1
+        }
+        let catalogSynchronous = try manager.writeCatalog { db in
+            try Int.fetchOne(db, sql: "PRAGMA synchronous") ?? -1
+        }
         let catalogUserVersion = try manager.readCatalog { db in
             try Int32.fetchOne(db, sql: "PRAGMA user_version") ?? 0
         }
         #expect(stateJournalMode?.lowercased() == "wal")
         #expect(catalogJournalMode?.lowercased() == "wal")
+        #expect(stateSynchronous == 2)  // FULL for durable state.db
+        #expect(catalogSynchronous == 1)  // NORMAL for rebuildable catalog.db
         #expect(catalogUserVersion == DatabaseManager.currentCatalogSchemaVersion)
 
         let stateStore = StateStore(databaseManager: manager)
@@ -196,27 +204,71 @@ struct CatalogAndStateDBTests {
         let healthyInode = try #require(UnsafeDarwinBridge.inspectPath(paths.catalogDBURL.path).inode)
         let reopenedHealthy = try DatabaseManager(paths: paths, readonly: false)
         #expect(UnsafeDarwinBridge.inspectPath(paths.catalogDBURL.path).inode == healthyInode)
+
+        // Seed sufficient rows and checkpoint WAL so brew_catalog occupies a non-header root page on disk.
+        let seededStore = CatalogStore(databaseManager: reopenedHealthy)
+        let seededRecords = (0..<50).map { index in
+            BrewCatalogRecord(
+                kind: .formula,
+                token: "seed-pkg-\(index)",
+                desc: "Deterministic catalog fixture record \(index) for page corruption recovery"
+            )
+        }
+        try seededStore.replaceBrewCatalog(kind: .formula, records: seededRecords)
+        let pageSize =
+            try reopenedHealthy.readCatalog { db in
+                try Int.fetchOne(db, sql: "PRAGMA page_size") ?? 0
+            } ?? 0
+        let rootPage =
+            try reopenedHealthy.readCatalog { db in
+                try Int.fetchOne(
+                    db,
+                    sql: "SELECT rootpage FROM sqlite_master WHERE type = 'table' AND name = 'brew_catalog'"
+                ) ?? 0
+            } ?? 0
+        try reopenedHealthy.catalogPool?.writeWithoutTransaction { db in
+            try db.execute(sql: "PRAGMA wal_checkpoint(TRUNCATE)")
+        }
         try reopenedHealthy.closeAll()
 
-        // Case 3: Corrupt interior B-tree page while keeping header bytes intact -> quick_check recovery.
+        // Case 3: Deterministically corrupt brew_catalog's root B-tree page while keeping header page 1 intact.
+        #expect(pageSize > 0)
+        #expect(rootPage > 1)
+        let corruptOffset = (rootPage - 1) * pageSize
         var bytes = try Data(contentsOf: paths.catalogDBURL)
-        if bytes.count > 4096 {
-            for offset in 4096..<min(bytes.count, 8192) {
-                bytes[offset] = 0xFF
-            }
-            try bytes.write(to: paths.catalogDBURL)
-            try? FileManager.default.removeItem(atPath: paths.catalogDBURL.path + "-wal")
-            try? FileManager.default.removeItem(atPath: paths.catalogDBURL.path + "-shm")
-
-            let recovered2 = try DatabaseManager(paths: paths, readonly: false)
-            defer { try? recovered2.closeAll() }
-            let store2 = CatalogStore(databaseManager: recovered2)
-            try store2.replaceBrewCatalog(
-                kind: .formula,
-                records: [BrewCatalogRecord(kind: .formula, token: "eza", desc: "Modern ls")]
-            )
-            #expect(try store2.search(query: "eza").first?.record.token == "eza")
+        #expect(bytes.count >= corruptOffset + pageSize)
+        for offset in corruptOffset..<(corruptOffset + pageSize) {
+            bytes[offset] = 0xFF
         }
+        try bytes.write(to: paths.catalogDBURL)
+        try? FileManager.default.removeItem(atPath: paths.catalogDBURL.path + "-wal")
+        try? FileManager.default.removeItem(atPath: paths.catalogDBURL.path + "-shm")
+
+        // Prove the corrupted file still reports user_version == 1 and fails PRAGMA quick_check(1).
+        do {
+            let probeQueue = try DatabaseQueue(path: paths.catalogDBURL.path)
+            let probeResult = try probeQueue.read { db -> (Int32, Bool) in
+                let version = try Int32.fetchOne(db, sql: "PRAGMA user_version") ?? 0
+                do {
+                    let check = try String.fetchOne(db, sql: "PRAGMA quick_check(1)")
+                    return (version, check?.lowercased() != "ok")
+                } catch {
+                    return (version, true)
+                }
+            }
+            #expect(probeResult.0 == DatabaseManager.currentCatalogSchemaVersion)
+            #expect(probeResult.1 == true)
+            try probeQueue.close()
+        }
+
+        let recovered2 = try DatabaseManager(paths: paths, readonly: false)
+        defer { try? recovered2.closeAll() }
+        let store2 = CatalogStore(databaseManager: recovered2)
+        try store2.replaceBrewCatalog(
+            kind: .formula,
+            records: [BrewCatalogRecord(kind: .formula, token: "eza", desc: "Modern ls")]
+        )
+        #expect(try store2.search(query: "eza").first?.record.token == "eza")
     }
 
     @Test("Read-only cold-start degrades gracefully with nil pools and creates zero files")
@@ -1324,5 +1376,288 @@ struct CatalogAndStateDBTests {
             }
             #expect(totalHits > 0)
         }
+    }
+
+    // MARK: - Concurrency, Reentrancy, Edge-Case & CodeRabbit Regression Tests
+
+    @Test("DatabaseManager rejects reentrant closeAll from callbacks and serializes concurrent closeAll & fresh init")
+    func databaseManagerReentrancyAndConcurrency() async throws {
+        let (root, paths) = try makeIsolatedPaths(prefix: "db-reentrant")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        // 1. Concurrent fresh DatabaseManager initializers serialize state.db migration cleanly via file lock.
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for _ in 0..<8 {
+                group.addTask {
+                    let concurrentManager = try DatabaseManager(paths: paths, readonly: false)
+                    let store = StateStore(databaseManager: concurrentManager)
+                    _ = try store.uiViewMode()
+                    try concurrentManager.closeAll()
+                }
+            }
+            try await group.waitForAll()
+        }
+
+        let manager = try DatabaseManager(paths: paths, readonly: false)
+        let catalogStore = CatalogStore(databaseManager: manager)
+        try catalogStore.replaceBrewCatalog(
+            kind: .formula,
+            records: [BrewCatalogRecord(kind: .formula, token: "jq", desc: "JSON processor")]
+        )
+
+        // 2. Reentrant closeAll() inside replaceBrewCatalogInBatches / readState throws cleanly without crashing.
+        do {
+            try catalogStore.replaceBrewCatalogInBatches(kind: .formula) { consumeChunk in
+                try consumeChunk([BrewCatalogRecord(kind: .formula, token: "temp", desc: "Temp")])
+                try manager.closeAll()
+            }
+            Issue.record("Expected reentrant closeAll() inside replaceBrewCatalogInBatches to fail.")
+        } catch .databaseError {
+            // Expected; transaction rolled back and pools stayed open.
+        } catch {
+            Issue.record("Unexpected error: \(error)")
+        }
+        #expect(manager.isCatalogReady == true)
+        #expect(try catalogStore.catalogRecord(kind: .formula, token: "jq") != nil)
+
+        do {
+            _ = try manager.readState { _ in
+                try manager.closeAll()
+            }
+            Issue.record("Expected reentrant closeAll() inside readState to fail.")
+        } catch .databaseError {
+            // Expected.
+        } catch {
+            Issue.record("Unexpected error: \(error)")
+        }
+        #expect(manager.isStateReady == true)
+
+        // 3. Concurrent closeAll() callers wait cleanly until shutdown completes.
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for _ in 0..<6 {
+                group.addTask {
+                    try manager.closeAll()
+                }
+            }
+            try await group.waitForAll()
+        }
+        #expect(manager.isStateReady == false)
+        #expect(manager.isCatalogReady == false)
+    }
+
+    @Test("StateStore protects manual aliases from ID collision and preserves whitespace in recent project paths")
+    func stateStoreManualCollisionAndRecentProjectSpaces() throws {
+        let (root, paths) = try makeIsolatedPaths(prefix: "state-regressions")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let manager = try DatabaseManager(paths: paths, readonly: false)
+        defer { try? manager.closeAll() }
+        let store = StateStore(databaseManager: manager)
+        let t0 = Date(timeIntervalSince1970: 1_797_000_000)
+
+        let manualAlias = LaunchAlias(
+            id: "shared-manual-id",
+            alias: "ed",
+            targetPath: "/Applications/Easydict.app",
+            origin: .manual,
+            createdAt: t0,
+            updatedAt: t0
+        )
+        let existingAuto = LaunchAlias(
+            id: "existing-auto-id",
+            alias: "ce",
+            targetPath: "/Applications/CotEditor.app",
+            caskToken: "coteditor",
+            origin: .autoCask,
+            createdAt: t0,
+            updatedAt: t0
+        )
+        try store.upsertLaunchAlias(manualAlias)
+        try store.upsertLaunchAlias(existingAuto)
+
+        // Incoming autoCask alias reusing manualAlias.id must fail and roll back without touching existing rows.
+        let collidingAuto = LaunchAlias(
+            id: manualAlias.id,
+            alias: "newauto",
+            targetPath: "/Applications/Keka.app",
+            caskToken: "keka",
+            origin: .autoCask,
+            createdAt: t0,
+            updatedAt: t0
+        )
+        do {
+            try store.replaceAutoCaskAliases([collidingAuto])
+            Issue.record("Expected replaceAutoCaskAliases to reject colliding manual ID.")
+        } catch .databaseError {
+            // Expected.
+        } catch {
+            Issue.record("Unexpected error: \(error)")
+        }
+
+        #expect(try store.listLaunchAliases(origin: .manual) == [manualAlias])
+        #expect(try store.listLaunchAliases(origin: .autoCask) == [existingAuto])
+
+        // Recent projects preserve exact paths with leading/trailing spaces for round-trip and removal.
+        let spacedPath = "/tmp/project with trailing space "
+        try store.recordRecentProject(path: spacedPath, openedAt: t0)
+        #expect(try store.listRecentProjects().map(\.path) == [spacedPath])
+        try store.removeRecentProject(path: spacedPath)
+        #expect(try store.listRecentProjects().isEmpty)
+    }
+
+    @Test("PlanStore preserves sub-second expiry, handles replacement/symlink at cap, and serializes concurrent saves")
+    func planStoreSubsecondAndQuotaRegressions() async throws {
+        let (root, paths) = try makeIsolatedPaths(prefix: "plan-regressions")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let planStore = PlanStore(paths: paths, maxStoredPlans: 4)
+
+        // 1. Sub-second expiry precision: expiring at .750 succeeds when consumed at .500.
+        let createdAt = Date(timeIntervalSince1970: 1_797_000_000.250)
+        let expiresAt = Date(timeIntervalSince1970: 1_797_000_060.750)
+        let subsecondPlan = ActionPlan(
+            createdAt: createdAt,
+            expiresAt: expiresAt,
+            source: .mcp,
+            operations: [PlanOperation(engine: .brew, action: .install, target: "jq")]
+        )
+        try planStore.save(subsecondPlan, now: createdAt)
+        let consumedSubsecond = try planStore.consume(
+            planID: subsecondPlan.planID.uuidString,
+            now: Date(timeIntervalSince1970: 1_797_000_060.500)
+        )
+        #expect(consumedSubsecond.planID == subsecondPlan.planID)
+
+        // 2. Backwards compatibility with legacy whole-second ISO-8601 files encoded by ActionPlan.makeJSONEncoder().
+        let legacyNow = Date(timeIntervalSince1970: 1_797_000_100)
+        let legacyPlan = ActionPlan(
+            createdAt: legacyNow,
+            source: .cli,
+            operations: [PlanOperation(engine: .brew, action: .install, target: "ripgrep")]
+        )
+        let legacyURL = paths.plansDirURL.appendingPathComponent("\(legacyPlan.planID.uuidString.lowercased()).json")
+        try ActionPlan.makeJSONEncoder().encode(legacyPlan).write(to: legacyURL)
+        let consumedLegacy = try planStore.consume(planID: legacyPlan.planID.uuidString, now: legacyNow)
+        #expect(consumedLegacy == legacyPlan)
+
+        // 3. Re-saving an existing planID at capacity does NOT evict any other valid plan.
+        var capPlans: [ActionPlan] = []
+        for idx in 0..<4 {
+            let ts = legacyNow.addingTimeInterval(Double(idx))
+            let plan = ActionPlan(
+                createdAt: ts,
+                expiresAt: ts.addingTimeInterval(1800),
+                source: .cli,
+                operations: [PlanOperation(engine: .brew, action: .install, target: "pkg-\(idx)")]
+            )
+            capPlans.append(plan)
+            try planStore.save(plan, now: ts)
+        }
+        let updatedSecond = ActionPlan(
+            planID: capPlans[1].planID,
+            createdAt: legacyNow.addingTimeInterval(10),
+            expiresAt: legacyNow.addingTimeInterval(1810),
+            source: .mcp,
+            operations: [PlanOperation(engine: .brew, action: .upgrade, target: "pkg-1")]
+        )
+        try planStore.save(updatedSecond, now: legacyNow.addingTimeInterval(10))
+        let filesAfterReplace = Set(
+            try FileManager.default.contentsOfDirectory(atPath: paths.plansDirURL.path)
+                .filter { $0.hasSuffix(".json") }
+        )
+        #expect(filesAfterReplace.count == 4)
+        for plan in capPlans {
+            #expect(filesAfterReplace.contains("\(plan.planID.uuidString.lowercased()).json"))
+        }
+
+        // 4. Rejected save to a symlinked target at capacity must NOT evict any existing valid plan.
+        let symlinkID = UUID()
+        let decoy = root.appendingPathComponent("decoy-plan.json")
+        try Data("{}".utf8).write(to: decoy)
+        let symlinkURL = paths.plansDirURL.appendingPathComponent("\(symlinkID.uuidString.lowercased()).json")
+        try FileManager.default.createSymbolicLink(at: symlinkURL, withDestinationURL: decoy)
+        let symlinkPlan = ActionPlan(
+            planID: symlinkID,
+            createdAt: legacyNow.addingTimeInterval(20),
+            source: .cli,
+            operations: [PlanOperation(engine: .brew, action: .install, target: "bat")]
+        )
+        do {
+            try planStore.save(symlinkPlan, now: legacyNow.addingTimeInterval(20))
+            Issue.record("Expected configSymlinkDetected on symlinked target save.")
+        } catch .configSymlinkDetected {
+            // Expected.
+        } catch {
+            Issue.record("Unexpected error: \(error)")
+        }
+        try FileManager.default.removeItem(at: symlinkURL)
+        let filesAfterRejectedSave = Set(
+            try FileManager.default.contentsOfDirectory(atPath: paths.plansDirURL.path)
+                .filter { $0.hasSuffix(".json") }
+        )
+        #expect(filesAfterRejectedSave == filesAfterReplace)
+
+        // 5. Concurrent saves serialize via .plans.lock and never exceed maxStoredPlans.
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for idx in 0..<16 {
+                group.addTask {
+                    let ts = legacyNow.addingTimeInterval(100 + Double(idx))
+                    let plan = ActionPlan(
+                        createdAt: ts,
+                        expiresAt: ts.addingTimeInterval(1800),
+                        source: .cli,
+                        operations: [PlanOperation(engine: .brew, action: .install, target: "conc-\(idx)")]
+                    )
+                    try planStore.save(plan, now: ts)
+                }
+            }
+            try await group.waitForAll()
+        }
+        let finalJSONFiles = try FileManager.default.contentsOfDirectory(atPath: paths.plansDirURL.path)
+            .filter { $0.hasSuffix(".json") }
+        #expect(finalJSONFiles.count == 4)
+    }
+
+    @Test("CatalogStore exact alias match is not crowded out by >40 non-exact alias competitors")
+    func catalogExactAliasNotCrowdedOutByCompetitors() throws {
+        let (root, paths) = try makeIsolatedPaths(prefix: "alias-priority")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let manager = try DatabaseManager(paths: paths, readonly: false)
+        defer { try? manager.closeAll() }
+        let store = CatalogStore(databaseManager: manager)
+
+        var formulas: [BrewCatalogRecord] = (0..<55).map { idx in
+            BrewCatalogRecord(
+                kind: .formula,
+                token: "competitor-\(idx)",
+                displayName: "Competitor \(idx)",
+                aliasesText: "foo-bar",
+                desc: "Short desc"
+            )
+        }
+        // Long description degrades BM25 score relative to the 55 short-desc competitors,
+        // so exact alias filtering MUST occur before LIMIT on the Tier-1 alias query.
+        let longDescription = Array(repeating: "verbose documentation words", count: 80).joined(separator: " ")
+        formulas.append(
+            BrewCatalogRecord(
+                kind: .formula,
+                token: "target-exact-alias-tool",
+                displayName: "Target Tool",
+                aliasesText: "other,bar",
+                desc: longDescription
+            )
+        )
+        try store.replaceBrewCatalog(kind: .formula, records: formulas)
+
+        let results = try store.search(query: "bar", limit: 10)
+        #expect(results.first?.record.token == "target-exact-alias-tool")
+        #expect(results.first?.rankTier == 1)
+        #expect(results.first?.score == 0.0)
+
+        // Also verify kind-scoped exact alias search hits the kindClause branch cleanly.
+        let formulaResults = try store.search(query: "bar", kind: .formula, limit: 10)
+        #expect(formulaResults.first?.record.token == "target-exact-alias-tool")
+        #expect(formulaResults.first?.rankTier == 1)
     }
 }

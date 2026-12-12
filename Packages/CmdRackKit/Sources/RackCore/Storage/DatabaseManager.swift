@@ -1,6 +1,8 @@
+import Darwin
 public import Foundation
 import GRDB
 import Synchronization
+import System
 
 /// Manages CmdRack's isolated dual SQLite WAL databases (`state.db` and `catalog.db`).
 ///
@@ -23,6 +25,8 @@ public final class DatabaseManager: Sendable {
     }
 
     private let pools: Mutex<PoolBox>
+    private let closeLock = NSLock()
+    private let callbackDepthKey = "com.chonkybird.cmdrack.DatabaseManager.callbackDepth.\(UUID().uuidString)"
 
     internal var statePool: DatabasePool? {
         pools.withLock { $0.statePool }
@@ -89,7 +93,9 @@ public final class DatabaseManager: Sendable {
         }
         do {
             try pool.write { db in
-                try Self.rebuildCatalogSchema(in: db)
+                try self.withActiveCallbackTracking {
+                    try Self.rebuildCatalogSchema(in: db)
+                }
             }
         } catch let rackError as RackError {
             throw rackError
@@ -98,8 +104,18 @@ public final class DatabaseManager: Sendable {
         }
     }
 
-    /// Closes all active SQLite connection pools cleanly (idempotent).
+    /// Closes all active SQLite connection pools cleanly (idempotent and serialized across callers).
+    /// Throws `RackError.databaseError` if called reentrantly from inside an active database callback.
     public func closeAll() throws(RackError) {
+        guard !hasActiveCallbackOnCurrentThread else {
+            throw .databaseError(
+                detail: "Cannot close DatabaseManager reentrantly from inside an active database callback."
+            )
+        }
+
+        closeLock.lock()
+        defer { closeLock.unlock() }
+
         let taken = pools.withLock { box -> PoolBox in
             let current = box
             box.statePool = nil
@@ -137,7 +153,7 @@ public final class DatabaseManager: Sendable {
             }
             throw .databaseError(detail: "State database is closed.")
         }
-        return try Self.executeRead(on: pool, operation)
+        return try executeRead(on: pool, operation)
     }
 
     internal func writeState<T>(_ operation: (Database) throws -> T) throws(RackError) -> T {
@@ -147,7 +163,7 @@ public final class DatabaseManager: Sendable {
         guard let pool = statePool else {
             throw .databaseError(detail: "State database is closed.")
         }
-        return try Self.executeWrite(on: pool, operation)
+        return try executeWrite(on: pool, operation)
     }
 
     internal func readCatalog<T>(_ operation: (Database) throws -> T) throws(RackError) -> T? {
@@ -157,7 +173,7 @@ public final class DatabaseManager: Sendable {
             }
             throw .databaseError(detail: "Catalog database is closed.")
         }
-        return try Self.executeRead(on: pool, operation)
+        return try executeRead(on: pool, operation)
     }
 
     internal func writeCatalog<T>(_ operation: (Database) throws -> T) throws(RackError) -> T {
@@ -167,20 +183,30 @@ public final class DatabaseManager: Sendable {
         guard let pool = catalogPool else {
             throw .databaseError(detail: "Catalog database is closed.")
         }
-        return try Self.executeWrite(on: pool, operation)
+        return try executeWrite(on: pool, operation)
     }
 
     // MARK: - Pool Construction & Migrations
 
-    private static func makeConfiguration(readonly: Bool, label: String) -> Configuration {
+    private enum SynchronousMode: String, Sendable {
+        case full = "FULL"
+        case normal = "NORMAL"
+    }
+
+    private static func makeConfiguration(
+        readonly: Bool,
+        label: String,
+        synchronousMode: SynchronousMode? = nil
+    ) -> Configuration {
         var config = Configuration()
         config.readonly = readonly
         config.label = label
         config.busyMode = .timeout(busyTimeoutSeconds)
         if !readonly {
+            let syncPRAGMA = synchronousMode?.rawValue ?? SynchronousMode.normal.rawValue
             config.prepareDatabase { db in
                 if !db.configuration.readonly {
-                    try db.execute(sql: "PRAGMA synchronous = NORMAL")
+                    try db.execute(sql: "PRAGMA synchronous = \(syncPRAGMA)")
                     try UnsafeDarwinBridge.enablePersistWAL(on: db)
                 }
             }
@@ -204,12 +230,22 @@ public final class DatabaseManager: Sendable {
     }
 
     private static func openAndMigrateStatePool(at url: URL) throws(RackError) -> DatabasePool {
-        let config = makeConfiguration(readonly: false, label: "CmdRack.StateDB")
+        let config = makeConfiguration(readonly: false, label: "CmdRack.StateDB", synchronousMode: .full)
         let pool: DatabasePool
         do {
             pool = try DatabasePool(path: url.path, configuration: config)
         } catch {
             throw .databaseError(detail: "Failed to open state.db: \(error.localizedDescription)")
+        }
+        // GRDB's DatabasePool.init runs setUpWALMode() (PRAGMA synchronous = NORMAL) after
+        // prepareDatabase; explicitly re-apply FULL on the writer connection for durable state.db.
+        do {
+            try pool.writeWithoutTransaction { db in
+                try db.execute(sql: "PRAGMA synchronous = FULL")
+            }
+        } catch {
+            try? pool.close()
+            throw .databaseError(detail: "Failed to configure state.db synchronous mode: \(error.localizedDescription)")
         }
 
         var migrator = DatabaseMigrator()
@@ -256,11 +292,21 @@ public final class DatabaseManager: Sendable {
             )
         }
 
+        let migrateLockURL =
+            url
+            .deletingLastPathComponent()
+            .appendingPathComponent(url.lastPathComponent + ".migrate.lock", isDirectory: false)
         do {
-            try migrator.migrate(pool)
+            try withExclusiveFileLock(at: migrateLockURL) { () throws(RackError) in
+                do {
+                    try migrator.migrate(pool)
+                } catch {
+                    throw .databaseError(detail: "Failed to migrate state.db: \(error.localizedDescription)")
+                }
+            }
         } catch {
             try? pool.close()
-            throw .databaseError(detail: "Failed to migrate state.db: \(error.localizedDescription)")
+            throw error
         }
 
         return pool
@@ -286,7 +332,7 @@ public final class DatabaseManager: Sendable {
     }
 
     private static func openCatalogPoolOnce(at url: URL) throws -> DatabasePool {
-        let config = makeConfiguration(readonly: false, label: "CmdRack.CatalogDB")
+        let config = makeConfiguration(readonly: false, label: "CmdRack.CatalogDB", synchronousMode: .normal)
         let pool = try DatabasePool(path: url.path, configuration: config)
         do {
             try pool.write { db in
@@ -435,12 +481,69 @@ public final class DatabaseManager: Sendable {
         try UnsafeDarwinBridge.setPermissionsOrThrow(permissions, atPath: url.path)
     }
 
-    private static func executeRead<T>(
+    internal static func withExclusiveFileLock<T>(
+        at lockURL: URL,
+        _ body: () throws(RackError) -> T
+    ) throws(RackError) -> T {
+        let status = UnsafeDarwinBridge.inspectPath(lockURL.path)
+        if status.exists && status.isSymlink {
+            let target = (try? UnsafeDarwinBridge.readSymlinkDestination(atPath: lockURL.path)) ?? ""
+            throw .configSymlinkDetected(path: lockURL.path, target: target)
+        }
+
+        let lockFD: FileDescriptor
+        do {
+            lockFD = try FileDescriptor.open(
+                FilePath(lockURL.path),
+                .readWrite,
+                options: [
+                    .create,
+                    .noFollow,
+                    .closeOnExec,
+                    FileDescriptor.OpenOptions(rawValue: Darwin.O_EXLOCK),
+                ],
+                permissions: [.ownerReadWrite],
+                retryOnInterrupt: true
+            )
+        } catch let errno as Errno where errno == .tooManySymbolicLinkLevels {
+            let target = (try? UnsafeDarwinBridge.readSymlinkDestination(atPath: lockURL.path)) ?? ""
+            throw .configSymlinkDetected(path: lockURL.path, target: target)
+        } catch {
+            throw .ioError(path: lockURL.path, detail: error.localizedDescription)
+        }
+        defer { try? lockFD.close() }
+
+        return try body()
+    }
+
+    private var hasActiveCallbackOnCurrentThread: Bool {
+        ((Thread.current.threadDictionary[callbackDepthKey] as? Int) ?? 0) > 0
+    }
+
+    private func withActiveCallbackTracking<T>(_ body: () throws -> T) rethrows -> T {
+        let dict = Thread.current.threadDictionary
+        let previous = (dict[callbackDepthKey] as? Int) ?? 0
+        dict[callbackDepthKey] = previous + 1
+        defer {
+            if previous == 0 {
+                dict.removeObject(forKey: callbackDepthKey)
+            } else {
+                dict[callbackDepthKey] = previous
+            }
+        }
+        return try body()
+    }
+
+    private func executeRead<T>(
         on pool: DatabasePool,
         _ operation: (Database) throws -> T
     ) throws(RackError) -> T {
         do {
-            return try pool.read(operation)
+            return try pool.read { db in
+                try self.withActiveCallbackTracking {
+                    try operation(db)
+                }
+            }
         } catch let rackError as RackError {
             throw rackError
         } catch {
@@ -448,12 +551,16 @@ public final class DatabaseManager: Sendable {
         }
     }
 
-    private static func executeWrite<T>(
+    private func executeWrite<T>(
         on pool: DatabasePool,
         _ operation: (Database) throws -> T
     ) throws(RackError) -> T {
         do {
-            return try pool.write(operation)
+            return try pool.write { db in
+                try self.withActiveCallbackTracking {
+                    try operation(db)
+                }
+            }
         } catch let rackError as RackError {
             throw rackError
         } catch {
