@@ -775,8 +775,6 @@ final class VfoxStore {
                     key: "storage.sdkPath",
                     value: trimmedPath.isEmpty ? nil : trimmedPath
                 )
-            } else {
-                try await appState.vfoxService.setConfig(key: "path.mode", value: "baseline")
             }
             vfoxConfigStatusMessage = String(
                 localized: "vfox.config.saved",
