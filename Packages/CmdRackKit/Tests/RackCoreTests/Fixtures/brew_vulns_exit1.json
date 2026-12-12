@@ -1,0 +1,48 @@
+{
+  "findings": [
+    {
+      "formula": "openssl@3",
+      "version": "3.4.0",
+      "tag": "openssl-3.4.0",
+      "repo_url": "https://github.com/openssl/openssl",
+      "vulnerabilities": [
+        {
+          "id": "CVE-2026-10001",
+          "severity": "HIGH",
+          "summary": "TLS handshake buffer over-read in certificate verification",
+          "aliases": ["GHSA-1111-2222-3333"],
+          "fixed_versions": ["3.4.1"]
+        },
+        {
+          "id": "CVE-2026-10002",
+          "severity": "CRITICAL",
+          "summary": null,
+          "aliases": [],
+          "fixed_versions": ["3.4.2"]
+        }
+      ],
+      "patched": []
+    },
+    {
+      "formula": "libyaml",
+      "version": "0.2.7",
+      "tag": "0.2.7",
+      "repo_url": "https://github.com/yaml/libyaml",
+      "vulnerabilities": [
+        {
+          "id": "OSV-2020-1611",
+          "severity": "MEDIUM",
+          "summary": "Heap-buffer-overflow in yaml_emitter_emit_flow_mapping",
+          "aliases": [],
+          "fixed_versions": []
+        }
+      ],
+      "patched": []
+    }
+  ],
+  "checked": 48,
+  "complete": true,
+  "outdated_without_sbom": [],
+  "skipped_formulae": ["custom-local-tool"],
+  "unscanned_formulae": []
+}

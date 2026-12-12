@@ -1,0 +1,139 @@
+[
+  {
+    "token": "coteditor",
+    "full_token": "coteditor",
+    "old_tokens": [],
+    "tap": "homebrew/cask",
+    "name": ["CotEditor"],
+    "desc": "Plain-text editor for web pages, program source codes and more",
+    "homepage": "https://coteditor.com/",
+    "version": "7.2.1",
+    "artifacts": [
+      {
+        "uninstall": [
+          {
+            "quit": "com.coteditor.CotEditor"
+          }
+        ]
+      },
+      {
+        "app": ["CotEditor.app"],
+        "target": "/Applications/CotEditor.app"
+      }
+    ],
+    "deprecated": false,
+    "disabled": false
+  },
+  {
+    "token": "visual-studio-code",
+    "full_token": "visual-studio-code",
+    "old_tokens": ["vscode"],
+    "tap": "homebrew/cask",
+    "name": ["Microsoft Visual Studio Code", "VS Code"],
+    "desc": "Open-source code editor",
+    "homepage": "https://code.visualstudio.com/",
+    "version": "1.105.0",
+    "artifacts": [
+      {
+        "app": ["Visual Studio Code.app"],
+        "target": "/Applications/Visual Studio Code.app"
+      }
+    ],
+    "deprecated": false,
+    "disabled": false
+  },
+  {
+    "token": "zoom",
+    "full_token": "zoom",
+    "old_tokens": ["zoomus"],
+    "tap": "homebrew/cask",
+    "name": ["Zoom"],
+    "desc": "Video communication and virtual meeting platform",
+    "homepage": "https://www.zoom.us/",
+    "version": "7.2.5.90525",
+    "artifacts": [
+      {
+        "uninstall": [
+          {
+            "pkgutil": "us.zoom.pkg.videomeeting",
+            "delete": ["/Applications/zoom.us.app"]
+          }
+        ]
+      },
+      {
+        "pkg": ["zoomusInstallerFull.pkg"]
+      }
+    ],
+    "deprecated": false,
+    "disabled": false
+  },
+  {
+    "token": "corp-vpn-agent",
+    "full_token": "corp-vpn-agent",
+    "old_tokens": [],
+    "tap": "homebrew/cask",
+    "name": ["Corp VPN Agent"],
+    "desc": "Enterprise VPN installer requiring interactive elevation",
+    "homepage": "https://vpn.example.com/",
+    "version": "3.4.0",
+    "artifacts": [
+      {
+        "installer": [
+          {
+            "script": {
+              "executable": "install.sh",
+              "sudo": true
+            }
+          }
+        ]
+      }
+    ],
+    "deprecated": false,
+    "disabled": false
+  },
+  {
+    "token": "privileged-helper-app",
+    "full_token": "privileged-helper-app",
+    "old_tokens": [],
+    "tap": "homebrew/cask",
+    "name": ["Privileged Helper App"],
+    "desc": "Desktop tool whose uninstall step requires sudo",
+    "homepage": "https://helper.example.com/",
+    "version": "1.2.0",
+    "artifacts": [
+      {
+        "uninstall": [
+          {
+            "script": {
+              "executable": "/Library/Application Support/Helper/uninstall.sh",
+              "sudo": true
+            }
+          }
+        ]
+      },
+      {
+        "app": ["Privileged Helper.app"]
+      }
+    ],
+    "deprecated": false,
+    "disabled": false
+  },
+  {
+    "token": "ghostty",
+    "full_token": "ghostty",
+    "old_tokens": [],
+    "tap": "homebrew/cask",
+    "name": ["Ghostty"],
+    "desc": "Terminal emulator that uses platform-native UI and GPU acceleration",
+    "homepage": "https://ghostty.org/",
+    "version": "1.2.0",
+    "artifacts": [
+      {
+        "app": ["Ghostty.app"],
+        "target": "/Applications/Ghostty.app"
+      }
+    ],
+    "deprecated": false,
+    "disabled": false
+  }
+]

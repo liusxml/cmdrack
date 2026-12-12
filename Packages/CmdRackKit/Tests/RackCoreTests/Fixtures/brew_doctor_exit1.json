@@ -1,0 +1,31 @@
+{
+  "tier": 1,
+  "findings": [
+    {
+      "text": "Some directories in the Caskroom do not have valid metadata.\nThe following cask cannot be upgraded as-is:\n  /opt/homebrew/Caskroom/sample-cli\n",
+      "tier": 1,
+      "affects": ["sample-cli"],
+      "links": [],
+      "remediation": {
+        "commands": [
+          "brew reinstall --cask --force sample-cli"
+        ],
+        "text": "To fix this, run:\n  brew reinstall --cask --force sample-cli\n"
+      }
+    },
+    {
+      "text": "The following taps are not trusted:\n  example/custom-tap\n",
+      "tier": 1,
+      "affects": ["example/custom-tap"],
+      "links": [
+        "https://docs.brew.sh/Tap-Trust"
+      ],
+      "remediation": {
+        "commands": [
+          "brew untap example/custom-tap"
+        ],
+        "text": "Untap or trust the tap. See:\n  \u001b[4mhttps://docs.brew.sh/Tap-Trust\u001b[24m\n"
+      }
+    }
+  ]
+}

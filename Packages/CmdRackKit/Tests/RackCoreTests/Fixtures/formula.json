@@ -1,0 +1,152 @@
+[
+  {
+    "name": "jq",
+    "full_name": "jq",
+    "tap": "homebrew/core",
+    "oldnames": [],
+    "aliases": ["json-query"],
+    "desc": "Lightweight and flexible command-line JSON processor",
+    "versions": {
+      "stable": "1.8.2",
+      "head": "HEAD",
+      "bottle": true
+    },
+    "deprecated": false,
+    "disabled": false
+  },
+  {
+    "name": "node",
+    "full_name": "node",
+    "tap": "homebrew/core",
+    "oldnames": [],
+    "aliases": ["nodejs", "npm"],
+    "desc": "Open-source, cross-platform JavaScript runtime environment",
+    "versions": {
+      "stable": "24.1.0",
+      "head": "HEAD",
+      "bottle": true
+    },
+    "deprecated": false,
+    "disabled": false
+  },
+  {
+    "name": "node@22",
+    "full_name": "node@22",
+    "tap": "homebrew/core",
+    "oldnames": [],
+    "aliases": [],
+    "desc": "Open-source, cross-platform JavaScript runtime environment (LTS)",
+    "versions": {
+      "stable": "22.14.0",
+      "head": null,
+      "bottle": true
+    },
+    "deprecated": false,
+    "disabled": false
+  },
+  {
+    "name": "python@3.13",
+    "full_name": "python@3.13",
+    "tap": "homebrew/core",
+    "oldnames": [],
+    "aliases": ["python3"],
+    "desc": "Interpreted, interactive, object-oriented programming language",
+    "versions": {
+      "stable": "3.13.2",
+      "head": null,
+      "bottle": true
+    },
+    "deprecated": false,
+    "disabled": false
+  },
+  {
+    "name": "node_exporter",
+    "full_name": "node_exporter",
+    "tap": "homebrew/core",
+    "oldnames": [],
+    "aliases": [],
+    "desc": "Prometheus exporter for machine metrics",
+    "versions": {
+      "stable": "1.9.1",
+      "head": "HEAD",
+      "bottle": true
+    },
+    "deprecated": false,
+    "disabled": false
+  },
+  {
+    "name": "rust-analyzer",
+    "full_name": "rust-analyzer",
+    "tap": "homebrew/core",
+    "oldnames": [],
+    "aliases": [],
+    "desc": "Experimental Rust compiler front-end for IDEs",
+    "versions": {
+      "stable": "2026-12-01",
+      "head": "HEAD",
+      "bottle": true
+    },
+    "deprecated": false,
+    "disabled": false
+  },
+  {
+    "name": "gojq",
+    "full_name": "gojq",
+    "tap": "homebrew/core",
+    "oldnames": [],
+    "aliases": [],
+    "desc": "Pure Go implementation of jq",
+    "versions": {
+      "stable": "0.12.17",
+      "head": "HEAD",
+      "bottle": true
+    },
+    "deprecated": false,
+    "disabled": false
+  },
+  {
+    "name": "ripgrep",
+    "full_name": "ripgrep",
+    "tap": "homebrew/core",
+    "oldnames": ["rg-legacy"],
+    "aliases": ["rg"],
+    "desc": "Search tool like grep and The Silver Searcher (supports C++ regex)",
+    "versions": {
+      "stable": "15.1.0",
+      "head": "HEAD",
+      "bottle": true
+    },
+    "deprecated": false,
+    "disabled": false
+  },
+  {
+    "name": "uv",
+    "full_name": "uv",
+    "tap": "homebrew/core",
+    "oldnames": [],
+    "aliases": [],
+    "desc": "Extremely fast Python package installer and resolver, written in Rust",
+    "versions": {
+      "stable": "0.13.15",
+      "head": "HEAD",
+      "bottle": true
+    },
+    "deprecated": false,
+    "disabled": false
+  },
+  {
+    "name": "legacy-tool",
+    "full_name": "legacy-tool",
+    "tap": "homebrew/core",
+    "oldnames": ["old-tool"],
+    "aliases": [],
+    "desc": null,
+    "versions": {
+      "stable": null,
+      "head": "HEAD",
+      "bottle": false
+    },
+    "deprecated": true,
+    "disabled": true
+  }
+]

@@ -1,0 +1,17 @@
+[
+  {
+    "version": "21.0.6+7-zulu",
+    "note": "LTS",
+    "addition": []
+  },
+  {
+    "version": "17.0.14+7-zulu",
+    "note": "LTS",
+    "addition": []
+  },
+  {
+    "version": "24.0.0+36-tem",
+    "note": "Latest",
+    "addition": null
+  }
+]

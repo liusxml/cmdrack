@@ -1,0 +1,38 @@
+[
+  {
+    "version": "22.14.0",
+    "note": "LTS",
+    "addition": [
+      {
+        "name": "npm",
+        "version": "10.9.2",
+        "url": "https://nodejs.org/dist/v22.14.0/node-v22.14.0-darwin-arm64.tar.gz",
+        "headers": {
+          "Accept": "application/octet-stream"
+        },
+        "note": "Bundled npm",
+        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+    ]
+  },
+  {
+    "version": "24.1.0",
+    "note": "Current",
+    "addition": [
+      {
+        "name": "npm",
+        "version": "11.3.0"
+      }
+    ]
+  },
+  {
+    "version": "20.19.0",
+    "note": "LTS",
+    "addition": [
+      {
+        "name": "npm",
+        "version": "10.8.2"
+      }
+    ]
+  }
+]

@@ -1,0 +1,10 @@
+[1mAll installed sdk versions[0m
+├─┬[36mjava[0m
+│ ├──[32m21.0.6+7-zulu[0m <- current
+│ └──17.0.14+7-zulu
+├─┬[36mnodejs[0m
+│ ├──[32m22.14.0[0m *
+│ └──20.19.0
+├─┬[36mpython[0m
+│ └──[32m3.13.2[0m
+└──[33mrust[0m
