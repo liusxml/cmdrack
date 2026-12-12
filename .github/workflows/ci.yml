@@ -63,14 +63,37 @@ jobs:
           done < <(python3 -c '
           import os, pathlib
           root = pathlib.Path("Packages/CmdRackKit/.build")
-          names = {"RackCoreTests", "CmdRackCLITests", "CmdRackKitPackageTests"}
+          test_names = {"RackCoreTests", "CmdRackCLITests", "CmdRackKitPackageTests"}
           seen = set()
+
+          def emit(path):
+              real = os.path.realpath(path)
+              if real not in seen:
+                  seen.add(real)
+                  print(real)
+
           for path in root.rglob("Contents/MacOS/*"):
-              if path.is_file() and path.name in names:
-                  real = os.path.realpath(path)
-                  if real not in seen:
-                      seen.add(real)
-                      print(real)
+              if (
+                  path.is_file()
+                  and path.name in test_names
+                  and not any(part.endswith(".dSYM") for part in path.parts)
+              ):
+                  emit(path)
+
+          cli_candidates = [
+              root / "debug" / "cmdrack",
+              root / "out" / "Products" / "Debug" / "cmdrack",
+              *root.rglob("cmdrack"),
+          ]
+          for path in cli_candidates:
+              if (
+                  path.is_file()
+                  and os.access(path, os.X_OK)
+                  and not any(part.endswith(".dSYM") for part in path.parts)
+                  and "Intermediates.noindex" not in path.parts
+                  and "checkouts" not in path.parts
+              ):
+                  emit(path)
           ' | sort)
           if [[ "${#BINARIES[@]}" -eq 0 ]]; then
             echo "ERROR: No SwiftPM test binaries found for llvm-cov export." >&2
