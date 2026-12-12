@@ -1,4 +1,5 @@
 public import Foundation
+import os
 
 // MARK: - BrewEnvPatcher
 
@@ -173,7 +174,8 @@ public enum BrewEnvPatcher: Sendable {
     }
 
     /// Patches `fileURL` in-place via timestamped backup (under `backupRootURL`) and atomic `0o600` write.
-    /// Rejects symbolic links at `fileURL` with `RackError.configSymlinkDetected`.
+    /// Rejects symbolic links at `fileURL` with `RackError.configSymlinkDetected` and skips redundant
+    /// backups/rewrites when both content and `0o600` POSIX permissions already match.
     @discardableResult
     public static func apply(
         updates: [String: String?],
@@ -183,7 +185,7 @@ public enum BrewEnvPatcher: Sendable {
         createIfMissing: Bool = true,
         now: Date = Date()
     ) throws(RackError) -> BrewEnvPatchResult {
-        let status = UnsafeDarwinBridge.inspectPath(fileURL.path)
+        let status = try UnsafeDarwinBridge.inspectPathStrict(fileURL.path)
         if status.exists && status.isSymlink {
             let target = (try? UnsafeDarwinBridge.readSymlinkDestination(atPath: fileURL.path)) ?? ""
             throw .configSymlinkDetected(path: fileURL.path, target: target)
@@ -203,6 +205,18 @@ public enum BrewEnvPatcher: Sendable {
                 fileURL: fileURL,
                 backupURL: nil,
                 previousContent: nil,
+                updatedContent: updatedContent,
+                didModifyFile: false
+            )
+        }
+
+        let contentChanged = existingContent != updatedContent
+        let permissionsNeedTightening = status.exists && status.permissions != 0o600
+        if status.exists && !contentChanged && !permissionsNeedTightening {
+            return BrewEnvPatchResult(
+                fileURL: fileURL,
+                backupURL: nil,
+                previousContent: existingContent,
                 updatedContent: updatedContent,
                 didModifyFile: false
             )
@@ -237,7 +251,7 @@ public enum BrewEnvPatcher: Sendable {
             backupURL: backupURL,
             previousContent: existingContent,
             updatedContent: updatedContent,
-            didModifyFile: existingContent != updatedContent
+            didModifyFile: true
         )
     }
 
@@ -251,15 +265,21 @@ public enum BrewEnvPatcher: Sendable {
         username: String? = nil,
         password: String? = nil
     ) throws(RackError) -> String {
-        let normalizedScheme = scheme.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !containsForbiddenControlScalars(scheme) else {
+            throw .networkError(detail: "Proxy URL scheme must not contain control characters.")
+        }
+        let normalizedScheme = scheme.trimmingCharacters(in: .whitespaces).lowercased()
         guard !normalizedScheme.isEmpty else {
             throw .networkError(detail: "Proxy URL scheme must not be empty.")
         }
 
-        let trimmedHost = host.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !containsForbiddenControlScalars(host) else {
+            throw .networkError(detail: "Proxy host is invalid.")
+        }
+        let trimmedHost = host.trimmingCharacters(in: .whitespaces)
         guard !trimmedHost.isEmpty,
             !trimmedHost.contains(where: \.isWhitespace),
-            !trimmedHost.contains("/")
+            !containsAuthorityDelimiter(trimmedHost)
         else {
             throw .networkError(detail: "Proxy host is invalid.")
         }
@@ -276,6 +296,15 @@ public enum BrewEnvPatcher: Sendable {
             } else {
                 trimmedHost
             }
+
+        guard
+            let hostCheck = URLComponents(
+                string: "\(normalizedScheme)://\(formattedHost)", encodingInvalidCharacters: false),
+            let parsedHost = hostCheck.host,
+            !parsedHost.isEmpty
+        else {
+            throw .networkError(detail: "Proxy host is invalid.")
+        }
 
         let userInfoSegment: String
         let trimmedUser = username?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -296,14 +325,14 @@ public enum BrewEnvPatcher: Sendable {
     }
 
     /// Normalizes a proxy URL string and percent-encodes embedded credentials cleanly (idempotently)
-    /// without double-encoding already percent-encoded credentials.
+    /// without double-encoding already percent-encoded credentials or reinterpreting `@` in paths as userinfo.
     public static func normalizeAndEncodeProxyURL(_ rawURL: String) throws(RackError) -> String {
-        let trimmed = rawURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !containsForbiddenControlScalars(rawURL) else {
+            throw .networkError(detail: "Proxy URL must not contain control characters.")
+        }
+        let trimmed = rawURL.trimmingCharacters(in: .whitespaces)
         guard !trimmed.isEmpty else {
             throw .networkError(detail: "Proxy URL must not be empty.")
-        }
-        guard !trimmed.contains(where: { $0 == "\n" || $0 == "\r" || $0 == "\0" }) else {
-            throw .networkError(detail: "Proxy URL must not contain control characters.")
         }
         guard let schemeRange = trimmed.range(of: "://") else {
             throw .networkError(detail: "Proxy URL must include a scheme (e.g. http:// or https://).")
@@ -315,22 +344,45 @@ public enum BrewEnvPatcher: Sendable {
             throw .networkError(detail: "Proxy URL is missing a scheme or host.")
         }
 
-        // Check whether `@` belongs to authority userinfo (even when raw passwords include `@`, `:`, `/`, `#`, `?`).
+        // Parse standard RFC 3986 URLs strictly (without silently auto-encoding invalid characters)
+        // so `@` inside path/query never gets reinterpreted as userinfo while invalid spaces/chars fail cleanly.
+        if let components = URLComponents(string: trimmed, encodingInvalidCharacters: false),
+            let host = components.host,
+            !host.isEmpty,
+            components.fragment == nil
+        {
+            if let port = components.port, !(1...65535).contains(port) {
+                throw .networkError(detail: "Malformed proxy URL.")
+            }
+            if components.user != nil || components.password != nil {
+                return reconstructNormalizedURL(
+                    scheme: scheme,
+                    components: components,
+                    host: host
+                )
+            }
+            return "\(scheme)://\(afterScheme)"
+        }
+
+        // Fall back to raw-credential recovery ONLY when standard parsing failed (or saw a `#` inside a password)
+        // and the substring before the last `@` unambiguously represents credentials rather than a host/path.
         if let lastAt = afterScheme.lastIndex(of: "@") {
             let candidateHostAndRest = String(afterScheme[afterScheme.index(after: lastAt)...])
             let candidateUserInfo = String(afterScheme[..<lastAt])
-            if isValidHostAndRest(candidateHostAndRest, scheme: scheme) {
+            let isExplicitUserPass = candidateUserInfo.contains(":")
+            let hasPathOrQueryDelimiter =
+                candidateUserInfo.contains("/")
+                || candidateUserInfo.contains("?")
+                || candidateUserInfo.contains("#")
+            if (isExplicitUserPass || !hasPathOrQueryDelimiter),
+                isValidHostAndRest(candidateHostAndRest, scheme: scheme)
+            {
                 let encodedUserInfo = encodeRawUserInfo(candidateUserInfo)
                 return "\(scheme)://\(encodedUserInfo)@\(candidateHostAndRest)"
             }
         }
 
-        guard isValidHostAndRest(afterScheme, scheme: scheme) else {
-            throw .networkError(
-                detail: "Malformed proxy URL: \(CredentialRedactor.redact(trimmed))."
-            )
-        }
-        return "\(scheme)://\(afterScheme)"
+        throw .networkError(detail: "Malformed proxy URL.")
     }
 
     /// Extracts the lowercased URL scheme (before `://`) from `rawURL`, if present.
@@ -356,7 +408,47 @@ public enum BrewEnvPatcher: Sendable {
         return authority.contains("@")
     }
 
+    /// Returns `true` when `value` contains ASCII control scalars (`< 0x20` or `0x7F`, including `\r`, `\n`, `\0`).
+    internal static func containsForbiddenControlScalars(_ value: String, allowTab: Bool = false) -> Bool {
+        value.unicodeScalars.contains { scalar in
+            if allowTab && scalar.value == 0x09 {
+                return false
+            }
+            return scalar.value < 0x20 || scalar.value == 0x7F
+        }
+    }
+
     // MARK: - Private Helpers
+
+    private static func containsAuthorityDelimiter(_ host: String) -> Bool {
+        host.unicodeScalars.contains { scalar in
+            scalar == "@" || scalar == "/" || scalar == "?" || scalar == "#" || scalar == "\\"
+        }
+    }
+
+    private static func reconstructNormalizedURL(
+        scheme: String,
+        components: URLComponents,
+        host: String
+    ) -> String {
+        let encodedUser = percentEncodeUserInfoComponent(components.user ?? "")
+        let userInfoSegment: String =
+            if let password = components.password {
+                "\(encodedUser):\(percentEncodeUserInfoComponent(password))@"
+            } else {
+                "\(encodedUser)@"
+            }
+        let formattedHost: String =
+            if host.contains(":"), !host.hasPrefix("["), !host.hasSuffix("]") {
+                "[\(host)]"
+            } else {
+                host
+            }
+        let portSegment = components.port.map { ":\($0)" } ?? ""
+        let pathSegment = components.percentEncodedPath
+        let querySegment = components.percentEncodedQuery.map { "?\($0)" } ?? ""
+        return "\(scheme)://\(userInfoSegment)\(formattedHost)\(portSegment)\(pathSegment)\(querySegment)"
+    }
 
     private static func splitLines(_ content: String) -> [String] {
         guard !content.isEmpty else { return [] }
@@ -376,14 +468,14 @@ public enum BrewEnvPatcher: Sendable {
         guard !trimmedLeading.isEmpty, !trimmedLeading.hasPrefix("#") else {
             return nil
         }
-        guard let equalsIndex = line.firstIndex(of: "=") else {
+        guard let equalsIndex = trimmedLeading.firstIndex(of: "=") else {
             return nil
         }
-        let rawKey = String(line[..<equalsIndex])
+        let rawKey = String(trimmedLeading[..<equalsIndex])
         guard isValidEnvKey(rawKey) else {
             return nil
         }
-        let value = String(line[line.index(after: equalsIndex)...])
+        let value = String(trimmedLeading[trimmedLeading.index(after: equalsIndex)...])
         return (rawKey, value)
     }
 
@@ -409,10 +501,14 @@ public enum BrewEnvPatcher: Sendable {
     }
 
     private static func sanitizeSingleLineValue(_ value: String) -> String {
-        value
-            .replacingOccurrences(of: "\r", with: "")
-            .replacingOccurrences(of: "\n", with: "")
-            .trimmingCharacters(in: .whitespaces)
+        let stripped = String(
+            String.UnicodeScalarView(
+                value.unicodeScalars.filter { scalar in
+                    scalar.value != 0x0A && scalar.value != 0x0D && scalar.value != 0x00
+                }
+            )
+        )
+        return stripped.trimmingCharacters(in: .whitespaces)
     }
 
     private static func nonEmptyValue(_ raw: String?) -> String? {
@@ -459,9 +555,10 @@ public enum BrewEnvPatcher: Sendable {
         guard !hostAndRest.isEmpty, !hostAndRest.contains("@") else {
             return false
         }
-        guard let components = URLComponents(string: "\(scheme)://\(hostAndRest)"),
+        guard let components = URLComponents(string: "\(scheme)://\(hostAndRest)", encodingInvalidCharacters: false),
             let host = components.host,
-            !host.isEmpty
+            !host.isEmpty,
+            components.fragment == nil
         else {
             return false
         }
@@ -472,12 +569,16 @@ public enum BrewEnvPatcher: Sendable {
     }
 
     private static func readUTF8File(at url: URL) throws(RackError) -> String {
+        let data: Data
         do {
-            let data = try Data(contentsOf: url)
-            return String(decoding: data, as: UTF8.self)
+            data = try Data(contentsOf: url)
         } catch {
             throw .ioError(path: url.path, detail: error.localizedDescription)
         }
+        guard let decoded = String(data: data, encoding: .utf8) else {
+            throw .ioError(path: url.path, detail: "File does not contain valid UTF-8 text.")
+        }
+        return decoded
     }
 
     private static func createBackup(
@@ -486,7 +587,7 @@ public enum BrewEnvPatcher: Sendable {
         under backupRootURL: URL,
         now: Date
     ) throws(RackError) -> URL {
-        let rootStatus = UnsafeDarwinBridge.inspectPath(backupRootURL.path)
+        let rootStatus = try UnsafeDarwinBridge.inspectPathStrict(backupRootURL.path)
         if rootStatus.exists && rootStatus.isSymlink {
             let target = (try? UnsafeDarwinBridge.readSymlinkDestination(atPath: backupRootURL.path)) ?? ""
             throw .configSymlinkDetected(path: backupRootURL.path, target: target)
@@ -595,11 +696,23 @@ public struct ProxySyncSnapshot: Sendable, Equatable {
     }
 }
 
+/// Subprocess environment mutation explicitly clearing inherited proxy variables before applying active ones.
+public struct RuntimeEnvironmentMutation: Sendable, Equatable {
+    public let removals: Set<String>
+    public let additions: [String: String]
+
+    public init(removals: Set<String>, additions: [String: String]) {
+        self.removals = removals
+        self.additions = additions
+    }
+}
+
 /// Outcome returned after applying a proxy configuration mode via `ProxySyncService.apply(_:)`.
 public struct ProxyApplyResult: Sendable, Equatable {
     public let mode: ProxyMode
     public let appliedConfig: ProxyConfig
     public let runtimeEnvironment: [String: String]
+    public let runtimeEnvironmentRemovals: Set<String>
     public let brewEnvBackupURL: URL?
     public let vfoxConfigPermissionsTightened: Bool
     public let systemOverrideWarnings: [SystemBrewEnvOverrideWarning]
@@ -608,6 +721,7 @@ public struct ProxyApplyResult: Sendable, Equatable {
         mode: ProxyMode,
         appliedConfig: ProxyConfig,
         runtimeEnvironment: [String: String],
+        runtimeEnvironmentRemovals: Set<String> = ProxySyncService.managedProxyEnvironmentKeys,
         brewEnvBackupURL: URL? = nil,
         vfoxConfigPermissionsTightened: Bool = false,
         systemOverrideWarnings: [SystemBrewEnvOverrideWarning] = []
@@ -615,9 +729,56 @@ public struct ProxyApplyResult: Sendable, Equatable {
         self.mode = mode
         self.appliedConfig = appliedConfig
         self.runtimeEnvironment = runtimeEnvironment
+        self.runtimeEnvironmentRemovals = runtimeEnvironmentRemovals
         self.brewEnvBackupURL = brewEnvBackupURL
         self.vfoxConfigPermissionsTightened = vfoxConfigPermissionsTightened
         self.systemOverrideWarnings = systemOverrideWarnings
+    }
+}
+
+// MARK: - Internal Synchronization Primitives
+
+private final class ObservedVfoxProxyCache: Sendable {
+    struct State: Sendable {
+        var enabled = false
+        var url: String?
+    }
+
+    private let state = OSAllocatedUnfairLock(initialState: State())
+
+    func read() -> State {
+        state.withLock { $0 }
+    }
+
+    func update(enabled: Bool, url: String?) {
+        state.withLock {
+            $0.enabled = enabled
+            $0.url = url
+        }
+    }
+}
+
+private actor AsyncFIFOSerializer {
+    private var isBusy = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    func acquire() async {
+        if !isBusy {
+            isBusy = true
+            return
+        }
+        await withCheckedContinuation { continuation in
+            waiters.append(continuation)
+        }
+    }
+
+    func release() {
+        if !waiters.isEmpty {
+            let next = waiters.removeFirst()
+            next.resume()
+        } else {
+            isBusy = false
+        }
     }
 }
 
@@ -630,6 +791,18 @@ public struct ProxySyncService: Sendable {
 
     public static let vfoxCommandTimeout: Duration = .seconds(15)
 
+    /// All 8 managed lowercase/uppercase proxy environment variable keys stripped before overlaying active settings.
+    public static let managedProxyEnvironmentKeys: Set<String> = [
+        "http_proxy",
+        "HTTP_PROXY",
+        "https_proxy",
+        "HTTPS_PROXY",
+        "all_proxy",
+        "ALL_PROXY",
+        "no_proxy",
+        "NO_PROXY",
+    ]
+
     private static let supportedManualSchemes: Set<String> = ["http", "https"]
 
     public let paths: AppPaths
@@ -638,6 +811,8 @@ public struct ProxySyncService: Sendable {
     private let eventBus: RackEventBus?
     private let systemProxyProvider: SystemProxyProvider
     private let nowProvider: @Sendable () -> Date
+    private let vfoxProxyCache: ObservedVfoxProxyCache
+    private let applySerializer: AsyncFIFOSerializer
 
     public init(
         paths: AppPaths,
@@ -653,6 +828,8 @@ public struct ProxySyncService: Sendable {
         self.eventBus = eventBus
         self.systemProxyProvider = systemProxyProvider
         self.nowProvider = nowProvider
+        self.vfoxProxyCache = ObservedVfoxProxyCache()
+        self.applySerializer = AsyncFIFOSerializer()
     }
 
     // MARK: - Native SSOT Reading & System Override Detection
@@ -676,71 +853,31 @@ public struct ProxySyncService: Sendable {
     /// `brew.env` override warnings directly from their authoritative sources.
     public func readNativeSnapshot() async throws(RackError) -> ProxySyncSnapshot {
         let brewEnvConfig = try BrewEnvPatcher.readProxyConfig(from: paths.authoritativeBrewEnvURL)
-
-        var vfoxProxyEnabled = false
-        var vfoxProxyURL: String?
-        var vfoxConfigAvailable = false
-
-        let listSpec = CommandSpec(
-            executablePath: paths.vfoxExecutableURL.path,
-            arguments: ["config", "--list"],
-            workingDirectory: paths.homeDirectoryURL.path,
-            timeout: Self.vfoxCommandTimeout
-        )
-        if let output = try? await commandRunner.run(listSpec) {
-            vfoxConfigAvailable = true
-            let parsed = Self.parseVfoxConfigList(output.stdoutString)
-            vfoxProxyEnabled = parsed["proxy.enable"]?.lowercased() == "true"
-            if let rawURL = parsed["proxy.url"], !rawURL.isEmpty {
-                vfoxProxyURL = rawURL
-            }
+        let vfoxRead = await queryVfoxProxyState()
+        if vfoxRead.available {
+            vfoxProxyCache.update(enabled: vfoxRead.enabled, url: vfoxRead.url)
         }
 
         let systemProxy = systemProxyProvider()
         let warnings = detectSystemOverrideWarnings()
         let systemEnvTakesPriority = isSystemEnvPriorityEnabled(warnings: warnings)
+        let storedMode = try readStoredProxyMode()
 
-        let storedMode: ProxyMode? =
-            if let stateStore {
-                try stateStore.preference(for: .proxyMode, as: ProxyMode.self)
-            } else {
-                nil
-            }
-
-        let resolvedMode: ProxyMode
-        if let storedMode {
-            resolvedMode = storedMode
-        } else if brewEnvConfig.mode == .manual || (vfoxProxyEnabled && vfoxProxyURL != nil) {
-            resolvedMode = .manual
-        } else {
-            resolvedMode = .disabled
-        }
-
-        let effectiveConfig: ProxyConfig
-        switch resolvedMode {
-        case .disabled:
-            effectiveConfig = ProxyConfig(mode: .disabled)
-        case .system:
-            effectiveConfig = Self.proxyConfig(fromSystemSettings: systemProxy)
-        case .manual:
-            let fallbackHTTP = brewEnvConfig.httpProxy ?? (vfoxProxyEnabled ? vfoxProxyURL : nil)
-            let fallbackHTTPS = brewEnvConfig.httpsProxy ?? (vfoxProxyEnabled ? vfoxProxyURL : nil)
-            effectiveConfig = ProxyConfig(
-                mode: .manual,
-                httpProxy: fallbackHTTP,
-                httpsProxy: fallbackHTTPS,
-                allProxy: brewEnvConfig.allProxy,
-                noProxy: brewEnvConfig.noProxy
-            )
-        }
+        let resolved = Self.resolveEffectiveConfig(
+            storedMode: storedMode,
+            brewEnvConfig: brewEnvConfig,
+            vfoxProxyEnabled: vfoxRead.enabled,
+            vfoxProxyURL: vfoxRead.url,
+            systemProxy: systemProxy
+        )
 
         return ProxySyncSnapshot(
-            mode: resolvedMode,
-            effectiveConfig: effectiveConfig,
+            mode: resolved.mode,
+            effectiveConfig: resolved.effectiveConfig,
             brewEnvConfig: brewEnvConfig,
-            vfoxProxyEnabled: vfoxProxyEnabled,
-            vfoxProxyURL: vfoxProxyURL,
-            vfoxConfigAvailable: vfoxConfigAvailable,
+            vfoxProxyEnabled: vfoxRead.enabled,
+            vfoxProxyURL: vfoxRead.url,
+            vfoxConfigAvailable: vfoxRead.available,
             systemProxy: systemProxy,
             systemOverrideWarnings: warnings,
             systemEnvTakesPriority: systemEnvTakesPriority
@@ -790,7 +927,7 @@ public struct ProxySyncService: Sendable {
 
     // MARK: - Runtime Subprocess Environment Computation
 
-    /// Computes the subprocess environment dictionary (`http_proxy`, `https_proxy`, `all_proxy`, `no_proxy`
+    /// Computes the subprocess environment additions (`http_proxy`, `https_proxy`, `all_proxy`, `no_proxy`
     /// and uppercase equivalents) for `config` without writing anything to disk.
     public func runtimeEnvironment(for config: ProxyConfig) -> [String: String] {
         switch config.mode {
@@ -808,66 +945,101 @@ public struct ProxySyncService: Sendable {
         }
     }
 
-    /// Synchronously resolves the current effective `ProxyConfig` (suitable for `EphemeralHTTPFetcher.defaultProxyProvider`).
-    public func currentEffectiveProxyConfig() throws(RackError) -> ProxyConfig {
-        let mode = try stateStore?.proxyMode() ?? .disabled
-        switch mode {
-        case .disabled:
-            return ProxyConfig(mode: .disabled)
-        case .system:
-            return Self.proxyConfig(fromSystemSettings: systemProxyProvider())
-        case .manual:
-            return try BrewEnvPatcher.readProxyConfig(from: paths.authoritativeBrewEnvURL)
+    /// Returns both explicit proxy key removals and active proxy additions for subprocess execution.
+    public func runtimeEnvironmentMutation(for config: ProxyConfig) -> RuntimeEnvironmentMutation {
+        RuntimeEnvironmentMutation(
+            removals: Self.managedProxyEnvironmentKeys,
+            additions: runtimeEnvironment(for: config)
+        )
+    }
+
+    /// Strips all managed proxy keys from `baseEnvironment` before overlaying active proxy keys for `config`,
+    /// preserving all unrelated environment variables.
+    public func applyingRuntimeEnvironment(
+        for config: ProxyConfig,
+        to baseEnvironment: [String: String]
+    ) -> [String: String] {
+        var result = baseEnvironment
+        let mutation = runtimeEnvironmentMutation(for: config)
+        for key in mutation.removals {
+            result.removeValue(forKey: key)
         }
+        for (key, value) in mutation.additions {
+            result[key] = value
+        }
+        return result
+    }
+
+    /// Asynchronously resolves the authoritative effective `ProxyConfig` across `StateStore`,
+    /// native `brew.env`, live `vfox config --list`, and macOS system proxy settings.
+    public func effectiveProxyConfig() async throws(RackError) -> ProxyConfig {
+        try await readNativeSnapshot().effectiveConfig
+    }
+
+    /// Synchronously resolves the current effective `ProxyConfig` using the shared resolution logic
+    /// and the latest cached `vfox` observation (suitable for `EphemeralHTTPFetcher.defaultProxyProvider`).
+    public func currentEffectiveProxyConfig() throws(RackError) -> ProxyConfig {
+        let storedMode = try readStoredProxyMode()
+        let brewEnvConfig = try BrewEnvPatcher.readProxyConfig(from: paths.authoritativeBrewEnvURL)
+        let cachedVfox = vfoxProxyCache.read()
+        return Self.resolveEffectiveConfig(
+            storedMode: storedMode,
+            brewEnvConfig: brewEnvConfig,
+            vfoxProxyEnabled: cachedVfox.enabled,
+            vfoxProxyURL: cachedVfox.url,
+            systemProxy: systemProxyProvider()
+        ).effectiveConfig
     }
 
     // MARK: - Applying Proxy Configuration
 
-    /// Applies `config` according to CmdRack's unified proxy contract:
-    /// - `.disabled`: strips proxy keys from `brew.env` and unsets `vfox` proxy keys.
+    /// Applies `config` serially across overlapping callers according to CmdRack's unified proxy contract:
+    /// - `.disabled`: strips proxy keys from `brew.env` and unsets `vfox` proxy keys with rollback on partial failure.
     /// - `.system`: computes runtime subprocess ENV from macOS system proxy without persisting to `brew.env` or `vfox`.
-    /// - `.manual`: validates schemes FIRST (blocking `socks5://` / `socks5h://` / `socks://` for `vfox` before
-    ///   mutating either file), patches `brew.env` (`0o600` + backup), configures `vfox`, tightens
-    ///   `$HOME/.vfox/config.yaml` to `0o600` whenever credentials are present, updates `StateStore`,
-    ///   and publishes `.proxyConfigChanged`.
+    /// - `.manual`: validates schemes & `no_proxy` FIRST (blocking `socks5://` / `socks5h://` / `socks://` for `vfox`
+    ///   before mutating either file), patches `brew.env` (`0o600` + backup), configures `vfox`, tightens
+    ///   `$HOME/.vfox/config.yaml` to `0o600` immediately after writing credentials (before `proxy.enable`),
+    ///   rolls back on partial failure, updates `StateStore`, and publishes `.proxyConfigChanged`.
     @discardableResult
     public func apply(
         _ config: ProxyConfig,
         syncVfox: Bool = true
+    ) async throws(RackError) -> ProxyApplyResult {
+        await applySerializer.acquire()
+        do {
+            let result = try await applySerialized(config, syncVfox: syncVfox)
+            await applySerializer.release()
+            return result
+        } catch {
+            await applySerializer.release()
+            throw error
+        }
+    }
+
+    // MARK: - Private Serialized Apply & Rollback
+
+    private struct PreMutationBrewEnvState {
+        let existed: Bool
+        let rawData: Data
+        let permissions: UInt16
+    }
+
+    private struct ObservedVfoxState {
+        let available: Bool
+        let enabled: Bool
+        let url: String?
+    }
+
+    private func applySerialized(
+        _ config: ProxyConfig,
+        syncVfox: Bool
     ) async throws(RackError) -> ProxyApplyResult {
         let now = nowProvider()
         let warnings = detectSystemOverrideWarnings()
 
         switch config.mode {
         case .disabled:
-            let patchResult = try BrewEnvPatcher.apply(
-                updates: [
-                    "http_proxy": nil,
-                    "https_proxy": nil,
-                    "all_proxy": nil,
-                    "no_proxy": nil,
-                ],
-                to: paths.authoritativeBrewEnvURL,
-                backupRootURL: paths.backupsDirURL,
-                createIfMissing: false,
-                now: now
-            )
-
-            if syncVfox {
-                try await unsetVfoxProxy()
-            }
-
-            try stateStore?.setProxyMode(.disabled, updatedAt: now)
-            await eventBus?.publish(.proxyConfigChanged(mode: .disabled, timestamp: now))
-
-            return ProxyApplyResult(
-                mode: .disabled,
-                appliedConfig: ProxyConfig(mode: .disabled),
-                runtimeEnvironment: [:],
-                brewEnvBackupURL: patchResult.backupURL,
-                vfoxConfigPermissionsTightened: false,
-                systemOverrideWarnings: warnings
-            )
+            return try await applyDisabled(syncVfox: syncVfox, warnings: warnings, now: now)
 
         case .system:
             let systemSettings = systemProxyProvider()
@@ -881,121 +1053,331 @@ public struct ProxySyncService: Sendable {
                 mode: .system,
                 appliedConfig: effectiveConfig,
                 runtimeEnvironment: env,
+                runtimeEnvironmentRemovals: Self.managedProxyEnvironmentKeys,
                 brewEnvBackupURL: nil,
                 vfoxConfigPermissionsTightened: false,
                 systemOverrideWarnings: warnings
             )
 
         case .manual:
-            // Validate and normalize ALL manual proxy URLs BEFORE mutating either `brew.env` or `vfox`.
-            let normalizedHTTP = try validateAndNormalizeManualURL(config.httpProxy)
-            let normalizedHTTPS = try validateAndNormalizeManualURL(config.httpsProxy)
-            let normalizedAll = try validateAndNormalizeManualURL(config.allProxy)
-            let normalizedNoProxy = normalizeNoProxy(config.noProxy)
+            return try await applyManual(config, syncVfox: syncVfox, warnings: warnings, now: now)
+        }
+    }
 
-            let appliedConfig = ProxyConfig(
-                mode: .manual,
-                httpProxy: normalizedHTTP,
-                httpsProxy: normalizedHTTPS,
-                allProxy: normalizedAll,
-                noProxy: normalizedNoProxy
-            )
+    private func applyDisabled(
+        syncVfox: Bool,
+        warnings: [SystemBrewEnvOverrideWarning],
+        now: Date
+    ) async throws(RackError) -> ProxyApplyResult {
+        let preBrewEnv = try capturePreMutationBrewEnvState()
+        let preVfox: ObservedVfoxState? = syncVfox ? await queryVfoxProxyState() : nil
 
-            let patchResult = try BrewEnvPatcher.apply(
-                updates: [
-                    "http_proxy": normalizedHTTP,
-                    "https_proxy": normalizedHTTPS,
-                    "all_proxy": normalizedAll,
-                    "no_proxy": normalizedNoProxy,
-                ],
-                to: paths.authoritativeBrewEnvURL,
-                backupRootURL: paths.backupsDirURL,
-                createIfMissing: true,
-                now: now
-            )
+        let patchResult = try BrewEnvPatcher.apply(
+            updates: [
+                "http_proxy": nil,
+                "https_proxy": nil,
+                "all_proxy": nil,
+                "no_proxy": nil,
+            ],
+            to: paths.authoritativeBrewEnvURL,
+            backupRootURL: paths.backupsDirURL,
+            createIfMissing: false,
+            now: now
+        )
 
-            var tightenedVfoxPermissions = false
+        var vfoxMutated = false
+        do {
             if syncVfox {
-                let effectiveVfoxURL = normalizedHTTPS ?? normalizedHTTP ?? normalizedAll
+                vfoxMutated = try await unsetVfoxProxy()
+            }
+            try stateStore?.setProxyMode(.disabled, updatedAt: now)
+        } catch let failure as VfoxMutationFailure {
+            try await rollbackAfterApplyFailure(
+                originalError: failure.underlying,
+                brewEnvDidModify: patchResult.didModifyFile,
+                preBrewEnv: preBrewEnv,
+                vfoxMutated: failure.didMutate,
+                preVfox: preVfox,
+                backupURL: patchResult.backupURL
+            )
+            throw failure.underlying
+        } catch let rackError as RackError {
+            try await rollbackAfterApplyFailure(
+                originalError: rackError,
+                brewEnvDidModify: patchResult.didModifyFile,
+                preBrewEnv: preBrewEnv,
+                vfoxMutated: vfoxMutated,
+                preVfox: preVfox,
+                backupURL: patchResult.backupURL
+            )
+            throw rackError
+        } catch {
+            let wrapped = RackError.ioError(
+                path: paths.authoritativeBrewEnvURL.path, detail: error.localizedDescription)
+            try await rollbackAfterApplyFailure(
+                originalError: wrapped,
+                brewEnvDidModify: patchResult.didModifyFile,
+                preBrewEnv: preBrewEnv,
+                vfoxMutated: vfoxMutated,
+                preVfox: preVfox,
+                backupURL: patchResult.backupURL
+            )
+            throw wrapped
+        }
+
+        if syncVfox {
+            vfoxProxyCache.update(enabled: false, url: nil)
+        }
+        await eventBus?.publish(.proxyConfigChanged(mode: .disabled, timestamp: now))
+
+        return ProxyApplyResult(
+            mode: .disabled,
+            appliedConfig: ProxyConfig(mode: .disabled),
+            runtimeEnvironment: [:],
+            runtimeEnvironmentRemovals: Self.managedProxyEnvironmentKeys,
+            brewEnvBackupURL: patchResult.backupURL,
+            vfoxConfigPermissionsTightened: false,
+            systemOverrideWarnings: warnings
+        )
+    }
+
+    private func applyManual(
+        _ config: ProxyConfig,
+        syncVfox: Bool,
+        warnings: [SystemBrewEnvOverrideWarning],
+        now: Date
+    ) async throws(RackError) -> ProxyApplyResult {
+        // Validate and normalize ALL manual proxy fields BEFORE mutating either `brew.env` or `vfox`.
+        let normalizedHTTP = try validateAndNormalizeManualURL(config.httpProxy)
+        let normalizedHTTPS = try validateAndNormalizeManualURL(config.httpsProxy)
+        let normalizedAll = try validateAndNormalizeManualURL(config.allProxy)
+        let normalizedNoProxy = try normalizeNoProxy(config.noProxy)
+
+        let appliedConfig = ProxyConfig(
+            mode: .manual,
+            httpProxy: normalizedHTTP,
+            httpsProxy: normalizedHTTPS,
+            allProxy: normalizedAll,
+            noProxy: normalizedNoProxy
+        )
+
+        let preBrewEnv = try capturePreMutationBrewEnvState()
+        let preVfox: ObservedVfoxState? = syncVfox ? await queryVfoxProxyState() : nil
+
+        let patchResult = try BrewEnvPatcher.apply(
+            updates: [
+                "http_proxy": normalizedHTTP,
+                "https_proxy": normalizedHTTPS,
+                "all_proxy": normalizedAll,
+                "no_proxy": normalizedNoProxy,
+            ],
+            to: paths.authoritativeBrewEnvURL,
+            backupRootURL: paths.backupsDirURL,
+            createIfMissing: true,
+            now: now
+        )
+
+        let effectiveVfoxURL = normalizedHTTPS ?? normalizedHTTP ?? normalizedAll
+        var tightenedVfoxPermissions = false
+        var vfoxMutated = false
+
+        do {
+            if syncVfox {
                 if let effectiveVfoxURL {
-                    try await setVfoxProxy(url: effectiveVfoxURL)
-                    if BrewEnvPatcher.containsCredentials(in: effectiveVfoxURL) {
-                        try tightenVfoxConfigPermissions()
-                        tightenedVfoxPermissions = true
-                    }
+                    let requiresTightening = BrewEnvPatcher.containsCredentials(in: effectiveVfoxURL)
+                    let outcome = try await setVfoxProxy(
+                        url: effectiveVfoxURL,
+                        requiresPermissionTightening: requiresTightening
+                    )
+                    vfoxMutated = outcome.didMutate
+                    tightenedVfoxPermissions = outcome.permissionsTightened
                 } else {
-                    try await unsetVfoxProxy()
+                    vfoxMutated = try await unsetVfoxProxy()
                 }
             }
-
             try stateStore?.setProxyMode(.manual, updatedAt: now)
-            await eventBus?.publish(.proxyConfigChanged(mode: .manual, timestamp: now))
-
-            let runtimeEnv = Self.runtimeEnvironment(
-                httpProxy: normalizedHTTP,
-                httpsProxy: normalizedHTTPS,
-                allProxy: normalizedAll,
-                noProxy: normalizedNoProxy
+        } catch let failure as VfoxMutationFailure {
+            try await rollbackAfterApplyFailure(
+                originalError: failure.underlying,
+                brewEnvDidModify: patchResult.didModifyFile,
+                preBrewEnv: preBrewEnv,
+                vfoxMutated: failure.didMutate,
+                preVfox: preVfox,
+                backupURL: patchResult.backupURL
             )
-
-            return ProxyApplyResult(
-                mode: .manual,
-                appliedConfig: appliedConfig,
-                runtimeEnvironment: runtimeEnv,
-                brewEnvBackupURL: patchResult.backupURL,
-                vfoxConfigPermissionsTightened: tightenedVfoxPermissions,
-                systemOverrideWarnings: warnings
+            throw failure.underlying
+        } catch let rackError as RackError {
+            try await rollbackAfterApplyFailure(
+                originalError: rackError,
+                brewEnvDidModify: patchResult.didModifyFile,
+                preBrewEnv: preBrewEnv,
+                vfoxMutated: vfoxMutated,
+                preVfox: preVfox,
+                backupURL: patchResult.backupURL
             )
-        }
-    }
-
-    // MARK: - Private Helpers
-
-    private func validateAndNormalizeManualURL(_ rawURL: String?) throws(RackError) -> String? {
-        guard let rawURL else { return nil }
-        let trimmed = rawURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
-
-        guard let scheme = BrewEnvPatcher.extractScheme(from: trimmed) else {
-            throw .networkError(detail: "Manual proxy URL must include an http:// or https:// scheme.")
-        }
-        guard Self.supportedManualSchemes.contains(scheme) else {
-            throw .proxyProtocolUnsupported(scheme: scheme, target: "vfox")
-        }
-
-        return try BrewEnvPatcher.normalizeAndEncodeProxyURL(trimmed)
-    }
-
-    private func normalizeNoProxy(_ raw: String?) -> String? {
-        guard let raw else { return nil }
-        let items =
-            raw
-            .split(separator: ",")
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-        return items.isEmpty ? nil : items.joined(separator: ",")
-    }
-
-    private func setVfoxProxy(url: String) async throws(RackError) {
-        _ = try await commandRunner.run(
-            CommandSpec(
-                executablePath: paths.vfoxExecutableURL.path,
-                arguments: ["config", "proxy.url", url],
-                workingDirectory: paths.homeDirectoryURL.path,
-                timeout: Self.vfoxCommandTimeout
+            throw rackError
+        } catch {
+            let wrapped = RackError.ioError(
+                path: paths.authoritativeBrewEnvURL.path, detail: error.localizedDescription)
+            try await rollbackAfterApplyFailure(
+                originalError: wrapped,
+                brewEnvDidModify: patchResult.didModifyFile,
+                preBrewEnv: preBrewEnv,
+                vfoxMutated: vfoxMutated,
+                preVfox: preVfox,
+                backupURL: patchResult.backupURL
             )
+            throw wrapped
+        }
+
+        if syncVfox {
+            if let effectiveVfoxURL {
+                vfoxProxyCache.update(enabled: true, url: effectiveVfoxURL)
+            } else {
+                vfoxProxyCache.update(enabled: false, url: nil)
+            }
+        }
+        await eventBus?.publish(.proxyConfigChanged(mode: .manual, timestamp: now))
+
+        let runtimeEnv = Self.runtimeEnvironment(
+            httpProxy: normalizedHTTP,
+            httpsProxy: normalizedHTTPS,
+            allProxy: normalizedAll,
+            noProxy: normalizedNoProxy
         )
-        _ = try await commandRunner.run(
-            CommandSpec(
-                executablePath: paths.vfoxExecutableURL.path,
-                arguments: ["config", "proxy.enable", "true"],
-                workingDirectory: paths.homeDirectoryURL.path,
-                timeout: Self.vfoxCommandTimeout
-            )
+
+        return ProxyApplyResult(
+            mode: .manual,
+            appliedConfig: appliedConfig,
+            runtimeEnvironment: runtimeEnv,
+            runtimeEnvironmentRemovals: Self.managedProxyEnvironmentKeys,
+            brewEnvBackupURL: patchResult.backupURL,
+            vfoxConfigPermissionsTightened: tightenedVfoxPermissions,
+            systemOverrideWarnings: warnings
         )
     }
 
-    private func unsetVfoxProxy() async throws(RackError) {
+    private struct VfoxMutationFailure: Error {
+        let underlying: RackError
+        let didMutate: Bool
+    }
+
+    private func capturePreMutationBrewEnvState() throws(RackError) -> PreMutationBrewEnvState {
+        let url = paths.authoritativeBrewEnvURL
+        let status = try UnsafeDarwinBridge.inspectPathStrict(url.path)
+        guard status.exists else {
+            return PreMutationBrewEnvState(existed: false, rawData: Data(), permissions: 0o600)
+        }
+        if status.isSymlink {
+            let target = (try? UnsafeDarwinBridge.readSymlinkDestination(atPath: url.path)) ?? ""
+            throw .configSymlinkDetected(path: url.path, target: target)
+        }
+        let data: Data
+        do {
+            data = try Data(contentsOf: url)
+        } catch {
+            throw .ioError(path: url.path, detail: error.localizedDescription)
+        }
+        return PreMutationBrewEnvState(
+            existed: true,
+            rawData: data,
+            permissions: status.permissions ?? 0o600
+        )
+    }
+
+    private func rollbackAfterApplyFailure(
+        originalError: RackError,
+        brewEnvDidModify: Bool,
+        preBrewEnv: PreMutationBrewEnvState,
+        vfoxMutated: Bool,
+        preVfox: ObservedVfoxState?,
+        backupURL: URL?
+    ) async throws(RackError) {
+        var rollbackFailures: [String] = []
+
+        if vfoxMutated, let preVfox {
+            do {
+                try await restoreVfoxProxyState(preVfox)
+            } catch {
+                rollbackFailures.append(
+                    "vfox restore failed: \(CredentialRedactor.redact(error.errorDescription ?? error.code))"
+                )
+            }
+        }
+
+        if brewEnvDidModify {
+            do {
+                try restoreBrewEnvState(preBrewEnv)
+            } catch {
+                rollbackFailures.append(
+                    "brew.env restore failed: \(CredentialRedactor.redact(error.errorDescription ?? error.code))"
+                )
+            }
+        }
+
+        if !rollbackFailures.isEmpty {
+            let originalSummary = CredentialRedactor.redact(originalError.errorDescription ?? originalError.code)
+            let backupHint = backupURL?.path ?? "none"
+            throw .ioError(
+                path: paths.authoritativeBrewEnvURL.path,
+                detail:
+                    "Proxy apply failed (\(originalSummary)) and rollback failed (\(rollbackFailures.joined(separator: "; "))). Backup: \(backupHint)."
+            )
+        }
+    }
+
+    private func restoreBrewEnvState(_ preBrewEnv: PreMutationBrewEnvState) throws(RackError) {
+        let url = paths.authoritativeBrewEnvURL
+        if preBrewEnv.existed {
+            try UnsafeDarwinBridge.createSecureFileAtomically(
+                atPath: url.path,
+                permissions: preBrewEnv.permissions,
+                contents: preBrewEnv.rawData,
+                fsyncBeforeRename: true
+            )
+        } else if FileManager.default.fileExists(atPath: url.path) {
+            do {
+                try FileManager.default.removeItem(at: url)
+            } catch {
+                throw .ioError(path: url.path, detail: error.localizedDescription)
+            }
+        }
+    }
+
+    private func restoreVfoxProxyState(_ previous: ObservedVfoxState) async throws(RackError) {
+        guard previous.available else {
+            try await runUnsetVfoxProxyCommands()
+            return
+        }
+        if let previousURL = previous.url, !previousURL.isEmpty {
+            _ = try await commandRunner.run(
+                CommandSpec(
+                    executablePath: paths.vfoxExecutableURL.path,
+                    arguments: ["config", "proxy.url", previousURL],
+                    workingDirectory: paths.homeDirectoryURL.path,
+                    timeout: Self.vfoxCommandTimeout
+                )
+            )
+            if BrewEnvPatcher.containsCredentials(in: previousURL) {
+                try tightenVfoxConfigPermissions()
+            }
+            _ = try await commandRunner.run(
+                CommandSpec(
+                    executablePath: paths.vfoxExecutableURL.path,
+                    arguments: ["config", "proxy.enable", previous.enabled ? "true" : "false"],
+                    workingDirectory: paths.homeDirectoryURL.path,
+                    timeout: Self.vfoxCommandTimeout
+                )
+            )
+            if BrewEnvPatcher.containsCredentials(in: previousURL) {
+                try tightenVfoxConfigPermissions()
+            }
+        } else {
+            try await runUnsetVfoxProxyCommands()
+        }
+    }
+
+    private func runUnsetVfoxProxyCommands() async throws(RackError) {
         _ = try await commandRunner.run(
             CommandSpec(
                 executablePath: paths.vfoxExecutableURL.path,
@@ -1014,9 +1396,171 @@ public struct ProxySyncService: Sendable {
         )
     }
 
+    // MARK: - Private Helpers
+
+    private func readStoredProxyMode() throws(RackError) -> ProxyMode? {
+        guard let stateStore else { return nil }
+        return try stateStore.preference(for: .proxyMode, as: ProxyMode.self)
+    }
+
+    private func queryVfoxProxyState() async -> ObservedVfoxState {
+        let listSpec = CommandSpec(
+            executablePath: paths.vfoxExecutableURL.path,
+            arguments: ["config", "--list"],
+            workingDirectory: paths.homeDirectoryURL.path,
+            timeout: Self.vfoxCommandTimeout
+        )
+        guard let output = try? await commandRunner.run(listSpec) else {
+            return ObservedVfoxState(available: false, enabled: false, url: nil)
+        }
+        let parsed = Self.parseVfoxConfigList(output.stdoutString)
+        let enabled = parsed["proxy.enable"]?.lowercased() == "true"
+        let rawURL = parsed["proxy.url"]
+        let url = (rawURL?.isEmpty == false) ? rawURL : nil
+        return ObservedVfoxState(available: true, enabled: enabled, url: url)
+    }
+
+    internal static func resolveEffectiveConfig(
+        storedMode: ProxyMode?,
+        brewEnvConfig: ProxyConfig,
+        vfoxProxyEnabled: Bool,
+        vfoxProxyURL: String?,
+        systemProxy: UnsafeDarwinBridge.SystemProxySettings?
+    ) -> (mode: ProxyMode, effectiveConfig: ProxyConfig) {
+        let resolvedMode: ProxyMode
+        if let storedMode {
+            resolvedMode = storedMode
+        } else if brewEnvConfig.mode == .manual || (vfoxProxyEnabled && vfoxProxyURL != nil) {
+            resolvedMode = .manual
+        } else {
+            resolvedMode = .disabled
+        }
+
+        let effectiveConfig: ProxyConfig
+        switch resolvedMode {
+        case .disabled:
+            effectiveConfig = ProxyConfig(mode: .disabled)
+        case .system:
+            effectiveConfig = proxyConfig(fromSystemSettings: systemProxy)
+        case .manual:
+            let fallbackHTTP = brewEnvConfig.httpProxy ?? (vfoxProxyEnabled ? vfoxProxyURL : nil)
+            let fallbackHTTPS = brewEnvConfig.httpsProxy ?? (vfoxProxyEnabled ? vfoxProxyURL : nil)
+            effectiveConfig = ProxyConfig(
+                mode: .manual,
+                httpProxy: fallbackHTTP,
+                httpsProxy: fallbackHTTPS,
+                allProxy: brewEnvConfig.allProxy,
+                noProxy: brewEnvConfig.noProxy
+            )
+        }
+
+        return (mode: resolvedMode, effectiveConfig: effectiveConfig)
+    }
+
+    private func validateAndNormalizeManualURL(_ rawURL: String?) throws(RackError) -> String? {
+        guard let rawURL else { return nil }
+        guard !BrewEnvPatcher.containsForbiddenControlScalars(rawURL) else {
+            throw .networkError(detail: "Proxy URL must not contain control characters.")
+        }
+        let trimmed = rawURL.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty else { return nil }
+
+        guard let scheme = BrewEnvPatcher.extractScheme(from: trimmed) else {
+            throw .networkError(detail: "Manual proxy URL must include an http:// or https:// scheme.")
+        }
+        guard Self.supportedManualSchemes.contains(scheme) else {
+            throw .proxyProtocolUnsupported(scheme: scheme, target: "vfox")
+        }
+
+        return try BrewEnvPatcher.normalizeAndEncodeProxyURL(trimmed)
+    }
+
+    private func normalizeNoProxy(_ raw: String?) throws(RackError) -> String? {
+        guard let raw else { return nil }
+        guard !BrewEnvPatcher.containsForbiddenControlScalars(raw, allowTab: true) else {
+            throw .networkError(detail: "no_proxy must not contain line breaks or control characters.")
+        }
+        let items =
+            raw
+            .split(separator: ",")
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        return items.isEmpty ? nil : items.joined(separator: ",")
+    }
+
+    private func setVfoxProxy(
+        url: String,
+        requiresPermissionTightening: Bool
+    ) async throws -> (didMutate: Bool, permissionsTightened: Bool) {
+        do {
+            _ = try await commandRunner.run(
+                CommandSpec(
+                    executablePath: paths.vfoxExecutableURL.path,
+                    arguments: ["config", "proxy.url", url],
+                    workingDirectory: paths.homeDirectoryURL.path,
+                    timeout: Self.vfoxCommandTimeout
+                )
+            )
+        } catch {
+            throw VfoxMutationFailure(underlying: error, didMutate: false)
+        }
+
+        var tightened = false
+        do {
+            // Tighten `~/.vfox/config.yaml` immediately after credentials land on disk and BEFORE `proxy.enable`.
+            if requiresPermissionTightening {
+                try tightenVfoxConfigPermissions()
+                tightened = true
+            }
+            _ = try await commandRunner.run(
+                CommandSpec(
+                    executablePath: paths.vfoxExecutableURL.path,
+                    arguments: ["config", "proxy.enable", "true"],
+                    workingDirectory: paths.homeDirectoryURL.path,
+                    timeout: Self.vfoxCommandTimeout
+                )
+            )
+            if requiresPermissionTightening {
+                try tightenVfoxConfigPermissions()
+            }
+            return (didMutate: true, permissionsTightened: tightened)
+        } catch {
+            throw VfoxMutationFailure(underlying: error, didMutate: true)
+        }
+    }
+
+    private func unsetVfoxProxy() async throws -> Bool {
+        do {
+            _ = try await commandRunner.run(
+                CommandSpec(
+                    executablePath: paths.vfoxExecutableURL.path,
+                    arguments: ["config", "--unset", "proxy.url"],
+                    workingDirectory: paths.homeDirectoryURL.path,
+                    timeout: Self.vfoxCommandTimeout
+                )
+            )
+        } catch {
+            throw VfoxMutationFailure(underlying: error, didMutate: false)
+        }
+
+        do {
+            _ = try await commandRunner.run(
+                CommandSpec(
+                    executablePath: paths.vfoxExecutableURL.path,
+                    arguments: ["config", "--unset", "proxy.enable"],
+                    workingDirectory: paths.homeDirectoryURL.path,
+                    timeout: Self.vfoxCommandTimeout
+                )
+            )
+            return true
+        } catch {
+            throw VfoxMutationFailure(underlying: error, didMutate: true)
+        }
+    }
+
     private func tightenVfoxConfigPermissions() throws(RackError) {
         let configPath = paths.vfoxConfigFileURL.path
-        let status = UnsafeDarwinBridge.inspectPath(configPath)
+        let status = try UnsafeDarwinBridge.inspectPathStrict(configPath)
         if status.exists && status.isSymlink {
             let target = (try? UnsafeDarwinBridge.readSymlinkDestination(atPath: configPath)) ?? ""
             throw .configSymlinkDetected(path: configPath, target: target)

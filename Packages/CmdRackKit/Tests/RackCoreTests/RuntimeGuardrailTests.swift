@@ -197,5 +197,27 @@ struct RuntimeGuardrailTests {
         #expect(!missingInCatalog.shouldRedirectToVfox)
         #expect(missingInCatalog.reason == .vfoxPluginUnavailableInCatalog)
         #expect(missingInCatalog.isCatalogVerified)
+
+        // Direct verification of single-transaction atomic CatalogStore.vfoxPluginLookupSnapshot(named:).
+        let hitSnapshot = try catalogStore.vfoxPluginLookupSnapshot(named: "nodejs")
+        #expect(hitSnapshot.plugin?.name == "nodejs")
+        #expect(!hitSnapshot.isCatalogEmpty)
+
+        let missSnapshot = try catalogStore.vfoxPluginLookupSnapshot(named: "elixir")
+        #expect(missSnapshot.plugin == nil)
+        #expect(!missSnapshot.isCatalogEmpty)
+
+        try catalogStore.replaceVfoxPlugins([])
+        let emptySnapshot = try catalogStore.vfoxPluginLookupSnapshot(named: "nodejs")
+        #expect(emptySnapshot.plugin == nil)
+        #expect(emptySnapshot.isCatalogEmpty)
+
+        // Read-only missing catalog.db degrades cleanly to empty snapshot.
+        let coldPaths = AppPaths.isolated(root: tempDir.appendingPathComponent("cold-ro"))
+        let coldDB = try DatabaseManager(paths: coldPaths, readonly: true)
+        let coldStore = CatalogStore(databaseManager: coldDB)
+        let coldSnapshot = try coldStore.vfoxPluginLookupSnapshot(named: "nodejs")
+        #expect(coldSnapshot.plugin == nil)
+        #expect(coldSnapshot.isCatalogEmpty)
     }
 }

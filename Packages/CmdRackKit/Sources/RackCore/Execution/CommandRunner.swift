@@ -14,6 +14,7 @@ public struct CommandSpec: Sendable, Equatable {
     public let executablePath: String
     public let arguments: [String]
     public let environmentAdditions: [String: String]
+    public let environmentRemovals: Set<String>
     public let workingDirectory: String?
     public let timeout: Duration
     public let acceptedExitCodes: Set<Int32>
@@ -23,6 +24,7 @@ public struct CommandSpec: Sendable, Equatable {
         executablePath: String,
         arguments: [String] = [],
         environmentAdditions: [String: String] = [:],
+        environmentRemovals: Set<String> = [],
         workingDirectory: String? = nil,
         timeout: Duration = CommandSpec.defaultTimeout,
         acceptedExitCodes: Set<Int32> = [0],
@@ -31,6 +33,7 @@ public struct CommandSpec: Sendable, Equatable {
         self.executablePath = executablePath
         self.arguments = arguments
         self.environmentAdditions = environmentAdditions
+        self.environmentRemovals = environmentRemovals
         self.workingDirectory = workingDirectory
         self.timeout = timeout
         self.acceptedExitCodes = acceptedExitCodes
@@ -74,6 +77,7 @@ public struct InteractiveCommandSpec: Sendable, Equatable {
     public let executablePath: String
     public let arguments: [String]
     public let environmentAdditions: [String: String]
+    public let environmentRemovals: Set<String>
     public let workingDirectory: String?
     public let requiresElevationHint: Bool
 
@@ -83,6 +87,7 @@ public struct InteractiveCommandSpec: Sendable, Equatable {
         executablePath: String,
         arguments: [String] = [],
         environmentAdditions: [String: String] = [:],
+        environmentRemovals: Set<String> = [],
         workingDirectory: String? = nil,
         requiresElevationHint: Bool = false
     ) {
@@ -91,6 +96,7 @@ public struct InteractiveCommandSpec: Sendable, Equatable {
         self.executablePath = executablePath
         self.arguments = arguments
         self.environmentAdditions = environmentAdditions
+        self.environmentRemovals = environmentRemovals
         self.workingDirectory = workingDirectory
         self.requiresElevationHint = requiresElevationHint
     }
@@ -193,6 +199,10 @@ public struct StructuredPipeRunner: CommandRunning, Sendable {
             "CmdRack(\(processRole.rawValue), pid=\(pid), req=\(correlationID.uuidString.lowercased()))"
         env["HOMEBREW_NO_AUTO_UPDATE"] = "1"
         env["HOMEBREW_NO_SUDO"] = "1"
+
+        for key in spec.environmentRemovals {
+            env.removeValue(forKey: key)
+        }
 
         for (key, value) in spec.environmentAdditions {
             env[key] = value

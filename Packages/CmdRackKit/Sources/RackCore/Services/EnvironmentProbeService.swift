@@ -26,6 +26,11 @@ public struct NetworkProbeResult: Codable, Sendable, Equatable {
         self.errorDetail = errorDetail
         self.probedAt = probedAt
     }
+
+    /// Returns `true` when the endpoint responded over HTTP with a non-error (`2xx`/`3xx`) status code.
+    public var isServiceHealthy: Bool {
+        isOnline && (statusCode.map { (200..<400).contains($0) } ?? false)
+    }
 }
 
 public struct XcodeCLTProbeResult: Sendable, Equatable {
@@ -54,6 +59,7 @@ public enum HomebrewProbeStatus: String, Codable, Sendable, Equatable {
     case ready
     case prefixNotWritable = "prefix_not_writable"
     case notInstalled = "not_installed"
+    case probeFailed = "probe_failed"
 }
 
 public struct HomebrewProbeResult: Sendable, Equatable {
@@ -81,7 +87,7 @@ public struct HomebrewProbeResult: Sendable, Equatable {
     }
 
     public var isInstalled: Bool {
-        status != .notInstalled
+        status == .ready || status == .prefixNotWritable
     }
 
     public var isReady: Bool {
@@ -192,7 +198,11 @@ public struct EnvironmentProbeService: Sendable {
     public static let signatureCommandTimeout: Duration = .seconds(30)
 
     private static let allowedGitHubHost = "github.com"
-    private static let allowedObjectsHost = "objects.githubusercontent.com"
+    private static let allowedReleaseDeliveryHosts: Set<String> = [
+        "objects.githubusercontent.com",
+        "release-assets.githubusercontent.com",
+        "github-releases.githubusercontent.com",
+    ]
     private static let hexLookup: [Character] = Array("0123456789abcdef")
 
     public let paths: AppPaths
@@ -204,6 +214,7 @@ public struct EnvironmentProbeService: Sendable {
     private let httpFetcher: any HTTPFetching
     private let eventBus: RackEventBus?
     private let writabilityChecker: @Sendable (URL) -> Bool
+    private let itemRemover: @Sendable (URL) throws -> Void
     private let nowProvider: @Sendable () -> Date
 
     public init(
@@ -217,6 +228,32 @@ public struct EnvironmentProbeService: Sendable {
         writabilityChecker: (@Sendable (URL) -> Bool)? = nil,
         nowProvider: @escaping @Sendable () -> Date = Date.init
     ) {
+        self.init(
+            paths: paths,
+            commandRunner: commandRunner,
+            httpFetcher: httpFetcher,
+            eventBus: eventBus,
+            allowedHomebrewTeamIDs: allowedHomebrewTeamIDs,
+            networkProbeURL: networkProbeURL,
+            minimumInstallerDiskSpaceBytes: minimumInstallerDiskSpaceBytes,
+            writabilityChecker: writabilityChecker,
+            itemRemover: { url in try FileManager.default.removeItem(at: url) },
+            nowProvider: nowProvider
+        )
+    }
+
+    internal init(
+        paths: AppPaths,
+        commandRunner: any CommandRunning,
+        httpFetcher: any HTTPFetching,
+        eventBus: RackEventBus? = nil,
+        allowedHomebrewTeamIDs: Set<String> = EnvironmentProbeService.defaultHomebrewTeamIDs,
+        networkProbeURL: URL = EnvironmentProbeService.defaultNetworkProbeURL,
+        minimumInstallerDiskSpaceBytes: Int64 = EnvironmentProbeService.defaultMinimumInstallerDiskSpaceBytes,
+        writabilityChecker: (@Sendable (URL) -> Bool)? = nil,
+        itemRemover: @escaping @Sendable (URL) throws -> Void,
+        nowProvider: @escaping @Sendable () -> Date = Date.init
+    ) {
         self.paths = paths
         self.commandRunner = commandRunner
         self.httpFetcher = httpFetcher
@@ -225,6 +262,7 @@ public struct EnvironmentProbeService: Sendable {
         self.networkProbeURL = networkProbeURL
         self.minimumInstallerDiskSpaceBytes = minimumInstallerDiskSpaceBytes
         self.writabilityChecker = writabilityChecker ?? Self.defaultIsDirectoryWritable(_:)
+        self.itemRemover = itemRemover
         self.nowProvider = nowProvider
     }
 
@@ -232,6 +270,10 @@ public struct EnvironmentProbeService: Sendable {
 
     /// Probes official endpoint reachability using `HTTPTimeoutTier.probe` (`5 s`) and broadcasts
     /// `.networkStatusChanged` when `eventBus` is configured.
+    ///
+    /// Distinguishes HTTP error responses (`isOnline == true`, `isServiceHealthy == false`, preserving
+    /// `statusCode` and setting `errorDetail` for `>= 400`) from transport/connection failures
+    /// (`isOnline == false`, `statusCode == nil`).
     public func probeNetwork(proxyConfig: ProxyConfig? = nil) async -> NetworkProbeResult {
         let clock = ContinuousClock()
         let startedAt = clock.now
@@ -239,22 +281,27 @@ public struct EnvironmentProbeService: Sendable {
         let result: NetworkProbeResult
 
         do {
-            let response = try await httpFetcher.fetch(
+            let response = try await httpFetcher.probe(
                 url: networkProbeURL,
                 method: "HEAD",
                 headers: [:],
-                etag: nil,
                 timeoutTier: .probe,
                 proxyConfig: proxyConfig
             )
             probedAt = nowProvider()
             let latencyMS = Self.milliseconds(from: startedAt.duration(to: clock.now))
+            let errorDetail: String? =
+                if response.statusCode >= 400 {
+                    "HTTP \(response.statusCode) for \(CredentialRedactor.redact(networkProbeURL.absoluteString))."
+                } else {
+                    nil
+                }
             result = NetworkProbeResult(
                 probeURL: networkProbeURL,
                 isOnline: true,
                 statusCode: response.statusCode,
                 latencyMS: latencyMS,
-                errorDetail: nil,
+                errorDetail: errorDetail,
                 probedAt: probedAt
             )
         } catch {
@@ -276,7 +323,8 @@ public struct EnvironmentProbeService: Sendable {
     }
 
     /// Verifies Xcode Command Line Tools non-interactively via `xcode-select -p`, `clang --version`,
-    /// and `git --version`.
+    /// and `git --version`, preserving timeout or unexpected execution errors instead of misreporting
+    /// them as `.cltNotInstalled`.
     public func probeXcodeCLT() async -> XcodeCLTProbeResult {
         let selectSpec = CommandSpec(
             executablePath: "/usr/bin/xcode-select",
@@ -297,33 +345,86 @@ public struct EnvironmentProbeService: Sendable {
             timeout: Self.probeCommandTimeout
         )
 
-        let developerDir: String?
-        if let output = try? await commandRunner.run(selectSpec) {
+        var developerDir: String?
+        var clangVersion: String?
+        var gitVersion: String?
+        var unexpectedProbeError: RackError?
+        var confirmedMissing = false
+
+        do {
+            let output = try await commandRunner.run(selectSpec)
             let trimmed = output.stdoutString.trimmingCharacters(in: .whitespacesAndNewlines)
-            developerDir = trimmed.isEmpty ? nil : trimmed
-        } else {
-            developerDir = nil
+            if trimmed.isEmpty {
+                confirmedMissing = true
+            } else {
+                developerDir = trimmed
+            }
+        } catch {
+            if Self.isTimeoutError(error) {
+                unexpectedProbeError = error
+            } else {
+                confirmedMissing = true
+            }
         }
 
-        let clangVersion = (try? await commandRunner.run(clangSpec)).flatMap {
-            Self.firstNonEmptyLine(of: $0.stdoutString)
+        do {
+            let output = try await commandRunner.run(clangSpec)
+            clangVersion = Self.firstNonEmptyLine(of: output.stdoutString)
+            if clangVersion == nil, unexpectedProbeError == nil {
+                unexpectedProbeError = .commandFailed(
+                    command: "/usr/bin/clang --version",
+                    exitCode: output.exitCode,
+                    stderrSummary: "Unexpected empty clang --version output."
+                )
+            }
+        } catch {
+            if Self.isConfirmedCLTAbsenceError(executablePath: clangSpec.executablePath, error: error) {
+                confirmedMissing = true
+            } else if unexpectedProbeError == nil {
+                unexpectedProbeError = error
+            }
         }
-        let gitVersion = (try? await commandRunner.run(gitSpec)).flatMap {
-            Self.firstNonEmptyLine(of: $0.stdoutString)
+
+        do {
+            let output = try await commandRunner.run(gitSpec)
+            gitVersion = Self.firstNonEmptyLine(of: output.stdoutString)
+            if gitVersion == nil, unexpectedProbeError == nil {
+                unexpectedProbeError = .commandFailed(
+                    command: "/usr/bin/git --version",
+                    exitCode: output.exitCode,
+                    stderrSummary: "Unexpected empty git --version output."
+                )
+            }
+        } catch {
+            if Self.isConfirmedCLTAbsenceError(executablePath: gitSpec.executablePath, error: error) {
+                confirmedMissing = true
+            } else if unexpectedProbeError == nil {
+                unexpectedProbeError = error
+            }
         }
 
         let isInstalled = developerDir != nil && clangVersion != nil && gitVersion != nil
+        let reportedError: RackError? =
+            if isInstalled {
+                nil
+            } else if let unexpectedProbeError, !confirmedMissing {
+                unexpectedProbeError
+            } else {
+                .cltNotInstalled
+            }
+
         return XcodeCLTProbeResult(
             isInstalled: isInstalled,
             developerDirectory: developerDir,
             clangVersion: clangVersion,
             gitVersion: gitVersion,
-            error: isInstalled ? nil : .cltNotInstalled
+            error: reportedError
         )
     }
 
     /// Probes Homebrew (`paths.homebrewExecutableURL --version`) and checks current-user writability
-    /// of `paths.homebrewPrefixURL`, cleanly distinguishing `.prefixNotWritable` from `.notInstalled`.
+    /// of `paths.homebrewPrefixURL`, cleanly distinguishing `.ready`, `.prefixNotWritable`,
+    /// `.notInstalled`, and `.probeFailed` (timeouts or unexpected execution failures).
     public func probeHomebrew() async -> HomebrewProbeResult {
         let executablePath = paths.homebrewExecutableURL.path
         let prefixPath = paths.homebrewPrefixURL.path
@@ -334,16 +435,42 @@ public struct EnvironmentProbeService: Sendable {
             timeout: Self.probeCommandTimeout
         )
 
-        guard let output = try? await commandRunner.run(spec),
-            let version = Self.parseHomebrewVersion(output.stdoutString)
-        else {
+        let output: CommandOutput
+        do {
+            output = try await commandRunner.run(spec)
+        } catch {
+            if Self.isConfirmedMissingBinary(executablePath: executablePath, error: error) {
+                return HomebrewProbeResult(
+                    status: .notInstalled,
+                    executablePath: executablePath,
+                    prefixPath: prefixPath,
+                    version: nil,
+                    isPrefixWritable: false,
+                    error: .brewNotInstalled
+                )
+            }
             return HomebrewProbeResult(
-                status: .notInstalled,
+                status: .probeFailed,
                 executablePath: executablePath,
                 prefixPath: prefixPath,
                 version: nil,
                 isPrefixWritable: false,
-                error: .brewNotInstalled
+                error: error
+            )
+        }
+
+        guard let version = Self.parseHomebrewVersion(output.stdoutString) else {
+            return HomebrewProbeResult(
+                status: .probeFailed,
+                executablePath: executablePath,
+                prefixPath: prefixPath,
+                version: nil,
+                isPrefixWritable: false,
+                error: .commandFailed(
+                    command: "\(executablePath) --version",
+                    exitCode: output.exitCode,
+                    stderrSummary: "Unexpected Homebrew --version output."
+                )
             )
         }
 
@@ -369,7 +496,8 @@ public struct EnvironmentProbeService: Sendable {
         )
     }
 
-    /// Probes `vfox` (`paths.vfoxExecutableURL --version`).
+    /// Probes `vfox` (`paths.vfoxExecutableURL --version`), distinguishing confirmed absence
+    /// (`.vfoxNotInstalled`) from timeouts or unexpected probe execution errors.
     public func probeVfox() async -> VfoxProbeResult {
         let executablePath = paths.vfoxExecutableURL.path
         let spec = CommandSpec(
@@ -379,14 +507,32 @@ public struct EnvironmentProbeService: Sendable {
             timeout: Self.probeCommandTimeout
         )
 
-        guard let output = try? await commandRunner.run(spec),
-            let version = Self.parseVfoxVersion(output.stdoutString)
-        else {
+        let output: CommandOutput
+        do {
+            output = try await commandRunner.run(spec)
+        } catch {
+            let reportedError: RackError =
+                Self.isConfirmedMissingBinary(executablePath: executablePath, error: error)
+                ? .vfoxNotInstalled
+                : error
             return VfoxProbeResult(
                 isInstalled: false,
                 executablePath: executablePath,
                 version: nil,
-                error: .vfoxNotInstalled
+                error: reportedError
+            )
+        }
+
+        guard let version = Self.parseVfoxVersion(output.stdoutString) else {
+            return VfoxProbeResult(
+                isInstalled: false,
+                executablePath: executablePath,
+                version: nil,
+                error: .commandFailed(
+                    command: "\(executablePath) --version",
+                    exitCode: output.exitCode,
+                    stderrSummary: "Unexpected vfox --version output."
+                )
             )
         }
 
@@ -416,8 +562,9 @@ public struct EnvironmentProbeService: Sendable {
 
     // MARK: - Homebrew .pkg Supply-Chain Download & Verification
 
-    /// Validates that `url` uses HTTPS on Homebrew's strict download host allowlist
-    /// (`github.com` under `/Homebrew/brew/` or `objects.githubusercontent.com`).
+    /// Validates that `url` uses HTTPS:443 on Homebrew's strict download host allowlist
+    /// (`github.com` under `/Homebrew/brew/...*.pkg`, `objects.githubusercontent.com`,
+    /// `release-assets.githubusercontent.com`, or `github-releases.githubusercontent.com`).
     public static func validateHomebrewInstallerURL(_ url: URL) throws(RackError) {
         guard let scheme = url.scheme?.lowercased(), scheme == "https" else {
             throw .pkgSignatureInvalid(
@@ -446,8 +593,7 @@ public struct EnvironmentProbeService: Sendable {
             throw .pkgSignatureInvalid(detail: "Homebrew installer URL contains forbidden path traversal.")
         }
 
-        switch host {
-        case allowedGitHubHost:
+        if host == allowedGitHubHost {
             let components = url.pathComponents
             guard components.count >= 4,
                 components[0] == "/",
@@ -459,25 +605,26 @@ public struct EnvironmentProbeService: Sendable {
                     detail: "GitHub installer URL must reside under /Homebrew/brew/ and point to a .pkg asset."
                 )
             }
-        case allowedObjectsHost:
+        } else if allowedReleaseDeliveryHosts.contains(host) {
             guard url.path.count > 1 else {
                 throw .pkgSignatureInvalid(
                     detail: "Homebrew release object URL is missing a valid asset path."
                 )
             }
-        default:
+        } else {
             throw .pkgSignatureInvalid(
                 detail: "Untrusted Homebrew installer host '\(host)'."
             )
         }
     }
 
-    /// Streams a Homebrew `.pkg` installer into `paths.downloadsDirURL`, verifies its Apple Developer ID
-    /// signature (`pkgutil --check-signature`), Gatekeeper notarization (`spctl -a -vv --type install`),
-    /// and optional SHA-256 digest (`CryptoKit.SHA256`).
+    /// Streams a Homebrew `.pkg` installer into a private per-call `0o700` subdirectory under
+    /// `paths.downloadsDirURL`, validates every HTTP redirect against the strict allowlist before
+    /// following it, and verifies `CryptoKit.SHA256`, `pkgutil --check-signature`, and
+    /// `spctl -a -vv --type install`.
     ///
-    /// On ANY verification failure, immediately removes the downloaded `.pkg` file before throwing
-    /// `RackError.pkgSignatureInvalid`.
+    /// On ANY download or verification failure, removes the private per-call directory and surfaces
+    /// both the original error and any cleanup error if removal fails.
     public func downloadAndVerifyHomebrewInstaller(
         from downloadURL: URL,
         expectedSHA256: String? = nil,
@@ -487,22 +634,36 @@ public struct EnvironmentProbeService: Sendable {
         try Self.validateHomebrewInstallerURL(downloadURL)
         try ensureSecureDownloadsDirectory()
 
-        let destinationURL = paths.downloadsDirURL.appendingPathComponent(
+        let sessionDirURL = paths.downloadsDirURL.appendingPathComponent(
+            UUID().uuidString.lowercased(),
+            isDirectory: true
+        )
+        do {
+            try FileManager.default.createDirectory(at: sessionDirURL, withIntermediateDirectories: false)
+        } catch {
+            throw .ioError(path: sessionDirURL.path, detail: error.localizedDescription)
+        }
+        try UnsafeDarwinBridge.setPermissionsOrThrow(0o700, atPath: sessionDirURL.path)
+
+        let destinationURL = sessionDirURL.appendingPathComponent(
             Self.safeInstallerFilename(from: downloadURL),
             isDirectory: false
         )
 
-        let downloadResult = try await httpFetcher.download(
-            url: downloadURL,
-            to: destinationURL,
-            headers: [:],
-            minimumRequiredBytes: minimumInstallerDiskSpaceBytes,
-            timeoutTier: .largeDownload,
-            proxyConfig: proxyConfig,
-            onProgress: onProgress
-        )
-
         do {
+            let downloadResult = try await httpFetcher.download(
+                url: downloadURL,
+                to: destinationURL,
+                headers: [:],
+                minimumRequiredBytes: minimumInstallerDiskSpaceBytes,
+                timeoutTier: .largeDownload,
+                proxyConfig: proxyConfig,
+                redirectValidator: { redirectURL throws(RackError) in
+                    try Self.validateHomebrewInstallerURL(redirectURL)
+                },
+                onProgress: onProgress
+            )
+
             let (teamID, sha256) = try await verifyDownloadedHomebrewInstaller(
                 at: downloadResult.fileURL,
                 expectedSHA256: expectedSHA256
@@ -514,7 +675,7 @@ public struct EnvironmentProbeService: Sendable {
                 bytesWritten: downloadResult.bytesWritten
             )
         } catch {
-            try? FileManager.default.removeItem(at: downloadResult.fileURL)
+            try cleanupFailedInstallerDirectory(sessionDirURL, originalError: error)
             throw error
         }
     }
@@ -546,8 +707,8 @@ public struct EnvironmentProbeService: Sendable {
     // MARK: - Managed Data Cleanup Orchestrator
 
     /// Cleanly removes ONLY CmdRack-managed paths (`appSupportDirURL`, `cachesDirURL`, `logsDirURL`,
-    /// `managedShellDirURL`) after closing database connections and optionally removing the managed
-    /// fenced block from the user's `.zshrc`.
+    /// `managedShellDirURL`) after preflighting every managed path & ancestor symlink BEFORE closing
+    /// database connections or mutating files.
     ///
     /// Never modifies or removes user native `~/.zshrc` outside the injected callback,
     /// `paths.authoritativeBrewEnvURL`, `paths.vfoxConfigRootDirURL`, or `paths.homebrewPrefixURL`.
@@ -555,8 +716,33 @@ public struct EnvironmentProbeService: Sendable {
     public func cleanManagedData(
         databaseManager: DatabaseManager? = nil,
         options: ManagedDataCleanupOptions = .all,
-        removeShellFencedBlock: (@Sendable () async throws(RackError) -> Void)? = nil
+        removeShellFencedBlock: (@Sendable () async throws(RackError) -> Bool)? = nil
     ) async throws(RackError) -> ManagedDataCleanupReport {
+        // 1. Preflight ALL managed roots (and backup dir identity when preserving backups)
+        // BEFORE closing databases, mutating shell config, or deleting any files.
+        let managedRoots = [
+            paths.appSupportDirURL,
+            paths.cachesDirURL,
+            paths.logsDirURL,
+            paths.managedShellDirURL,
+        ]
+        var appSupportExists = false
+        for root in managedRoots {
+            let status = try validateManagedPathAncestors(for: root)
+            if root == paths.appSupportDirURL {
+                appSupportExists = status.exists
+            }
+        }
+
+        var preservedBackupIdentity: FileIdentity?
+        if options.preserveBackups && appSupportExists {
+            let backupStatus = try validateManagedPathAncestors(for: paths.backupsDirURL)
+            if backupStatus.exists, let deviceID = backupStatus.deviceID, let inode = backupStatus.inode {
+                preservedBackupIdentity = FileIdentity(deviceID: deviceID, inode: inode)
+            }
+        }
+
+        // 2. Close databases and invoke optional shell fenced-block removal.
         var databasesClosed = false
         if let databaseManager {
             try databaseManager.closeAll()
@@ -565,34 +751,58 @@ public struct EnvironmentProbeService: Sendable {
 
         var shellFencedBlockRemoved = false
         if let removeShellFencedBlock {
-            try await removeShellFencedBlock()
-            shellFencedBlockRemoved = true
+            do {
+                shellFencedBlockRemoved = try await removeShellFencedBlock()
+            } catch {
+                if databasesClosed {
+                    throw .ioError(
+                        path: paths.targetZshrcURL.path,
+                        detail:
+                            "Cleanup halted after closing databases (databasesClosed=true, shellFencedBlockRemoved=false, removedCount=0): \(error.errorDescription ?? error.code)"
+                    )
+                }
+                throw error
+            }
         }
 
+        // 3. Remove managed directories with point-of-use validation and partial-progress reporting.
         var removedPaths: [String] = []
         var skippedMissingPaths: [String] = []
 
-        if options.preserveBackups {
-            try cleanDirectoryPreservingSubdirectory(
-                directoryURL: paths.appSupportDirURL,
-                preservedName: paths.backupsDirURL.lastPathComponent,
-                removedPaths: &removedPaths,
-                skippedMissingPaths: &skippedMissingPaths
-            )
-        } else {
-            try removeManagedDirectory(
-                paths.appSupportDirURL,
-                removedPaths: &removedPaths,
-                skippedMissingPaths: &skippedMissingPaths
-            )
-        }
+        do {
+            if options.preserveBackups {
+                try cleanDirectoryPreservingIdentity(
+                    directoryURL: paths.appSupportDirURL,
+                    preservedIdentity: preservedBackupIdentity,
+                    removedPaths: &removedPaths,
+                    skippedMissingPaths: &skippedMissingPaths
+                )
+            } else {
+                try removeManagedDirectory(
+                    paths.appSupportDirURL,
+                    removedPaths: &removedPaths,
+                    skippedMissingPaths: &skippedMissingPaths
+                )
+            }
 
-        for managedDir in [paths.cachesDirURL, paths.logsDirURL, paths.managedShellDirURL] {
-            try removeManagedDirectory(
-                managedDir,
-                removedPaths: &removedPaths,
-                skippedMissingPaths: &skippedMissingPaths
-            )
+            for managedDir in [paths.cachesDirURL, paths.logsDirURL, paths.managedShellDirURL] {
+                try removeManagedDirectory(
+                    managedDir,
+                    removedPaths: &removedPaths,
+                    skippedMissingPaths: &skippedMissingPaths
+                )
+            }
+        } catch {
+            if databasesClosed || shellFencedBlockRemoved || !removedPaths.isEmpty {
+                let reason = CredentialRedactor.redact(error.errorDescription ?? error.code)
+                let removedSummary = removedPaths.joined(separator: ", ")
+                throw .ioError(
+                    path: paths.appSupportDirURL.path,
+                    detail:
+                        "Cleanup failed after partial progress (databasesClosed=\(databasesClosed), shellFencedBlockRemoved=\(shellFencedBlockRemoved), removedCount=\(removedPaths.count), removed=[\(removedSummary)]): \(reason)"
+                )
+            }
+            throw error
         }
 
         return ManagedDataCleanupReport(
@@ -609,7 +819,7 @@ public struct EnvironmentProbeService: Sendable {
         at pkgURL: URL,
         expectedSHA256: String?
     ) async throws(RackError) -> (teamID: String, sha256: String) {
-        let fileStatus = UnsafeDarwinBridge.inspectPath(pkgURL.path)
+        let fileStatus = try UnsafeDarwinBridge.inspectPathStrict(pkgURL.path)
         guard fileStatus.exists, !fileStatus.isSymlink else {
             throw .pkgSignatureInvalid(
                 detail: "Downloaded installer is missing or is a symbolic link."
@@ -640,7 +850,7 @@ public struct EnvironmentProbeService: Sendable {
         let pkgutilSpec = CommandSpec(
             executablePath: "/usr/sbin/pkgutil",
             arguments: ["--check-signature", pkgURL.path],
-            workingDirectory: paths.downloadsDirURL.path,
+            workingDirectory: pkgURL.deletingLastPathComponent().path,
             timeout: Self.signatureCommandTimeout
         )
         let pkgutilOutput: CommandOutput
@@ -661,7 +871,7 @@ public struct EnvironmentProbeService: Sendable {
         let spctlSpec = CommandSpec(
             executablePath: "/usr/sbin/spctl",
             arguments: ["-a", "-vv", "--type", "install", pkgURL.path],
-            workingDirectory: paths.downloadsDirURL.path,
+            workingDirectory: pkgURL.deletingLastPathComponent().path,
             timeout: Self.signatureCommandTimeout
         )
         let spctlOutput: CommandOutput
@@ -677,6 +887,52 @@ public struct EnvironmentProbeService: Sendable {
         try Self.validateSpctlOutput(spctlCombined, allowedTeamIDs: allowedHomebrewTeamIDs)
 
         return (teamID: teamID, sha256: actualSHA256)
+    }
+
+    private func cleanupFailedInstallerDirectory(
+        _ sessionDirURL: URL,
+        originalError: RackError
+    ) throws(RackError) {
+        let status: UnsafeDarwinBridge.SymlinkStatus
+        do {
+            status = try UnsafeDarwinBridge.inspectPathStrict(sessionDirURL.path)
+        } catch let inspectError {
+            throw Self.combineInstallerAndCleanupError(
+                originalError: originalError,
+                cleanupPath: sessionDirURL.path,
+                cleanupDetail: inspectError.errorDescription ?? inspectError.code
+            )
+        }
+        guard status.exists else { return }
+
+        do {
+            try itemRemover(sessionDirURL)
+        } catch {
+            throw Self.combineInstallerAndCleanupError(
+                originalError: originalError,
+                cleanupPath: sessionDirURL.path,
+                cleanupDetail: error.localizedDescription
+            )
+        }
+    }
+
+    private static func combineInstallerAndCleanupError(
+        originalError: RackError,
+        cleanupPath: String,
+        cleanupDetail: String
+    ) -> RackError {
+        let redactedCleanup = CredentialRedactor.redact(cleanupDetail)
+        if case let .pkgSignatureInvalid(detail) = originalError {
+            return .pkgSignatureInvalid(
+                detail:
+                    "\(detail) (Cleanup of temporary installer directory '\(cleanupPath)' also failed: \(redactedCleanup))"
+            )
+        }
+        let originalSummary = CredentialRedactor.redact(originalError.errorDescription ?? originalError.code)
+        return .ioError(
+            path: cleanupPath,
+            detail: "Installer download failed (\(originalSummary)) and cleanup also failed: \(redactedCleanup)"
+        )
     }
 
     internal static func validatePkgutilOutput(
@@ -741,44 +997,83 @@ public struct EnvironmentProbeService: Sendable {
         }
     }
 
-    // MARK: - Cleanup Helpers
+    // MARK: - Managed Path Ancestor & Cleanup Helpers
+
+    private struct FileIdentity: Equatable {
+        let deviceID: UInt64
+        let inode: UInt64
+    }
+
+    /// Walks every relative path component from canonicalized `paths.homeDirectoryURL` down to `targetURL`
+    /// using strict `lstat(2)` so neither target directories nor their intermediate ancestors may be symlinks
+    /// or inaccessible directories (`EACCES`).
+    @discardableResult
+    private func validateManagedPathAncestors(for targetURL: URL) throws(RackError) -> UnsafeDarwinBridge.SymlinkStatus
+    {
+        let normalizedHome = paths.homeDirectoryURL.standardizedFileURL
+        let normalizedTarget = targetURL.standardizedFileURL
+        let homeComponents = normalizedHome.pathComponents
+        let targetComponents = normalizedTarget.pathComponents
+
+        guard targetComponents.count >= homeComponents.count,
+            Array(targetComponents.prefix(homeComponents.count)) == homeComponents
+        else {
+            throw .ioError(
+                path: normalizedTarget.path,
+                detail: "Managed path escapes trusted home directory root."
+            )
+        }
+
+        let relativeComponents = Array(targetComponents.dropFirst(homeComponents.count))
+        var current = normalizedHome.resolvingSymlinksInPath().standardizedFileURL
+        var displayCurrent = normalizedHome
+        var latestStatus = try UnsafeDarwinBridge.inspectPathStrict(current.path)
+
+        for component in relativeComponents {
+            current = current.appendingPathComponent(component)
+            displayCurrent = displayCurrent.appendingPathComponent(component)
+            let status = try UnsafeDarwinBridge.inspectPathStrict(current.path)
+            if !status.exists {
+                return status
+            }
+            if status.isSymlink {
+                let target = (try? UnsafeDarwinBridge.readSymlinkDestination(atPath: current.path)) ?? ""
+                throw .configSymlinkDetected(path: displayCurrent.path, target: target)
+            }
+            latestStatus = status
+        }
+
+        return latestStatus
+    }
 
     private func removeManagedDirectory(
         _ directoryURL: URL,
         removedPaths: inout [String],
         skippedMissingPaths: inout [String]
     ) throws(RackError) {
-        let status = UnsafeDarwinBridge.inspectPath(directoryURL.path)
+        let status = try validateManagedPathAncestors(for: directoryURL)
         guard status.exists else {
             skippedMissingPaths.append(directoryURL.path)
             return
         }
-        if status.isSymlink {
-            let target = (try? UnsafeDarwinBridge.readSymlinkDestination(atPath: directoryURL.path)) ?? ""
-            throw .configSymlinkDetected(path: directoryURL.path, target: target)
-        }
         do {
-            try FileManager.default.removeItem(at: directoryURL)
+            try itemRemover(directoryURL)
             removedPaths.append(directoryURL.path)
         } catch {
             throw .ioError(path: directoryURL.path, detail: error.localizedDescription)
         }
     }
 
-    private func cleanDirectoryPreservingSubdirectory(
+    private func cleanDirectoryPreservingIdentity(
         directoryURL: URL,
-        preservedName: String,
+        preservedIdentity: FileIdentity?,
         removedPaths: inout [String],
         skippedMissingPaths: inout [String]
     ) throws(RackError) {
-        let status = UnsafeDarwinBridge.inspectPath(directoryURL.path)
+        let status = try validateManagedPathAncestors(for: directoryURL)
         guard status.exists else {
             skippedMissingPaths.append(directoryURL.path)
             return
-        }
-        if status.isSymlink {
-            let target = (try? UnsafeDarwinBridge.readSymlinkDestination(atPath: directoryURL.path)) ?? ""
-            throw .configSymlinkDetected(path: directoryURL.path, target: target)
         }
 
         let children: [URL]
@@ -792,9 +1087,17 @@ public struct EnvironmentProbeService: Sendable {
             throw .ioError(path: directoryURL.path, detail: error.localizedDescription)
         }
 
-        for child in children where child.lastPathComponent != preservedName {
+        for child in children {
+            let childStatus = try UnsafeDarwinBridge.inspectPathStrict(child.path)
+            if let preservedIdentity,
+                let childDevice = childStatus.deviceID,
+                let childInode = childStatus.inode,
+                FileIdentity(deviceID: childDevice, inode: childInode) == preservedIdentity
+            {
+                continue
+            }
             do {
-                try FileManager.default.removeItem(at: child)
+                try itemRemover(child)
                 removedPaths.append(child.path)
             } catch {
                 throw .ioError(path: child.path, detail: error.localizedDescription)
@@ -806,17 +1109,56 @@ public struct EnvironmentProbeService: Sendable {
 
     private func ensureSecureDownloadsDirectory() throws(RackError) {
         let dirURL = paths.downloadsDirURL
-        let status = UnsafeDarwinBridge.inspectPath(dirURL.path)
-        if status.exists && status.isSymlink {
-            let target = (try? UnsafeDarwinBridge.readSymlinkDestination(atPath: dirURL.path)) ?? ""
-            throw .configSymlinkDetected(path: dirURL.path, target: target)
-        }
+        _ = try validateManagedPathAncestors(for: dirURL)
         do {
             try FileManager.default.createDirectory(at: dirURL, withIntermediateDirectories: true)
         } catch {
             throw .ioError(path: dirURL.path, detail: error.localizedDescription)
         }
+        _ = try validateManagedPathAncestors(for: dirURL)
         try UnsafeDarwinBridge.setPermissionsOrThrow(0o700, atPath: dirURL.path)
+    }
+
+    private static func isTimeoutError(_ error: RackError) -> Bool {
+        if case let .commandFailed(_, exitCode, _) = error {
+            return exitCode == StructuredPipeRunner.timeoutExitCode
+        }
+        return false
+    }
+
+    private static func isConfirmedMissingBinary(executablePath: String, error: RackError) -> Bool {
+        guard case let .commandFailed(_, exitCode, stderrSummary) = error else {
+            return false
+        }
+        if exitCode == StructuredPipeRunner.timeoutExitCode {
+            return false
+        }
+        if exitCode == 127 {
+            return true
+        }
+        let lowered = stderrSummary.lowercased()
+        if lowered.contains("no such file or directory") || lowered.contains("enoent") {
+            return true
+        }
+        return !FileManager.default.fileExists(atPath: executablePath)
+    }
+
+    private static func isConfirmedCLTAbsenceError(executablePath: String, error: RackError) -> Bool {
+        guard case let .commandFailed(_, exitCode, stderrSummary) = error else {
+            return false
+        }
+        if exitCode == StructuredPipeRunner.timeoutExitCode {
+            return false
+        }
+        let lowered = stderrSummary.lowercased()
+        if exitCode == 127
+            || lowered.contains("no developer tools were found")
+            || lowered.contains("no such file or directory")
+            || lowered.contains("enoent")
+        {
+            return true
+        }
+        return !FileManager.default.fileExists(atPath: executablePath)
     }
 
     private static func safeInstallerFilename(from url: URL) -> String {

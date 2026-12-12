@@ -116,7 +116,8 @@ public struct RuntimeGuardrail: Sendable {
             )
         }
 
-        if let pluginRecord = try catalogStore.vfoxPlugin(named: mappedPlugin) {
+        let snapshot = try catalogStore.vfoxPluginLookupSnapshot(named: mappedPlugin)
+        if let pluginRecord = snapshot.plugin {
             return OwnershipClassification(
                 formulaToken: formulaToken,
                 normalizedBaseToken: parsed.baseToken,
@@ -128,8 +129,7 @@ public struct RuntimeGuardrail: Sendable {
             )
         }
 
-        let catalogIsPopulated = !(try catalogStore.listVfoxPlugins().isEmpty)
-        if catalogIsPopulated {
+        if !snapshot.isCatalogEmpty {
             return OwnershipClassification(
                 formulaToken: formulaToken,
                 normalizedBaseToken: parsed.baseToken,

@@ -15,19 +15,22 @@ public enum UnsafeDarwinBridge: Sendable {
         public let ownerUID: UInt32?
         public let permissions: UInt16?
         public let inode: UInt64?
+        public let deviceID: UInt64?
 
         public init(
             exists: Bool,
             isSymlink: Bool,
             ownerUID: UInt32?,
             permissions: UInt16? = nil,
-            inode: UInt64? = nil
+            inode: UInt64? = nil,
+            deviceID: UInt64? = nil
         ) {
             self.exists = exists
             self.isSymlink = isSymlink
             self.ownerUID = ownerUID
             self.permissions = permissions
             self.inode = inode
+            self.deviceID = deviceID
         }
     }
 
@@ -91,8 +94,42 @@ public enum UnsafeDarwinBridge: Sendable {
         var st = Darwin.stat()
         let rc = unsafe Darwin.lstat(path, &st)
         guard rc == 0 else {
-            return SymlinkStatus(exists: false, isSymlink: false, ownerUID: nil, permissions: nil, inode: nil)
+            return SymlinkStatus(
+                exists: false,
+                isSymlink: false,
+                ownerUID: nil,
+                permissions: nil,
+                inode: nil,
+                deviceID: nil
+            )
         }
+        return makeSymlinkStatus(from: st)
+    }
+
+    /// Inspects a filesystem path using `lstat(2)` without following symbolic links, treating only
+    /// `ENOENT` and `ENOTDIR` as absent (`exists == false`) and throwing `RackError.ioError` on
+    /// permission or traversal errors such as `EACCES` / `ELOOP`.
+    public static func inspectPathStrict(_ path: String) throws(RackError) -> SymlinkStatus {
+        var st = Darwin.stat()
+        let rc = unsafe Darwin.lstat(path, &st)
+        if rc == 0 {
+            return makeSymlinkStatus(from: st)
+        }
+        let err = Darwin.errno
+        if err == Darwin.ENOENT || err == Darwin.ENOTDIR {
+            return SymlinkStatus(
+                exists: false,
+                isSymlink: false,
+                ownerUID: nil,
+                permissions: nil,
+                inode: nil,
+                deviceID: nil
+            )
+        }
+        throw .ioError(path: path, detail: posixErrorMessage(err))
+    }
+
+    private static func makeSymlinkStatus(from st: Darwin.stat) -> SymlinkStatus {
         let isLink = (st.st_mode & Darwin.S_IFMT) == Darwin.S_IFLNK
         let modeBits = UInt16(st.st_mode & 0o7777)
         return SymlinkStatus(
@@ -100,7 +137,8 @@ public enum UnsafeDarwinBridge: Sendable {
             isSymlink: isLink,
             ownerUID: st.st_uid,
             permissions: modeBits,
-            inode: UInt64(st.st_ino)
+            inode: UInt64(st.st_ino),
+            deviceID: UInt64(UInt32(bitPattern: st.st_dev))
         )
     }
 
