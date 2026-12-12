@@ -1,3 +1,4 @@
+import Dispatch
 import Foundation
 import GRDB
 import Testing
@@ -6,6 +7,12 @@ import Testing
 
 @Suite("Dual SQLite WAL Storage, StateStore, PlanStore, and CatalogStore")
 struct CatalogAndStateDBTests {
+    private static func isRunningUnderThreadSanitizer() -> Bool {
+        DispatchQueue.global(qos: .userInitiated).sync {
+            Thread.callStackSymbols.contains { $0.localizedCaseInsensitiveContains("tsan") }
+        }
+    }
+
     private func makeIsolatedPaths(prefix: String) throws -> (root: URL, paths: AppPaths) {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("cmdrack-db-\(prefix)-\(UUID().uuidString)", isDirectory: true)
@@ -1291,11 +1298,14 @@ struct CatalogAndStateDBTests {
         let p50Text = p50MS.formatted(.number.precision(.fractionLength(3)))
         let p95Text = p95MS.formatted(.number.precision(.fractionLength(3)))
         let maxText = maxMS.formatted(.number.precision(.fractionLength(3)))
+        let isTSan = Self.isRunningUnderThreadSanitizer()
+        let maxP95MS = isTSan ? 100.0 : 10.0
         let summary =
             "[Benchmark] FTS5 5,203 records x 100 queries: "
-            + "P50=\(p50Text) ms, P95=\(p95Text) ms, max=\(maxText) ms\n"
+            + "P50=\(p50Text) ms, P95=\(p95Text) ms, max=\(maxText) ms "
+            + "(bound=\(maxP95MS) ms, tsan=\(isTSan))\n"
         FileHandle.standardError.write(Data(summary.utf8))
-        #expect(p95MS < 10.0, "FTS5 5,203-record P95 latency was \(p95MS) ms (expected < 10.0 ms)")
+        #expect(p95MS < maxP95MS, "FTS5 5,203-record P95 latency was \(p95MS) ms (expected < \(maxP95MS) ms)")
 
         // Exercise concurrent reads under Swift 6 strict concurrency / TSan.
         let readOnlyManager = try DatabaseManager(paths: paths, readonly: true)
