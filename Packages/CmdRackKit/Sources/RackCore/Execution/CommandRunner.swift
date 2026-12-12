@@ -1,6 +1,8 @@
+import Darwin
 public import Foundation
 import Subprocess
 import System
+import os
 
 /// Specification for running a non-interactive structured subprocess via `CommandRunning`.
 public struct CommandSpec: Sendable, Equatable {
@@ -134,7 +136,8 @@ extension InteractiveCommandRunning {
 // MARK: - StructuredPipeRunner (swift-subprocess 1.0.3)
 
 /// Non-interactive subprocess runner backed by `swift-subprocess 1.0.3` with strict stdout/stderr separation,
-/// `32 MB` default capture limit, process-group session teardown, and Homebrew safety environment injection.
+/// `32 MB` default capture limit, process-group session teardown (including residual descendant cleanup),
+/// and Homebrew safety environment injection.
 public struct StructuredPipeRunner: CommandRunning, Sendable {
     public static let defaultInterruptGracePeriod: Duration = .seconds(2)
     public static let defaultTerminateGracePeriod: Duration = .seconds(3)
@@ -261,6 +264,7 @@ public struct StructuredPipeRunner: CommandRunning, Sendable {
         let outputLimit = spec.outputByteLimit
         let timeout = spec.timeout
         let capturedPlatformOptions = platformOptions
+        let capturedPGID = OSAllocatedUnfairLock<pid_t?>(initialState: nil)
 
         enum RaceOutcome: Sendable {
             case finished(exitCode: Int32, signal: Int32?, stdout: Data, stderr: Data)
@@ -277,9 +281,12 @@ public struct StructuredPipeRunner: CommandRunning, Sendable {
                         environment: environment,
                         workingDirectory: workingDirectory,
                         platformOptions: capturedPlatformOptions,
+                        input: .none,
                         output: .data(limit: outputLimit),
                         error: .data(limit: outputLimit)
-                    )
+                    ) { execution in
+                        capturedPGID.withLock { $0 = execution.processIdentifier.value }
+                    }
                     switch result.terminationStatus {
                     case let .exited(code):
                         return .finished(
@@ -311,22 +318,36 @@ public struct StructuredPipeRunner: CommandRunning, Sendable {
                     )
                 }
 
-                // Cancel the losing task; Swift's task group awaits full process-group teardown
-                // and process reaping before exiting this scope.
+                // Cancel the losing task; Swift's task group awaits leader teardown and reaping.
                 group.cancelAll()
                 return first
             }
         } catch let rackError as RackError {
+            await Self.cleanupResidualGroupIfNeeded(
+                pgid: capturedPGID.withLock { $0 },
+                interruptGrace: interruptGracePeriod,
+                terminateGrace: terminateGracePeriod
+            )
             throw rackError
         } catch is CancellationError {
+            await Self.cleanupResidualGroupIfNeeded(
+                pgid: capturedPGID.withLock { $0 },
+                interruptGrace: interruptGracePeriod,
+                terminateGrace: terminateGracePeriod
+            )
             throw .commandFailed(
                 command: commandSummary,
                 exitCode: -1,
                 stderrSummary: "Command execution was cancelled."
             )
         } catch {
-            let redactedDetail = CredentialRedactor.sanitizeUntrustedText(
-                CredentialRedactor.redact(String(describing: error)),
+            await Self.cleanupResidualGroupIfNeeded(
+                pgid: capturedPGID.withLock { $0 },
+                interruptGrace: interruptGracePeriod,
+                terminateGrace: terminateGracePeriod
+            )
+            let redactedDetail = CredentialRedactor.sanitizeAndRedact(
+                String(describing: error),
                 maxLength: 500
             )
             throw .commandFailed(
@@ -341,6 +362,11 @@ public struct StructuredPipeRunner: CommandRunning, Sendable {
 
         switch outcome {
         case .timedOut:
+            await Self.cleanupResidualGroupIfNeeded(
+                pgid: capturedPGID.withLock { $0 },
+                interruptGrace: interruptGracePeriod,
+                terminateGrace: terminateGracePeriod
+            )
             throw .commandFailed(
                 command: commandSummary,
                 exitCode: Self.timeoutExitCode,
@@ -349,10 +375,7 @@ public struct StructuredPipeRunner: CommandRunning, Sendable {
         case let .finished(exitCode, signal, stdout, stderr):
             guard spec.acceptedExitCodes.contains(exitCode) else {
                 let rawStderr = String(decoding: stderr, as: UTF8.self)
-                let cleanedStderr = CredentialRedactor.sanitizeUntrustedText(
-                    CredentialRedactor.redact(rawStderr),
-                    maxLength: 500
-                )
+                let cleanedStderr = CredentialRedactor.sanitizeAndRedact(rawStderr, maxLength: 500)
                 let summary: String
                 if !cleanedStderr.isEmpty {
                     summary = cleanedStderr
@@ -377,14 +400,92 @@ public struct StructuredPipeRunner: CommandRunning, Sendable {
         }
     }
 
-    // MARK: - Private Helpers
+    // MARK: - Internal / Private Helpers
 
-    private static func redactedCommandDescription(for spec: CommandSpec) -> String {
-        let parts = [spec.executablePath] + spec.arguments
-        return CredentialRedactor.sanitizeUntrustedText(
-            CredentialRedactor.redact(parts.joined(separator: " ")),
-            maxLength: 300
-        )
+    /// Ensures no descendant processes remain alive in `pgid` after `swift-subprocess`'s leader-scoped
+    /// teardown exits early (for example, when the session leader exits on `SIGINT` while a grandchild
+    /// ignores `SIGINT`). Runs inside an uncancelled task so caller cancellation cannot abort cleanup.
+    private static func cleanupResidualGroupIfNeeded(
+        pgid: pid_t?,
+        interruptGrace: Duration,
+        terminateGrace: Duration
+    ) async {
+        guard let pgid, pgid > 0, pgid != Darwin.getpgrp() else { return }
+        await Task {
+            await teardownResidualProcessGroup(
+                pgid: pgid,
+                interruptGrace: interruptGrace,
+                terminateGrace: terminateGrace
+            )
+        }.value
+    }
+
+    private static func teardownResidualProcessGroup(
+        pgid: pid_t,
+        interruptGrace: Duration,
+        terminateGrace: Duration
+    ) async {
+        guard isProcessGroupAlive(pgid) else { return }
+
+        _ = Darwin.kill(-pgid, Darwin.SIGINT)
+        if await waitForProcessGroupExit(pgid: pgid, maxWait: interruptGrace) {
+            return
+        }
+
+        _ = Darwin.kill(-pgid, Darwin.SIGTERM)
+        if await waitForProcessGroupExit(pgid: pgid, maxWait: terminateGrace) {
+            return
+        }
+
+        _ = Darwin.kill(-pgid, Darwin.SIGKILL)
+        _ = await waitForProcessGroupExit(pgid: pgid, maxWait: .milliseconds(500))
+    }
+
+    private static func isProcessGroupAlive(_ pgid: pid_t) -> Bool {
+        if Darwin.kill(-pgid, 0) == 0 {
+            return true
+        }
+        return Darwin.errno != Darwin.ESRCH
+    }
+
+    private static func waitForProcessGroupExit(pgid: pid_t, maxWait: Duration) async -> Bool {
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: maxWait)
+        while isProcessGroupAlive(pgid) {
+            if clock.now >= deadline {
+                return false
+            }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        return true
+    }
+
+    /// Redacts each argv element individually before joining (preserving argument boundaries for
+    /// space-containing secret values), then strips ANSI/controls, re-redacts across joined tokens,
+    /// and truncates cleanly.
+    internal static func redactedCommandDescription(for spec: CommandSpec) -> String {
+        let redactedParts = ([spec.executablePath] + spec.arguments).map { redactSingleArgument($0) }
+        return CredentialRedactor.sanitizeAndRedact(redactedParts.joined(separator: " "), maxLength: 300)
+    }
+
+    private static func redactSingleArgument(_ arg: String) -> String {
+        let stripped = CredentialRedactor.stripANSIAndNonNewlineControls(arg)
+
+        // Mask the entire remainder of an individual argument when it is a protected env assignment.
+        let fullArgEnvMasked = stripped.replacing(
+            #/^((?:["'])?(?:HOMEBREW_GITHUB_API_TOKEN|HOMEBREW_DOCKER_REGISTRY_TOKEN|HOMEBREW_GITHUB_PACKAGES_TOKEN|GITHUB_TOKEN)(?:["'])?[ \t]*[=:][ \t]*).+$/#
+        ) { match in
+            "\(match.output.1)[REDACTED]"
+        }
+
+        // Mask the entire remainder of an individual argument when it is an Authorization Bearer header.
+        let fullArgBearerMasked = fullArgEnvMasked.replacing(
+            #/(?i)^((?:["'])?Authorization(?:["'])?[ \t]*:[ \t]*(?:["'])?Bearer[ \t]+).+$/#
+        ) { match in
+            "\(match.output.1)[REDACTED]"
+        }
+
+        return CredentialRedactor.redact(fullArgBearerMasked)
     }
 
     private static func milliseconds(from duration: Duration) -> Int {

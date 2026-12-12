@@ -284,7 +284,8 @@ public final class EphemeralHTTPFetcher: HTTPFetching, Sendable {
 
         guard let httpResponse = rawResponse as? HTTPURLResponse else {
             throw .networkError(
-                detail: "Received non-HTTP response for \(CredentialRedactor.redact(url.absoluteString)).")
+                detail: "Received non-HTTP response for \(CredentialRedactor.redact(url.absoluteString))."
+            )
         }
 
         let responseHeaders = Self.extractHeaders(from: httpResponse)
@@ -379,7 +380,19 @@ public final class EphemeralHTTPFetcher: HTTPFetching, Sendable {
         return capacity
     }
 
-    private static func nearestExistingDirectory(from url: URL) -> URL {
+    fileprivate static func sharesVolume(_ urlA: URL, _ urlB: URL) -> Bool {
+        let existingA = nearestExistingDirectory(from: urlA)
+        let existingB = nearestExistingDirectory(from: urlB)
+        guard
+            let idA = try? existingA.resourceValues(forKeys: [.volumeIdentifierKey]).volumeIdentifier,
+            let idB = try? existingB.resourceValues(forKeys: [.volumeIdentifierKey]).volumeIdentifier
+        else {
+            return false
+        }
+        return idA.isEqual(idB)
+    }
+
+    fileprivate static func nearestExistingDirectory(from url: URL) -> URL {
         var current = url.standardizedFileURL
         while !FileManager.default.fileExists(atPath: current.path) {
             let parent = current.deletingLastPathComponent()
@@ -480,6 +493,7 @@ private final class DownloadTaskBridge: NSObject, URLSessionDownloadDelegate, @u
         var didCheckExpectedDiskSpace = false
         var bytesWritten: Int64 = 0
         var cancelled = false
+        var isPublishing = false
     }
 
     private let sourceURL: URL
@@ -526,6 +540,10 @@ private final class DownloadTaskBridge: NSObject, URLSessionDownloadDelegate, @u
         let (task, continuation): (URLSessionDownloadTask?, CheckedContinuation<HTTPDownloadResult, any Error>?) =
             state.withLock { locked in
                 locked.cancelled = true
+                if locked.isPublishing {
+                    // Publication is actively committing to disk; let didFinishDownloadingTo settle cleanly.
+                    return (nil, nil)
+                }
                 let activeTask = locked.task
                 let pending = locked.continuation
                 locked.task = nil
@@ -541,6 +559,7 @@ private final class DownloadTaskBridge: NSObject, URLSessionDownloadDelegate, @u
             let pending = locked.continuation
             locked.continuation = nil
             locked.task = nil
+            locked.isPublishing = false
             return pending
         }
         continuation?.resume(with: result)
@@ -566,16 +585,22 @@ private final class DownloadTaskBridge: NSObject, URLSessionDownloadDelegate, @u
 
         if shouldCheckSpace {
             let parentDir = destinationURL.deletingLastPathComponent()
+            let requiredAdditional: Int64 =
+                if EphemeralHTTPFetcher.sharesVolume(FileManager.default.temporaryDirectory, parentDir) {
+                    max(0, totalBytesExpectedToWrite - totalBytesWritten)
+                } else {
+                    totalBytesExpectedToWrite
+                }
             do {
                 let available = try diskSpaceChecker(parentDir)
-                if available < totalBytesExpectedToWrite {
+                if available < requiredAdditional {
                     downloadTask.cancel()
                     finish(
                         with: .failure(
                             RackError.ioError(
                                 path: destinationURL.path,
                                 detail:
-                                    "Insufficient disk space: required \(totalBytesExpectedToWrite) bytes, available \(available) bytes."
+                                    "Insufficient disk space: required \(requiredAdditional) additional bytes, available \(available) bytes."
                             )
                         )
                     )
@@ -601,6 +626,15 @@ private final class DownloadTaskBridge: NSObject, URLSessionDownloadDelegate, @u
         downloadTask: URLSessionDownloadTask,
         didFinishDownloadingTo location: URL
     ) {
+        let canPublish: Bool = state.withLock { locked in
+            if locked.cancelled || locked.continuation == nil {
+                return false
+            }
+            locked.isPublishing = true
+            return true
+        }
+        guard canPublish else { return }
+
         guard let httpResponse = downloadTask.response as? HTTPURLResponse else {
             finish(
                 with: .failure(
@@ -625,18 +659,32 @@ private final class DownloadTaskBridge: NSObject, URLSessionDownloadDelegate, @u
         let parentDir = destinationURL.deletingLastPathComponent()
         do {
             try FileManager.default.createDirectory(at: parentDir, withIntermediateDirectories: true)
+
             let existingStatus = UnsafeDarwinBridge.inspectPath(destinationURL.path)
-            if existingStatus.exists {
-                if existingStatus.isSymlink {
-                    let target =
-                        (try? UnsafeDarwinBridge.readSymlinkDestination(atPath: destinationURL.path)) ?? "<unknown>"
-                    throw RackError.configSymlinkDetected(path: destinationURL.path, target: target)
-                }
-                _ = try FileManager.default.replaceItemAt(destinationURL, withItemAt: location)
-            } else {
-                try FileManager.default.moveItem(at: location, to: destinationURL)
+            if existingStatus.exists, existingStatus.isSymlink {
+                let target =
+                    (try? UnsafeDarwinBridge.readSymlinkDestination(atPath: destinationURL.path)) ?? "<unknown>"
+                throw RackError.configSymlinkDetected(path: destinationURL.path, target: target)
             }
-            try UnsafeDarwinBridge.setPermissionsOrThrow(0o600, atPath: destinationURL.path)
+
+            // Stage on the destination volume so replacement is atomic even across volumes.
+            let stagingDir = try FileManager.default.url(
+                for: .itemReplacementDirectory,
+                in: .userDomainMask,
+                appropriateFor: parentDir,
+                create: true
+            )
+            defer { try? FileManager.default.removeItem(at: stagingDir) }
+
+            let stagedURL = stagingDir.appendingPathComponent(destinationURL.lastPathComponent, isDirectory: false)
+            try FileManager.default.moveItem(at: location, to: stagedURL)
+            try UnsafeDarwinBridge.setPermissionsOrThrow(0o600, atPath: stagedURL.path)
+
+            if existingStatus.exists {
+                _ = try FileManager.default.replaceItemAt(destinationURL, withItemAt: stagedURL)
+            } else {
+                try FileManager.default.moveItem(at: stagedURL, to: destinationURL)
+            }
 
             let attrs = try FileManager.default.attributesOfItem(atPath: destinationURL.path)
             let fileSize = (attrs[.size] as? NSNumber)?.int64Value ?? state.withLock { $0.bytesWritten }

@@ -1,7 +1,7 @@
 /// Stateless credential redaction and untrusted text sanitization utilities.
 public enum CredentialRedactor: Sendable {
     /// Masks embedded URL credentials (`scheme://user:pass@host`), sensitive Homebrew/GitHub
-    /// environment variable assignments (including quoted and JSON/YAML forms),
+    /// environment variable assignments (including quoted, YAML-escaped, and JSON forms),
     /// `Authorization: Bearer` headers, and GitHub personal/app token prefixes.
     public static func redact(_ text: String) -> String {
         guard !text.isEmpty else { return "" }
@@ -22,9 +22,9 @@ public enum CredentialRedactor: Sendable {
             "\(match.output.1)[REDACTED]\(match.output.2)"
         }
 
-        // 3. Mask single-quoted values for protected Homebrew/GitHub token env vars.
+        // 3. Mask single-quoted values for protected Homebrew/GitHub token env vars (supports YAML `''` escapes).
         result = result.replacing(
-            #/((?:["'])?\b(?:HOMEBREW_GITHUB_API_TOKEN|HOMEBREW_DOCKER_REGISTRY_TOKEN|HOMEBREW_GITHUB_PACKAGES_TOKEN|GITHUB_TOKEN)(?:["'])?[ \t]*[=:][ \t]*')[^'\r\n]+(')/#
+            #/((?:["'])?\b(?:HOMEBREW_GITHUB_API_TOKEN|HOMEBREW_DOCKER_REGISTRY_TOKEN|HOMEBREW_GITHUB_PACKAGES_TOKEN|GITHUB_TOKEN)(?:["'])?[ \t]*[=:][ \t]*')(?:[^'\r\n]|'')+(')/#
         ) { match in
             "\(match.output.1)[REDACTED]\(match.output.2)"
         }
@@ -53,16 +53,13 @@ public enum CredentialRedactor: Sendable {
         return result
     }
 
-    /// Strips ANSI CSI/OSC escape sequences, C0/C1 control characters, and Unicode bidirectional
-    /// override/isolate/mark codepoints, collapses whitespace control runs, and truncates safely
-    /// on `Character` boundaries (appending `…` when truncated).
+    /// Strips 7-bit and 8-bit C1 ANSI CSI/OSC escape sequences, C0/C1 control characters, and
+    /// Unicode bidirectional override/isolate/mark codepoints, collapses whitespace control runs,
+    /// and truncates safely on `Character` boundaries (appending `…` when truncated).
     public static func sanitizeUntrustedText(_ text: String, maxLength: Int = 200) -> String {
         guard maxLength > 0, !text.isEmpty else { return "" }
 
-        let strippedANSI =
-            text
-            .replacing(#/\u{1B}\][^\u{07}\u{1B}]*(?:\u{07}|\u{1B}\\)/#, with: "")
-            .replacing(#/\u{1B}\[[0-?]*[ -/]*[@-~]/#, with: "")
+        let strippedANSI = stripANSISequences(text)
 
         var scalars = String.UnicodeScalarView()
         scalars.reserveCapacity(strippedANSI.unicodeScalars.count)
@@ -92,7 +89,38 @@ public enum CredentialRedactor: Sendable {
         return "\(prefix)…"
     }
 
-    // MARK: - Private Helpers
+    /// Strips ANSI CSI/OSC sequences and non-newline control/bidi characters FIRST (so ANSI codes
+    /// cannot break redaction boundaries while newlines still delimit env lines), then applies
+    /// `redact(_:)`, then collapses whitespace and truncates cleanly to `maxLength`.
+    public static func sanitizeAndRedact(_ text: String, maxLength: Int = 200) -> String {
+        guard maxLength > 0, !text.isEmpty else { return "" }
+        let controlStripped = stripANSIAndNonNewlineControls(text)
+        let redacted = redact(controlStripped)
+        return sanitizeUntrustedText(redacted, maxLength: maxLength)
+    }
+
+    // MARK: - Internal / Private Helpers
+
+    /// Strips 7-bit (`ESC [` / `ESC ]`) and 8-bit C1 (`0x9B` / `0x9D`) ANSI sequences and non-whitespace
+    /// control/bidi scalars while preserving `\n`/`\r`/`\t`/spaces so downstream line-oriented redaction stays accurate.
+    internal static func stripANSIAndNonNewlineControls(_ text: String) -> String {
+        let strippedANSI = stripANSISequences(text)
+        var scalars = String.UnicodeScalarView()
+        scalars.reserveCapacity(strippedANSI.unicodeScalars.count)
+        for scalar in strippedANSI.unicodeScalars {
+            let value = scalar.value
+            if isCollapsibleWhitespace(value) || !isForbiddenControlOrBidi(value) {
+                scalars.append(scalar)
+            }
+        }
+        return String(scalars)
+    }
+
+    private static func stripANSISequences(_ text: String) -> String {
+        text
+            .replacing(#/(?:\u{1B}\]|\u{9D})[^\u{07}\u{1B}\u{9C}]*(?:\u{07}|\u{1B}\\|\u{9C})/#, with: "")
+            .replacing(#/(?:\u{1B}\[|\u{9B})[0-?]*[ -/]*[@-~]/#, with: "")
+    }
 
     private static func isCollapsibleWhitespace(_ value: UInt32) -> Bool {
         switch value {

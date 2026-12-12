@@ -62,10 +62,16 @@ public actor RackEventBus {
 }
 
 /// In-process single-writer coordinator per `EngineKind` (`brew` / `vfox`).
-/// Prevents concurrent mutating operations on the same engine and broadcasts task lifecycle events via `RackEventBus`.
+/// Prevents concurrent mutating operations on the same engine and broadcasts task lifecycle events
+/// strictly in state-transition order via a serialized FIFO drain queue on `RackEventBus`.
 public actor EngineCoordinator {
     public let eventBus: RackEventBus
     private var activeTasks: [EngineKind: ActiveTaskSnapshot] = [:]
+    private var pendingBroadcasts: [(seq: UInt64, snapshot: ActiveTaskSnapshot?)] = []
+    private var broadcastWaiters: [(targetSeq: UInt64, continuation: CheckedContinuation<Void, Never>)] = []
+    private var nextBroadcastSeq: UInt64 = 0
+    private var publishedBroadcastSeq: UInt64 = 0
+    private var isDrainingBroadcasts = false
 
     public init(eventBus: RackEventBus = RackEventBus()) {
         self.eventBus = eventBus
@@ -101,9 +107,9 @@ public actor EngineCoordinator {
             target: target,
             requiresElevation: requiresElevation
         )
-        // Store synchronously before awaiting eventBus.publish to remain actor-reentrancy safe.
+        // Store synchronously before awaiting broadcast to remain actor-reentrancy safe.
         activeTasks[engine] = snapshot
-        await eventBus.publish(.activeTaskChanged(snapshot))
+        await enqueueBroadcast(snapshot)
         return snapshot
     }
 
@@ -114,7 +120,7 @@ public actor EngineCoordinator {
         }
         activeTasks.removeValue(forKey: snapshot.engine)
         let remaining = activeTasks.values.sorted { $0.startedAt < $1.startedAt }.first
-        await eventBus.publish(.activeTaskChanged(remaining))
+        await enqueueBroadcast(remaining)
     }
 
     /// Runs `operation` exclusively for `engine`, automatically releasing the write slot and broadcasting
@@ -141,5 +147,43 @@ public actor EngineCoordinator {
             await endTask(snapshot)
             throw error
         }
+    }
+
+    // MARK: - Serialized FIFO Lifecycle Broadcast Queue
+
+    private func enqueueBroadcast(_ snapshot: ActiveTaskSnapshot?) async {
+        nextBroadcastSeq += 1
+        let targetSeq = nextBroadcastSeq
+        pendingBroadcasts.append((seq: targetSeq, snapshot: snapshot))
+
+        if !isDrainingBroadcasts {
+            isDrainingBroadcasts = true
+            while !pendingBroadcasts.isEmpty {
+                let item = pendingBroadcasts.removeFirst()
+                await eventBus.publish(.activeTaskChanged(item.snapshot))
+                publishedBroadcastSeq = item.seq
+                resumeCompletedWaiters()
+            }
+            isDrainingBroadcasts = false
+            resumeCompletedWaiters()
+            return
+        }
+
+        guard publishedBroadcastSeq < targetSeq else { return }
+        await withCheckedContinuation { continuation in
+            broadcastWaiters.append((targetSeq: targetSeq, continuation: continuation))
+        }
+    }
+
+    private func resumeCompletedWaiters() {
+        var remaining: [(targetSeq: UInt64, continuation: CheckedContinuation<Void, Never>)] = []
+        for waiter in broadcastWaiters {
+            if waiter.targetSeq <= publishedBroadcastSeq {
+                waiter.continuation.resume()
+            } else {
+                remaining.append(waiter)
+            }
+        }
+        broadcastWaiters = remaining
     }
 }

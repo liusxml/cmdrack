@@ -18,9 +18,16 @@ private func makeIsolatedTempDir(prefix: String) throws -> URL {
 // MARK: - Parallel-Safe Mock URLProtocol
 
 private final class MockHTTPProtocol: URLProtocol, @unchecked Sendable {
-    typealias Handler = @Sendable (URLRequest) throws -> (HTTPURLResponse, [Data])
+    enum Behavior: Sendable {
+        case immediate(HTTPURLResponse, [Data])
+        case holdUntilCancelled(HTTPURLResponse, [Data], onStarted: @Sendable () -> Void)
+    }
+
+    typealias Handler = @Sendable (URLRequest) throws -> Behavior
 
     private static let registry = OSAllocatedUnfairLock(initialState: [String: Handler]())
+    private let cancelled = OSAllocatedUnfairLock(initialState: false)
+    private let holdSemaphore = DispatchSemaphore(value: 0)
 
     static func register(host: String, handler: @escaping Handler) {
         registry.withLock { $0[host] = handler }
@@ -50,18 +57,66 @@ private final class MockHTTPProtocol: URLProtocol, @unchecked Sendable {
         }
 
         do {
-            let (response, chunks) = try handler(request)
-            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-            for chunk in chunks {
-                client?.urlProtocol(self, didLoad: chunk)
+            let behavior = try handler(request)
+            switch behavior {
+            case let .immediate(response, chunks):
+                client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+                for chunk in chunks {
+                    client?.urlProtocol(self, didLoad: chunk)
+                }
+                client?.urlProtocolDidFinishLoading(self)
+            case let .holdUntilCancelled(response, initialChunks, onStarted):
+                client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+                for chunk in initialChunks {
+                    client?.urlProtocol(self, didLoad: chunk)
+                }
+                onStarted()
+                // Wait asynchronously off the CFNetwork loader queue so stopLoading() fires immediately on cancel.
+                DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                    guard let self else { return }
+                    _ = self.holdSemaphore.wait(timeout: .now() + .seconds(5))
+                    if self.cancelled.withLock({ $0 }) {
+                        self.client?.urlProtocol(self, didFailWithError: URLError(.cancelled))
+                    } else {
+                        self.client?.urlProtocolDidFinishLoading(self)
+                    }
+                }
             }
-            client?.urlProtocolDidFinishLoading(self)
         } catch {
             client?.urlProtocol(self, didFailWithError: error)
         }
     }
 
-    override func stopLoading() {}
+    override func stopLoading() {
+        cancelled.withLock { $0 = true }
+        holdSemaphore.signal()
+    }
+}
+
+// MARK: - Async Gate Helper
+
+private actor AsyncGate {
+    private var opened = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    func wait() async {
+        if opened {
+            return
+        }
+        await withCheckedContinuation { continuation in
+            waiters.append(continuation)
+        }
+    }
+
+    func open() {
+        guard !opened else { return }
+        opened = true
+        let pending = waiters
+        waiters.removeAll()
+        for waiter in pending {
+            waiter.resume()
+        }
+    }
 }
 
 // MARK: - 1. CredentialRedactor Tests
@@ -99,16 +154,18 @@ struct CredentialRedactorTests {
         #expect(CredentialRedactor.redact(safe) == safe)
     }
 
-    @Test("redact masks all four protected env vars in shell, quoted, JSON, and YAML forms")
+    @Test("redact masks all four protected env vars including YAML escaped apostrophes")
     func redactProtectedEnvVars() {
         let input = """
             export HOMEBREW_GITHUB_API_TOKEN="secret value with \\"quote\\""
             HOMEBREW_DOCKER_REGISTRY_TOKEN='single_secret_123'
+            GITHUB_TOKEN: 'yaml_secret''escaped_suffix'
             HOMEBREW_GITHUB_PACKAGES_TOKEN = unquoted_pkg_secret; echo done
             GITHUB_TOKEN=raw_token_999
             {"GITHUB_TOKEN": "json_secret_abc", "HOMEBREW_GITHUB_API_TOKEN":"compact_secret"}
             HOMEBREW_DOCKER_REGISTRY_TOKEN: yaml_secret_xyz
             GITHUB_TOKEN=""
+            GITHUB_TOKEN=''
             GITHUB_TOKEN=
             SAFE_NEXT_LINE=keep_me
             MY_GITHUB_TOKEN=preserve_different_var
@@ -117,16 +174,20 @@ struct CredentialRedactorTests {
 
         #expect(redacted.contains(#"export HOMEBREW_GITHUB_API_TOKEN="[REDACTED]""#))
         #expect(redacted.contains("HOMEBREW_DOCKER_REGISTRY_TOKEN='[REDACTED]'"))
+        #expect(redacted.contains("GITHUB_TOKEN: '[REDACTED]'"))
         #expect(redacted.contains("HOMEBREW_GITHUB_PACKAGES_TOKEN = [REDACTED]; echo done"))
         #expect(redacted.contains("GITHUB_TOKEN=[REDACTED]"))
         #expect(redacted.contains(#"{"GITHUB_TOKEN": "[REDACTED]", "HOMEBREW_GITHUB_API_TOKEN":"[REDACTED]"}"#))
         #expect(redacted.contains("HOMEBREW_DOCKER_REGISTRY_TOKEN: [REDACTED]"))
         #expect(redacted.contains(#"GITHUB_TOKEN="""#))
+        #expect(redacted.contains("GITHUB_TOKEN=''"))
         #expect(redacted.contains("SAFE_NEXT_LINE=keep_me"))
         #expect(redacted.contains("MY_GITHUB_TOKEN=preserve_different_var"))
 
         #expect(!redacted.contains("secret value"))
         #expect(!redacted.contains("single_secret_123"))
+        #expect(!redacted.contains("yaml_secret"))
+        #expect(!redacted.contains("escaped_suffix"))
         #expect(!redacted.contains("unquoted_pkg_secret"))
         #expect(!redacted.contains("raw_token_999"))
         #expect(!redacted.contains("json_secret_abc"))
@@ -161,18 +222,27 @@ struct CredentialRedactorTests {
         #expect(!once.contains("github_pat_11AAA_bbbCCC"))
     }
 
-    @Test("sanitizeUntrustedText strips ANSI, controls, bidi codepoints, collapses whitespace, and truncates safely")
-    func sanitizeUntrustedTextEdgeCases() {
+    @Test("sanitizeUntrustedText and sanitizeAndRedact strip 7-bit/C1 ANSI, controls, bidi, and redact cleanly")
+    func sanitizeUntrustedTextAndSanitizeAndRedactEdgeCases() {
         #expect(CredentialRedactor.sanitizeUntrustedText("") == "")
         #expect(CredentialRedactor.sanitizeUntrustedText("hello", maxLength: 0) == "")
         #expect(CredentialRedactor.sanitizeUntrustedText("hello", maxLength: -3) == "")
+        #expect(CredentialRedactor.sanitizeAndRedact("") == "")
+        #expect(CredentialRedactor.sanitizeAndRedact("ghp_abc", maxLength: 0) == "")
 
-        // ANSI CSI + OSC (BEL and ST terminators) + C0/C1 + Bidi + collapsible whitespace.
+        // 7-bit ANSI CSI/OSC (BEL + ST) + 8-bit C1 ANSI CSI (`\u{9B}`) and OSC (`\u{9D}...\u{9C}`) + C0/C1 + Bidi.
         let hostile =
             "  \u{1B}[31;1mFast\u{1B}[0m\t\r\n\u{1B}]0;Title\u{07}\u{1B}]8;;https://evil\u{1B}\\CLI\u{00}\u{07}\u{1F}"
-            + "\u{7F}\u{80}\u{85}\u{9B}Tool\u{200E}\u{200F}\u{202A}A\u{202E}B\u{2066}C\u{2069}  "
+            + "\u{7F}\u{80}\u{85}\u{9B}31mWarning\u{9B}0m\u{9D}0;OscC1\u{9C}Tool\u{200E}\u{200F}\u{202A}A\u{202E}B\u{2066}C\u{2069}  "
         let cleaned = CredentialRedactor.sanitizeUntrustedText(hostile)
-        #expect(cleaned == "Fast CLI ToolABC")
+        #expect(cleaned == "Fast CLI WarningToolABC")
+
+        // ANSI-prefixed secrets must be stripped BEFORE redaction so `\b` matches and tokens never leak.
+        let ansiSecret = "\u{1B}[31mghp_ansiSecret999\u{1B}[0m \u{9B}33mGITHUB_TOKEN=ansi_tok\u{9B}0m\nSAFE_LINE=ok"
+        let safeRedacted = CredentialRedactor.sanitizeAndRedact(ansiSecret, maxLength: 200)
+        #expect(safeRedacted == "[REDACTED] GITHUB_TOKEN=[REDACTED] SAFE_LINE=ok")
+        #expect(!safeRedacted.contains("ansiSecret999"))
+        #expect(!safeRedacted.contains("ansi_tok"))
 
         // Only control/whitespace characters collapse cleanly to empty.
         #expect(CredentialRedactor.sanitizeUntrustedText("\n\t\u{00}\u{202E}\u{1B}[32m   ") == "")
@@ -229,8 +299,8 @@ struct DiagnosticsLoggerTests {
         guiLogger.fault("fault message")
     }
 
-    @Test("appendMCPAuditEntry creates 0700 dir / 0600 file, redacts secrets, enforces <4KB, and tolerates bad lines")
-    func mcpAuditAppendReadAndTrimming() throws {
+    @Test("appendMCPAuditEntry hardens dir/file perms, repairs missing LF, preserves U+2028/2029, and validates early")
+    func mcpAuditAppendReadHardeningAndRecovery() throws {
         let root = try makeIsolatedTempDir(prefix: "diag-mcp")
         defer { try? FileManager.default.removeItem(at: root) }
         let paths = AppPaths.isolated(root: root)
@@ -240,26 +310,30 @@ struct DiagnosticsLoggerTests {
         #expect(try logger.readMCPAuditEntries().isEmpty)
         #expect(try logger.readMCPAuditEntries(limit: 0).isEmpty)
 
-        // Append normal entry containing secrets and newlines.
+        // Existing logs directory with loose permissions (0755) is tightened to 0700.
+        try FileManager.default.createDirectory(at: paths.logsDirURL, withIntermediateDirectories: true)
+        try UnsafeDarwinBridge.setPermissionsOrThrow(0o755, atPath: paths.logsDirURL.path)
+
+        // Existing audit file with loose 0644 permissions AND an incomplete trailing fragment without LF.
+        try Data("{\"interrupted_partial\":true".utf8).write(to: paths.mcpLogFileURL)
+        try UnsafeDarwinBridge.setPermissionsOrThrow(0o644, atPath: paths.mcpLogFileURL.path)
+
+        // Append normal entry containing secrets, newlines, AND literal U+2028/U+2029 line/paragraph separators.
         let cid1 = UUID()
         let entry1 = MCPLogEntry(
             correlationID: cid1,
             tool: "rack_inspect_env",
             ok: true,
             durationMS: 18,
-            summary: "Proxy http://admin:hunter2@127.0.0.1:7890\nGITHUB_TOKEN=ghp_topsecret999"
+            summary: "Proxy http://admin:hunter2@127.0.0.1:7890\nGITHUB_TOKEN=ghp_topsecret999\u{2028}sep\u{2029}end"
         )
         try logger.appendMCPAuditEntry(entry1)
 
-        let dirStat = UnsafeDarwinBridge.inspectPath(paths.logsDirURL.path)
-        #expect(dirStat.exists)
-        #expect(dirStat.permissions == 0o700)
+        // Directory tightened to 0700 and file tightened to 0600.
+        #expect(UnsafeDarwinBridge.inspectPath(paths.logsDirURL.path).permissions == 0o700)
+        #expect(UnsafeDarwinBridge.inspectPath(paths.mcpLogFileURL.path).permissions == 0o600)
 
-        let fileStat = UnsafeDarwinBridge.inspectPath(paths.mcpLogFileURL.path)
-        #expect(fileStat.exists)
-        #expect(fileStat.permissions == 0o600)
-
-        // Append oversized (> 8 KB) multi-byte entry and confirm < 4096 B single JSONL line.
+        // Oversized (> 8 KB) multi-byte entry trims to < 4096 B single JSONL line.
         let hugeSummary = String(repeating: "日志😀ghp_leak999 ", count: 600)
         let cid2 = UUID()
         let entry2 = MCPLogEntry(
@@ -272,28 +346,24 @@ struct DiagnosticsLoggerTests {
         )
         try logger.appendMCPAuditEntry(entry2)
 
-        let rawLines = try String(contentsOf: paths.mcpLogFileURL, encoding: .utf8)
-            .split(separator: "\n", omittingEmptySubsequences: false)
-            .filter { !$0.isEmpty }
-        #expect(rawLines.count == 2)
-        for line in rawLines {
-            #expect(line.utf8.count + 1 < DiagnosticsLogger.maxAuditEntryBytes)
-            #expect(!line.contains("hunter2"))
-            #expect(!line.contains("ghp_topsecret999"))
-            #expect(!line.contains("ghp_leak999"))
+        // Verify raw LF-delimited lines: first is the repaired partial fragment, next two are valid < 4 KB lines.
+        let rawData = try Data(contentsOf: paths.mcpLogFileURL)
+        let rawLines = rawData.split(separator: 0x0A, omittingEmptySubsequences: true)
+        #expect(rawLines.count == 3)
+        for line in rawLines.dropFirst() {
+            #expect(line.count + 1 < DiagnosticsLogger.maxAuditEntryBytes)
+            let lineStr = String(decoding: line, as: UTF8.self)
+            #expect(!lineStr.contains("hunter2"))
+            #expect(!lineStr.contains("ghp_topsecret999"))
+            #expect(!lineStr.contains("ghp_leak999"))
         }
 
-        // Inject a blank line and a malformed trailing line to test tolerant reader.
-        try UnsafeDarwinBridge.appendBytesAtomically(
-            Data("\n{\"truncated_malformed_json\":\n".utf8),
-            toPath: paths.mcpLogFileURL.path,
-            permissions: 0o600
-        )
-
+        // Reader skips the incomplete first fragment, preserves U+2028/U+2029 in entry1, and decodes entry2.
         let decodedAll = try logger.readMCPAuditEntries(limit: 10)
         #expect(decodedAll.count == 2)
         #expect(decodedAll[0].correlationID == cid1)
         #expect(decodedAll[0].summary.contains("http://***:***@127.0.0.1:7890"))
+        #expect(decodedAll[0].summary.contains("\u{2028}sep\u{2029}end"))
         #expect(decodedAll[1].correlationID == cid2)
         #expect(decodedAll[1].truncated == true)
         #expect(decodedAll[1].summary.hasSuffix("…"))
@@ -303,14 +373,37 @@ struct DiagnosticsLoggerTests {
         #expect(latestOnly.count == 1)
         #expect(latestOnly[0].correlationID == cid2)
 
-        // Impossibly tiny budget throws jsonDecodeFailed cleanly.
+        // Validation runs BEFORE touching disk/rotation: oversized tool name fails without altering file size.
+        let sizeBeforeInvalid = try Data(contentsOf: paths.mcpLogFileURL).count
+        let impossibleEntry = MCPLogEntry(
+            correlationID: UUID(),
+            tool: String(repeating: "t", count: 5000),
+            ok: true,
+            durationMS: 1,
+            summary: "ok"
+        )
         #expect(throws: RackError.self) {
-            _ = try DiagnosticsLogger.encodeRedactedAuditLine(entry1, maxBytes: 16)
+            try logger.appendMCPAuditEntry(impossibleEntry)
+        }
+        #expect(try Data(contentsOf: paths.mcpLogFileURL).count == sizeBeforeInvalid)
+
+        // Regular file at logsDirURL is rejected with .ioError.
+        let fileLogsRoot = try makeIsolatedTempDir(prefix: "diag-filedir")
+        defer { try? FileManager.default.removeItem(at: fileLogsRoot) }
+        let fileLogsPaths = AppPaths.isolated(root: fileLogsRoot)
+        try FileManager.default.createDirectory(
+            at: fileLogsPaths.logsDirURL.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        try Data("not-a-dir".utf8).write(to: fileLogsPaths.logsDirURL)
+        let badDirLogger = DiagnosticsLogger(processRole: .mcp, paths: fileLogsPaths)
+        #expect(throws: RackError.self) {
+            try badDirLogger.appendMCPAuditEntry(entry1)
         }
     }
 
-    @Test("mcp.jsonl rotates atomically when exceeding 5 MB while preserving trailing entries and 0600 permissions")
-    func mcpAuditLog5MBRotation() throws {
+    @Test("mcp.jsonl rotates atomically under flock when exceeding 5 MB and preserves boundary lines")
+    func mcpAuditLog5MBRotationAndConcurrentAppends() async throws {
         let root = try makeIsolatedTempDir(prefix: "diag-rotate")
         defer { try? FileManager.default.removeItem(at: root) }
         let paths = AppPaths.isolated(root: root)
@@ -319,11 +412,11 @@ struct DiagnosticsLoggerTests {
         try FileManager.default.createDirectory(at: paths.logsDirURL, withIntermediateDirectories: true)
         try UnsafeDarwinBridge.setPermissionsOrThrow(0o700, atPath: paths.logsDirURL.path)
 
-        // Build > 5 MB of valid JSONL entries (~2,000 lines * ~2,700 bytes ~= 5.4 MB).
+        // Build > 5 MB of valid JSONL entries (~2,050 lines * ~2,700 bytes ~= 5.5 MB).
         let encoder = ActionPlan.makeJSONEncoder()
         let padding = String(repeating: "x", count: 2500)
         var bulk = Data()
-        bulk.reserveCapacity(5_500_000)
+        bulk.reserveCapacity(5_600_000)
 
         var lastPreRotationID = UUID()
         for index in 0..<2050 {
@@ -347,7 +440,7 @@ struct DiagnosticsLoggerTests {
             contents: bulk
         )
 
-        // Next append must rotate the > 5 MB log file and retain trailing complete lines + new entry.
+        // Concurrent appends + rotation via sidecar flock must not lose entries or corrupt JSONL lines.
         let postRotationID = UUID()
         try logger.appendMCPAuditEntry(
             MCPLogEntry(
@@ -370,16 +463,52 @@ struct DiagnosticsLoggerTests {
         #expect(tail.last?.correlationID == postRotationID)
         #expect(tail[tail.count - 2].correlationID == lastPreRotationID)
 
-        // Helper edge cases for extractTrailingCompleteLines.
+        // Verify concurrent in-process writers serialize cleanly via sidecar flock.
+        let smallRoot = try makeIsolatedTempDir(prefix: "diag-flock")
+        defer { try? FileManager.default.removeItem(at: smallRoot) }
+        let concurrentLogger = DiagnosticsLogger(
+            processRole: .mcp,
+            paths: AppPaths.isolated(root: smallRoot),
+            maxAuditFileBytes: 8_192
+        )
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for idx in 0..<12 {
+                group.addTask {
+                    try concurrentLogger.appendMCPAuditEntry(
+                        MCPLogEntry(
+                            correlationID: UUID(),
+                            tool: "rack_inventory",
+                            ok: true,
+                            durationMS: idx,
+                            summary: "concurrent-\(idx)-\(String(repeating: "z", count: 400))"
+                        )
+                    )
+                }
+            }
+            try await group.waitForAll()
+        }
+        let concurrentRaw = try Data(contentsOf: AppPaths.isolated(root: smallRoot).mcpLogFileURL)
+        let rawLineCount = concurrentRaw.split(separator: 0x0A, omittingEmptySubsequences: true).count
+        let decodedCount = try concurrentLogger.readMCPAuditEntries(limit: 50).count
+        #expect(decodedCount == rawLineCount)
+        #expect(decodedCount > 0)
+
+        // Helper edge cases for extractTrailingCompleteLines including exact boundary preservation (#19).
         #expect(
-            DiagnosticsLogger.extractTrailingCompleteLines(from: Data("abc\n".utf8), maxBytes: 10) == Data("abc\n".utf8)
+            DiagnosticsLogger.extractTrailingCompleteLines(from: Data("abc\n".utf8), maxBytes: 10)
+                == Data("abc\n".utf8)
         )
         #expect(DiagnosticsLogger.extractTrailingCompleteLines(from: Data("abcdef".utf8), maxBytes: 0).isEmpty)
         #expect(DiagnosticsLogger.extractTrailingCompleteLines(from: Data("abcdef".utf8), maxBytes: 3).isEmpty)
         #expect(DiagnosticsLogger.extractTrailingCompleteLines(from: Data("abc\n".utf8), maxBytes: 2).isEmpty)
+        #expect(
+            DiagnosticsLogger.extractTrailingCompleteLines(from: Data("line1\nline2\n".utf8), maxBytes: 6)
+                == Data("line2\n".utf8)
+        )
     }
 
-    @Test("exportSanitizedDiagnosticArchive writes 0600 redacted archive and rejects symlinks")
+    @Test(
+        "exportSanitizedDiagnosticArchive redacts keys/values without collision drops and notes unreadable audit logs")
     func exportDiagnosticArchiveAndSymlinkGuards() throws {
         let root = try makeIsolatedTempDir(prefix: "diag-export")
         defer { try? FileManager.default.removeItem(at: root) }
@@ -405,6 +534,8 @@ struct DiagnosticsLoggerTests {
                 "brew_config":
                     "HOMEBREW_GITHUB_API_TOKEN=ghp_brewsecret123\nhttp_proxy=http://alice:pw123@127.0.0.1:7890",
                 "vfox_doctor": #"{"ok": true, "GITHUB_TOKEN": "gho_vfoxsecret456"}"#,
+                "https://alice:keypw1@proxy.local:7890": "first-proxy-summary",
+                "https://bob:keypw2@proxy.local:7890": "second-proxy-summary",
             ]
         )
 
@@ -417,6 +548,8 @@ struct DiagnosticsLoggerTests {
         #expect(!rawExportText.contains("ghp_brewsecret123"))
         #expect(!rawExportText.contains("pw123"))
         #expect(!rawExportText.contains("gho_vfoxsecret456"))
+        #expect(!rawExportText.contains("keypw1"))
+        #expect(!rawExportText.contains("keypw2"))
 
         let archive = try ActionPlan.makeJSONDecoder().decode(
             SanitizedDiagnosticArchive.self,
@@ -427,8 +560,12 @@ struct DiagnosticsLoggerTests {
         #expect(archive.processRole == .gui)
         #expect(archive.correlationID == cid)
         #expect(archive.mcpAuditTail.count == 1)
+        #expect(archive.mcpAuditCollectionNote == nil)
         #expect(archive.mcpAuditTail[0].summary.contains("Authorization: Bearer [REDACTED]"))
         #expect(archive.additionalSummaries["brew_config"]?.contains("http://***:***@127.0.0.1:7890") == true)
+        // Colliding redacted summary keys are both preserved with deterministic disambiguation (#17).
+        #expect(archive.additionalSummaries["https://***:***@proxy.local:7890"] == "first-proxy-summary")
+        #expect(archive.additionalSummaries["https://***:***@proxy.local:7890 (2)"] == "second-proxy-summary")
 
         // Symlink destination must be rejected.
         let decoy = root.appendingPathComponent("decoy.json")
@@ -440,7 +577,7 @@ struct DiagnosticsLoggerTests {
             _ = try logger.exportSanitizedDiagnosticArchive(to: symlinkDest)
         }
 
-        // Symlink mcp.jsonl must be rejected by both read and rotate/append.
+        // Symlink mcp.jsonl must be rejected by read/rotate AND surfaced as mcpAuditCollectionNote on export (#16).
         try FileManager.default.removeItem(at: paths.mcpLogFileURL)
         try FileManager.default.createSymbolicLink(at: paths.mcpLogFileURL, withDestinationURL: decoy)
         #expect(throws: RackError.self) {
@@ -449,6 +586,15 @@ struct DiagnosticsLoggerTests {
         #expect(throws: RackError.self) {
             try logger.rotateMCPAuditLogIfNeeded()
         }
+
+        let degradedExportURL = root.appendingPathComponent("exports/diag-degraded.json", isDirectory: false)
+        _ = try logger.exportSanitizedDiagnosticArchive(to: degradedExportURL)
+        let degradedArchive = try ActionPlan.makeJSONDecoder().decode(
+            SanitizedDiagnosticArchive.self,
+            from: try Data(contentsOf: degradedExportURL)
+        )
+        #expect(degradedArchive.mcpAuditTail.isEmpty)
+        #expect(degradedArchive.mcpAuditCollectionNote?.contains("MCP audit log unavailable") == true)
     }
 }
 
@@ -517,7 +663,7 @@ struct StructuredPipeRunnerTests {
         }
     }
 
-    @Test("accepts configured non-zero exit codes and redacts secrets on command failure")
+    @Test("accepts configured non-zero exit codes and redacts ANSI-wrapped stderr and per-argument secrets")
     func acceptedExitCodesAndFailureRedaction() async throws {
         let root = try makeIsolatedTempDir(prefix: "pipe-exit")
         defer { try? FileManager.default.removeItem(at: root) }
@@ -546,12 +692,18 @@ struct StructuredPipeRunnerTests {
         #expect(tolerated.exitCode == 1)
         #expect(tolerated.stdoutString == #"{"ok":false,"findings":[]}"#)
 
-        // Exit code 2 rejected with redacted command & stderr.
+        // Exit code 2 rejected: ANSI-prefixed token in stderr AND space-containing env/Bearer args must be fully redacted (#2, #3).
+        let ansiStderr = "failed \u{1B}[31mghp_ansiLeaked123\u{1B}[0m proxy http://user:topsecret@127.0.0.1:7890"
         do {
             _ = try await runner.run(
                 CommandSpec(
                     executablePath: scriptURL.path,
-                    arguments: ["2", "failed proxy http://user:topsecret@127.0.0.1:7890 ghp_leaked123"]
+                    arguments: [
+                        "2",
+                        ansiStderr,
+                        "GITHUB_TOKEN=dummy secret suffix",
+                        "Authorization: Bearer bearer secret tail",
+                    ]
                 )
             )
             Issue.record("Expected RackError.commandFailed for exit code 2")
@@ -562,10 +714,16 @@ struct StructuredPipeRunnerTests {
             }
             #expect(exitCode == 2)
             #expect(!command.contains("topsecret"))
-            #expect(!command.contains("ghp_leaked123"))
+            #expect(!command.contains("ghp_ansiLeaked123"))
+            #expect(!command.contains("dummy"))
+            #expect(!command.contains("secret suffix"))
+            #expect(!command.contains("secret tail"))
+            #expect(command.contains("GITHUB_TOKEN=[REDACTED]"))
+            #expect(command.contains("Authorization: Bearer [REDACTED]"))
             #expect(!stderrSummary.contains("topsecret"))
-            #expect(!stderrSummary.contains("ghp_leaked123"))
+            #expect(!stderrSummary.contains("ghp_ansiLeaked123"))
             #expect(stderrSummary.contains("http://***:***@127.0.0.1:7890"))
+            #expect(stderrSummary.contains("[REDACTED]"))
         }
 
         // Empty stderr non-zero exit produces fallback message.
@@ -582,16 +740,18 @@ struct StructuredPipeRunnerTests {
         }
     }
 
-    @Test("injects Homebrew guard ENV variables, PATH prefix, working directory, and validates specs")
+    @Test("injects Homebrew guard ENV variables, deterministic PATH prefix, working directory, and validates specs")
     func envInjectionAndSpecValidation() async throws {
         let root = try makeIsolatedTempDir(prefix: "pipe-env")
         defer { try? FileManager.default.removeItem(at: root) }
         let paths = AppPaths.isolated(root: root)
         let cid = UUID()
+        // Deterministic inheritedEnvironment so PATH ordering never depends on host runner environment (#20).
         let runner = StructuredPipeRunner(
             processRole: .mcp,
             paths: paths,
-            correlationID: cid
+            correlationID: cid,
+            inheritedEnvironment: ["PATH": "/usr/bin:/bin"]
         )
 
         // Attempt to override HOMEBREW_NO_SUDO must be blocked for .mcp / non-interactive runner.
@@ -618,8 +778,8 @@ struct StructuredPipeRunnerTests {
         #expect(envLines["HOMEBREW_NO_AUTO_UPDATE"] == "1")
         #expect(envLines["HOMEBREW_LOCK_CONTEXT"]?.contains("CmdRack(mcp,") == true)
         #expect(envLines["HOMEBREW_LOCK_CONTEXT"]?.contains(cid.uuidString.lowercased()) == true)
-        let expectedBinPrefix = "\(paths.homebrewPrefixURL.path)/bin:\(paths.homebrewPrefixURL.path)/sbin"
-        #expect(envLines["PATH"]?.hasPrefix(expectedBinPrefix) == true)
+        let expectedPath = "\(paths.homebrewPrefixURL.path)/bin:\(paths.homebrewPrefixURL.path)/sbin:/usr/bin:/bin"
+        #expect(envLines["PATH"] == expectedPath)
 
         // Working directory verification.
         let pwdResult = try await runner.run(
@@ -643,7 +803,7 @@ struct StructuredPipeRunnerTests {
         }
     }
 
-    @Test("timeout triggers process-group teardown leaving zero orphan grandchildren")
+    @Test("timeout triggers process-group teardown leaving zero orphan grandchildren even when leader exits on SIGINT")
     func timeoutProcessGroupTeardownZeroOrphans() async throws {
         #expect(StructuredPipeRunner.defaultInterruptGracePeriod == .seconds(2))
         #expect(StructuredPipeRunner.defaultTerminateGracePeriod == .seconds(3))
@@ -667,27 +827,37 @@ struct StructuredPipeRunnerTests {
             #expect(stderrSummary.contains("timed out"))
         }
 
-        // 2. Process tree where parent traps SIGINT and spawns a grandchild sleep:
-        //    verifies escalation to process-group SIGTERM leaves zero orphan grandchildren.
+        // 2. Regression for #1 & #26: leader exits immediately on SIGINT while a same-group grandchild
+        //    traps SIGINT (reproducing swift-subprocess's early teardown stop); residual group cleanup
+        //    must escalate SIGTERM to `-pgid` and terminate the grandchild with zero orphans.
         let pidFile = root.appendingPathComponent("grandchild.pid")
-        let treeScript = root.appendingPathComponent("spawn_tree.sh")
-        let script = """
+        let grandchildScript = root.appendingPathComponent("grandchild.sh")
+        let grandchildBody = """
             #!/bin/sh
             trap '' INT
-            /bin/sleep 60 &
+            exec /bin/sleep 60
+            """
+        try Data(grandchildBody.utf8).write(to: grandchildScript)
+        try UnsafeDarwinBridge.setPermissionsOrThrow(0o700, atPath: grandchildScript.path)
+
+        let leaderScript = root.appendingPathComponent("leader_dies_on_int.sh")
+        let leaderBody = """
+            #!/bin/sh
+            "$2" &
             CHILD_PID=$!
             printf '%s' "$CHILD_PID" > "$1.tmp"
             /bin/mv "$1.tmp" "$1"
+            trap 'exit 130' INT
             wait "$CHILD_PID"
             """
-        try Data(script.utf8).write(to: treeScript)
-        try UnsafeDarwinBridge.setPermissionsOrThrow(0o700, atPath: treeScript.path)
+        try Data(leaderBody.utf8).write(to: leaderScript)
+        try UnsafeDarwinBridge.setPermissionsOrThrow(0o700, atPath: leaderScript.path)
 
         let fastTeardownRunner = StructuredPipeRunner(
             processRole: .gui,
             paths: .isolated(root: root),
-            interruptGracePeriod: .milliseconds(150),
-            terminateGracePeriod: .milliseconds(250)
+            interruptGracePeriod: .milliseconds(120),
+            terminateGracePeriod: .milliseconds(300)
         )
 
         var recordedGrandchildPID: pid_t?
@@ -697,12 +867,14 @@ struct StructuredPipeRunnerTests {
             }
         }
 
+        // Generous timeout (1,200 ms) prevents flakiness under heavy parallel CI load (#26)
+        // while still guaranteeing pidFile is written well before timeout fires.
         do {
             _ = try await fastTeardownRunner.run(
                 CommandSpec(
-                    executablePath: treeScript.path,
-                    arguments: [pidFile.path],
-                    timeout: .milliseconds(350)
+                    executablePath: leaderScript.path,
+                    arguments: [pidFile.path, grandchildScript.path],
+                    timeout: .milliseconds(1_200)
                 )
             )
             Issue.record("Expected timeout error for process tree")
@@ -718,16 +890,16 @@ struct StructuredPipeRunnerTests {
         let grandchildPID = try #require(pid_t(pidText))
         recordedGrandchildPID = grandchildPID
 
-        // Poll briefly for kernel process table cleanup (typically immediate after SIGTERM).
+        // Poll briefly for kernel process table cleanup.
         var isGone = false
-        for _ in 0..<20 {
+        for _ in 0..<25 {
             if Darwin.kill(grandchildPID, 0) != 0, Darwin.errno == ESRCH {
                 isGone = true
                 break
             }
             try await Task.sleep(for: .milliseconds(25))
         }
-        #expect(isGone, "Grandchild PID \(grandchildPID) survived process-group teardown")
+        #expect(isGone, "Grandchild PID \(grandchildPID) survived process-group teardown after leader exited on SIGINT")
     }
 
     @Test("task cancellation terminates subprocess and InteractiveCommandRunning contract works")
@@ -815,7 +987,9 @@ struct EphemeralHTTPFetcherTests {
         #expect(dict?[kCFNetworkProxiesHTTPSPort as String] as? Int == 443)
         #expect(
             dict?[kCFNetworkProxiesExceptionsList as String] as? [String] == [
-                "localhost", "127.0.0.1", ".corp.internal",
+                "localhost",
+                "127.0.0.1",
+                ".corp.internal",
             ]
         )
 
@@ -861,7 +1035,7 @@ struct EphemeralHTTPFetcherTests {
                         httpVersion: "HTTP/1.1",
                         headerFields: ["ETag": "\"v1\""]
                     )!
-                    return (response, [])
+                    return .immediate(response, [])
                 }
                 let response = HTTPURLResponse(
                     url: url,
@@ -869,7 +1043,7 @@ struct EphemeralHTTPFetcherTests {
                     httpVersion: "HTTP/1.1",
                     headerFields: ["ETag": "\"v1\"", "X-Custom": "ok"]
                 )!
-                return (response, [Data("{\"items\":[1,2,3]}".utf8)])
+                return .immediate(response, [Data("{\"items\":[1,2,3]}".utf8)])
             case "/rate-429":
                 let response = HTTPURLResponse(
                     url: url,
@@ -877,7 +1051,7 @@ struct EphemeralHTTPFetcherTests {
                     httpVersion: "HTTP/1.1",
                     headerFields: ["Retry-After": "42"]
                 )!
-                return (response, [])
+                return .immediate(response, [])
             case "/rate-403":
                 let response = HTTPURLResponse(
                     url: url,
@@ -885,7 +1059,7 @@ struct EphemeralHTTPFetcherTests {
                     httpVersion: "HTTP/1.1",
                     headerFields: ["X-RateLimit-Remaining": "0"]
                 )!
-                return (response, [])
+                return .immediate(response, [])
             case "/server-500":
                 let response = HTTPURLResponse(
                     url: url,
@@ -893,7 +1067,7 @@ struct EphemeralHTTPFetcherTests {
                     httpVersion: "HTTP/1.1",
                     headerFields: nil
                 )!
-                return (response, [])
+                return .immediate(response, [])
             default:
                 throw URLError(.timedOut)
             }
@@ -960,8 +1134,8 @@ struct EphemeralHTTPFetcherTests {
         }
     }
 
-    @Test("streaming download reports progress, checks disk space, enforces 0600, and rejects symlinks")
-    func streamingDownloadProgressAndDiskChecks() async throws {
+    @Test("streaming download reports progress, avoids same-volume double-count, stages safely, and cancels cleanly")
+    func streamingDownloadProgressDiskChecksAndCancellation() async throws {
         let root = try makeIsolatedTempDir(prefix: "http-dl")
         defer { try? FileManager.default.removeItem(at: root) }
 
@@ -971,10 +1145,12 @@ struct EphemeralHTTPFetcherTests {
         let chunk1 = Data(repeating: 0x41, count: 16_384)
         let chunk2 = Data(repeating: 0x42, count: 16_384)
         let totalSize = chunk1.count + chunk2.count
+        let slowStartedGate = AsyncGate()
 
         MockHTTPProtocol.register(host: host) { request in
             let url = request.url!
-            if url.path == "/pkg.bin" {
+            switch url.path {
+            case "/pkg.bin":
                 let response = HTTPURLResponse(
                     url: url,
                     statusCode: 200,
@@ -984,15 +1160,49 @@ struct EphemeralHTTPFetcherTests {
                         "ETag": "\"pkg-etag\"",
                     ]
                 )!
-                return (response, [chunk1, chunk2])
+                return .immediate(response, [chunk1, chunk2])
+            case "/single-chunk.bin":
+                let response = HTTPURLResponse(
+                    url: url,
+                    statusCode: 200,
+                    httpVersion: "HTTP/1.1",
+                    headerFields: [
+                        "Content-Length": "\(chunk1.count)",
+                        "ETag": "\"single-etag\"",
+                    ]
+                )!
+                return .immediate(response, [chunk1])
+            case "/partial-oversized.bin":
+                let response = HTTPURLResponse(
+                    url: url,
+                    statusCode: 200,
+                    httpVersion: "HTTP/1.1",
+                    headerFields: [
+                        "Content-Length": "1000000"
+                    ]
+                )!
+                return .holdUntilCancelled(response, [chunk1]) {}
+            case "/slow.bin":
+                let response = HTTPURLResponse(
+                    url: url,
+                    statusCode: 200,
+                    httpVersion: "HTTP/1.1",
+                    headerFields: [
+                        "Content-Length": "\(totalSize)"
+                    ]
+                )!
+                return .holdUntilCancelled(response, [chunk1]) {
+                    Task { await slowStartedGate.open() }
+                }
+            default:
+                let response = HTTPURLResponse(
+                    url: url,
+                    statusCode: 404,
+                    httpVersion: "HTTP/1.1",
+                    headerFields: nil
+                )!
+                return .immediate(response, [])
             }
-            let response = HTTPURLResponse(
-                url: url,
-                statusCode: 404,
-                httpVersion: "HTTP/1.1",
-                headerFields: nil
-            )!
-            return (response, [])
         }
 
         // 1. Successful multi-chunk streaming download with real default disk space check.
@@ -1027,18 +1237,30 @@ struct EphemeralHTTPFetcherTests {
         #expect(events.last?.bytesWritten == Int64(totalSize))
         #expect(events.last?.fractionCompleted == 1.0)
 
-        // Re-downloading over an existing file atomically replaces it.
+        // Re-downloading over an existing file atomically replaces it via destination-volume staging (#6).
         let overwriteResult = try await fetcher.download(url: pkgURL, to: destURL)
         #expect(overwriteResult.bytesWritten == Int64(totalSize))
+        #expect(UnsafeDarwinBridge.inspectPath(destURL.path).permissions == 0o600)
 
-        // 2. Pre-flight insufficient disk space fails BEFORE hitting network.
-        let lowDiskFetcher = EphemeralHTTPFetcher(
+        // 2. Same-volume download avoids double-counting already-written bytes (#5):
+        //    single-chunk 16 KB download has 0 remaining bytes when didWriteData fires -> succeeds even with 1 KB free.
+        let tightSameVolFetcher = EphemeralHTTPFetcher(
             configurationMutator: { $0.protocolClasses = [MockHTTPProtocol.self] },
             diskSpaceChecker: { _ in 1_024 }
         )
+        let singleChunkURL = try #require(URL(string: "https://\(host)/single-chunk.bin"))
+        let tightDest = root.appendingPathComponent("downloads/single-chunk.pkg")
+        let tightResult = try await tightSameVolFetcher.download(
+            url: singleChunkURL,
+            to: tightDest,
+            minimumRequiredBytes: nil
+        )
+        #expect(tightResult.bytesWritten == Int64(chunk1.count))
+
+        // 3. Pre-flight insufficient disk space fails BEFORE hitting network.
         let preflightDest = root.appendingPathComponent("downloads/too-big.pkg")
         await #expect(throws: RackError.self) {
-            _ = try await lowDiskFetcher.download(
+            _ = try await tightSameVolFetcher.download(
                 url: pkgURL,
                 to: preflightDest,
                 minimumRequiredBytes: 100_000
@@ -1046,22 +1268,23 @@ struct EphemeralHTTPFetcherTests {
         }
         #expect(!FileManager.default.fileExists(atPath: preflightDest.path))
 
-        // 3. Mid-stream Content-Length disk space check rejects oversized response.
+        // 4. Mid-stream Content-Length disk space check rejects oversized remaining download (983 KB remaining > 1 KB free).
+        let partialOversizedURL = try #require(URL(string: "https://\(host)/partial-oversized.bin"))
         await #expect(throws: RackError.self) {
-            _ = try await lowDiskFetcher.download(
-                url: pkgURL,
+            _ = try await tightSameVolFetcher.download(
+                url: partialOversizedURL,
                 to: preflightDest,
                 minimumRequiredBytes: nil
             )
         }
 
-        // 4. Non-2xx status fails cleanly.
+        // 5. Non-2xx status fails cleanly.
         let missingURL = try #require(URL(string: "https://\(host)/missing"))
         await #expect(throws: RackError.self) {
             _ = try await fetcher.download(url: missingURL, to: root.appendingPathComponent("downloads/missing.pkg"))
         }
 
-        // 5. Symlink destination rejected with configSymlinkDetected.
+        // 6. Symlink destination rejected with configSymlinkDetected.
         let symlinkDest = root.appendingPathComponent("downloads/link.pkg")
         try FileManager.default.createSymbolicLink(at: symlinkDest, withDestinationURL: destURL)
         do {
@@ -1074,7 +1297,7 @@ struct EphemeralHTTPFetcherTests {
             }
         }
 
-        // 6. Disk space checker error propagates cleanly and task cancellation aborts download.
+        // 7. Disk space checker error propagates cleanly.
         let failingDiskFetcher = EphemeralHTTPFetcher(
             configurationMutator: { $0.protocolClasses = [MockHTTPProtocol.self] },
             diskSpaceChecker: { _ in throw URLError(.cannotOpenFile) }
@@ -1094,14 +1317,20 @@ struct EphemeralHTTPFetcherTests {
             )
         }
 
+        // 8. In-flight download cancellation (#7, #21): hold download open until cancelled,
+        //    then assert RackError is thrown AND destination file is NOT created.
+        let slowURL = try #require(URL(string: "https://\(host)/slow.bin"))
+        let cancelledDest = root.appendingPathComponent("downloads/cancelled.pkg")
         let cancelledTask = Task { () throws -> HTTPDownloadResult in
-            try await fetcher.download(
-                url: pkgURL,
-                to: root.appendingPathComponent("downloads/cancelled.pkg")
-            )
+            try await fetcher.download(url: slowURL, to: cancelledDest)
         }
+        await slowStartedGate.wait()
         cancelledTask.cancel()
-        _ = try? await cancelledTask.value
+
+        await #expect(throws: RackError.self) {
+            _ = try await cancelledTask.value
+        }
+        #expect(!FileManager.default.fileExists(atPath: cancelledDest.path))
     }
 }
 
@@ -1109,7 +1338,7 @@ struct EphemeralHTTPFetcherTests {
 
 @Suite("RackEventBus & EngineCoordinator")
 struct EventBusAndCoordinatorTests {
-    @Test("RackEventBus broadcasts to multiple subscribers and cleans up on cancellation")
+    @Test("RackEventBus broadcasts all events to multiple subscribers and cleans up on exit and cancellation")
     func eventBusMultiSubscriberAndCleanup() async throws {
         let bus = RackEventBus()
         let now = Date()
@@ -1125,39 +1354,52 @@ struct EventBusAndCoordinatorTests {
             .networkStatusChanged(isOnline: false, timestamp: now),
         ]
 
-        // Subscriber A reads all events and exits its scope (deallocating AsyncStream).
-        let readerA = Task { () -> [RackDomainEvent] in
-            let streamA = await bus.subscribe()
-            var received: [RackDomainEvent] = []
-            for await event in streamA {
-                received.append(event)
-                if received.count == expectedEvents.count {
-                    break
+        // Subscribe synchronously BEFORE spawning readers or publishing so zero events can be missed (#22).
+        // Pass streams into isolated reader tasks via moving local bindings out of this function scope.
+        let readerBReceivedAll = AsyncGate()
+
+        func spawnAutoExitingReader(stream: AsyncStream<RackDomainEvent>, targetCount: Int)
+            -> Task<[RackDomainEvent], Never>
+        {
+            Task {
+                var received: [RackDomainEvent] = []
+                for await event in stream {
+                    received.append(event)
+                    if received.count == targetCount {
+                        break
+                    }
                 }
+                return received
             }
-            return received
         }
 
-        // Subscriber B stays suspended awaiting events until explicitly cancelled.
-        let readerB = Task { () -> [RackDomainEvent] in
-            let streamB = await bus.subscribe()
-            var received: [RackDomainEvent] = []
-            for await event in streamB {
-                received.append(event)
+        func spawnCancellableReader(stream: AsyncStream<RackDomainEvent>, targetCount: Int, gate: AsyncGate)
+            -> Task<[RackDomainEvent], Never>
+        {
+            Task {
+                var received: [RackDomainEvent] = []
+                for await event in stream {
+                    received.append(event)
+                    if received.count == targetCount {
+                        await gate.open()
+                    }
+                }
+                return received
             }
-            return received
         }
 
-        // Wait for both subscribers to register before publishing.
-        var bothSubscribed = false
-        for _ in 0..<40 {
-            if await bus.subscriberCount == 2 {
-                bothSubscribed = true
-                break
-            }
-            try await Task.sleep(for: .milliseconds(10))
+        let readerA = spawnAutoExitingReader(stream: await bus.subscribe(), targetCount: expectedEvents.count)
+        let readerB = spawnCancellableReader(
+            stream: await bus.subscribe(),
+            targetCount: expectedEvents.count,
+            gate: readerBReceivedAll
+        )
+        defer {
+            readerA.cancel()
+            readerB.cancel()
         }
-        #expect(bothSubscribed)
+
+        #expect(await bus.subscriberCount == 2)
 
         for event in expectedEvents {
             await bus.publish(event)
@@ -1166,10 +1408,11 @@ struct EventBusAndCoordinatorTests {
         let gotA = await readerA.value
         #expect(gotA == expectedEvents)
 
-        // Cancel subscriber B while suspended on the stream.
+        // Wait deterministically for subscriber B to receive ALL expected events BEFORE cancelling (#23).
+        await readerBReceivedAll.wait()
         readerB.cancel()
         let gotB = await readerB.value
-        #expect(gotB.count <= expectedEvents.count)
+        #expect(gotB == expectedEvents)
 
         // Both subscribers should be cleaned up automatically via onTermination.
         var cleanedUp = false
@@ -1195,7 +1438,8 @@ struct EventBusAndCoordinatorTests {
         #expect(cCount == 0)
     }
 
-    @Test("EngineCoordinator enforces per-engine mutex, allows cross-engine parallelism, and broadcasts lifecycle")
+    @Test(
+        "EngineCoordinator enforces per-engine mutex, serializes FIFO broadcasts, and allows cross-engine parallelism")
     func coordinatorMutexLifecycleAndConcurrency() async throws {
         let bus = RackEventBus()
         let coordinator = EngineCoordinator(eventBus: bus)
@@ -1206,15 +1450,16 @@ struct EventBusAndCoordinatorTests {
             for await event in eventStream {
                 if case let .activeTaskChanged(snapshot) = event {
                     snapshots.append(snapshot)
-                    if snapshots.count == 4 {
-                        break
-                    }
                 }
             }
             return snapshots
         }
+        defer { collector.cancel() }
 
-        // Hold .brew lock while testing concurrent rejection on .brew AND parallel success on .vfox.
+        // Gate brewTask on explicit signals instead of wall-clock sleeps so contention never races (#24).
+        let brewEnteredGate = AsyncGate()
+        let brewReleaseGate = AsyncGate()
+
         let brewTask = Task { () throws -> String in
             try await coordinator.runExclusive(
                 engine: .brew,
@@ -1223,21 +1468,18 @@ struct EventBusAndCoordinatorTests {
                 requiresElevation: false
             ) { snapshot in
                 #expect(snapshot.engine == .brew)
-                try? await Task.sleep(for: .milliseconds(120))
+                await brewEnteredGate.open()
+                await brewReleaseGate.wait()
                 return "brew-ok"
             }
         }
-
-        // Wait until .brew task has acquired its slot.
-        var brewAcquired = false
-        for _ in 0..<40 {
-            if await coordinator.activeTask(for: .brew) != nil {
-                brewAcquired = true
-                break
-            }
-            try await Task.sleep(for: .milliseconds(10))
+        defer {
+            brewTask.cancel()
+            Task { await brewReleaseGate.open() }
         }
-        #expect(brewAcquired)
+
+        await brewEnteredGate.wait()
+        #expect(await coordinator.activeTask(for: .brew)?.title == "Install ripgrep")
         #expect(await coordinator.hasAnyActiveTask == true)
 
         // Concurrent write on .brew must throw RackError.engineBusy.
@@ -1256,15 +1498,19 @@ struct EventBusAndCoordinatorTests {
         }
         #expect(vfoxResult == "vfox-ok")
 
+        await brewReleaseGate.open()
         let brewResult = try await brewTask.value
         #expect(brewResult == "brew-ok")
         #expect(await coordinator.hasAnyActiveTask == false)
         #expect(await coordinator.allActiveTasks().isEmpty)
 
+        // Close bus stream BEFORE awaiting collector so any missing notification fails cleanly instead of hanging (#25).
+        await bus.finishAll()
         let lifecycleEvents = await collector.value
         #expect(lifecycleEvents.count == 4)
         #expect(lifecycleEvents.first??.title == "Install ripgrep")
-        #expect(lifecycleEvents.last! == nil)
+        let finalEvent = try #require(lifecycleEvents.last)
+        #expect(finalEvent == nil)
 
         // Error inside operation must still release the engine lock cleanly.
         await #expect(throws: RackError.self) {
@@ -1282,9 +1528,22 @@ struct EventBusAndCoordinatorTests {
         #expect(await coordinator.activeTask(for: .vfox) == nil)
     }
 
-    @Test("EngineCoordinator stress test under parallel task contention (TSan)")
+    @Test("EngineCoordinator stress test under parallel task contention and FIFO broadcast serialization (TSan)")
     func coordinatorContentionStressTest() async {
-        let coordinator = EngineCoordinator()
+        let bus = RackEventBus()
+        let coordinator = EngineCoordinator(eventBus: bus)
+        let stream = await bus.subscribe(bufferingPolicy: .unbounded)
+        let collector = Task { () -> [ActiveTaskSnapshot?] in
+            var events: [ActiveTaskSnapshot?] = []
+            for await event in stream {
+                if case let .activeTaskChanged(snapshot) = event {
+                    events.append(snapshot)
+                }
+            }
+            return events
+        }
+        defer { collector.cancel() }
+
         let activeCounter = OSAllocatedUnfairLock(
             initialState: (current: 0, maxObserved: 0, successes: 0, busyCount: 0))
 
@@ -1297,7 +1556,7 @@ struct EventBusAndCoordinatorTests {
                                 state.current += 1
                                 state.maxObserved = max(state.maxObserved, state.current)
                             }
-                            try? await Task.sleep(for: .milliseconds(10))
+                            try? await Task.sleep(for: .milliseconds(5))
                             activeCounter.withLock { state in
                                 state.current -= 1
                                 state.successes += 1
@@ -1312,11 +1571,19 @@ struct EventBusAndCoordinatorTests {
             }
         }
 
+        await bus.finishAll()
+        let events = await collector.value
         let summary = activeCounter.withLock { $0 }
         #expect(summary.maxObserved == 1)
         #expect(summary.current == 0)
         #expect(summary.successes >= 1)
         #expect(summary.successes + summary.busyCount == 24)
         #expect(await coordinator.hasAnyActiveTask == false)
+        // Every succeeded single-engine task must emit a strictly alternating [non-nil, nil] pair (#4).
+        #expect(events.count == summary.successes * 2)
+        for index in stride(from: 0, to: events.count, by: 2) {
+            #expect(events[index] != nil)
+            #expect(events[index + 1] == nil)
+        }
     }
 }

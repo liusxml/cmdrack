@@ -1,5 +1,7 @@
+import Darwin
 public import Foundation
 import OSLog
+import System
 import os
 
 public enum DiagnosticLogLevel: String, Codable, Sendable, Equatable, CaseIterable {
@@ -40,6 +42,7 @@ public struct SanitizedDiagnosticArchive: Codable, Sendable, Equatable {
     public let osLogCollectionNote: String?
     public let mcpAuditTail: [MCPLogEntry]
     public let additionalSummaries: [String: String]
+    public let mcpAuditCollectionNote: String?
 
     public enum CodingKeys: String, CodingKey {
         case schemaVersion = "schema_version"
@@ -52,6 +55,7 @@ public struct SanitizedDiagnosticArchive: Codable, Sendable, Equatable {
         case osLogCollectionNote = "os_log_collection_note"
         case mcpAuditTail = "mcp_audit_tail"
         case additionalSummaries = "additional_summaries"
+        case mcpAuditCollectionNote = "mcp_audit_collection_note"
     }
 
     public init(
@@ -64,7 +68,8 @@ public struct SanitizedDiagnosticArchive: Codable, Sendable, Equatable {
         osLogEntries: [ExportedOSLogEntry],
         osLogCollectionNote: String? = nil,
         mcpAuditTail: [MCPLogEntry],
-        additionalSummaries: [String: String]
+        additionalSummaries: [String: String],
+        mcpAuditCollectionNote: String? = nil
     ) {
         self.schemaVersion = schemaVersion
         self.generatedAt = generatedAt
@@ -76,6 +81,7 @@ public struct SanitizedDiagnosticArchive: Codable, Sendable, Equatable {
         self.osLogCollectionNote = osLogCollectionNote
         self.mcpAuditTail = mcpAuditTail
         self.additionalSummaries = additionalSummaries
+        self.mcpAuditCollectionNote = mcpAuditCollectionNote
     }
 }
 
@@ -87,6 +93,7 @@ public struct DiagnosticsLogger: Sendable {
     public static let maxAuditLogFileBytes = 5 * 1024 * 1024
     public static let defaultOSLogLookbackSeconds: TimeInterval = 3600
     public static let defaultMaxExportedOSLogEntries = 500
+    private static let auditLockFileName = ".mcp.jsonl.lock"
 
     public let processRole: ProcessRole
     public let correlationID: UUID
@@ -143,20 +150,21 @@ public struct DiagnosticsLogger: Sendable {
     }
 
     public func log(_ level: DiagnosticLogLevel, _ message: String) {
-        let payload = formatMessage(message)
+        let cid = correlationID.uuidString.lowercased()
+        let sanitized = CredentialRedactor.redact(message)
         switch level {
         case .debug:
-            logger.debug("\(payload, privacy: .public)")
+            logger.debug("[correlation_id=\(cid, privacy: .public)] \(sanitized, privacy: .private)")
         case .info:
-            logger.info("\(payload, privacy: .public)")
+            logger.info("[correlation_id=\(cid, privacy: .public)] \(sanitized, privacy: .private)")
         case .notice:
-            logger.notice("\(payload, privacy: .public)")
+            logger.notice("[correlation_id=\(cid, privacy: .public)] \(sanitized, privacy: .private)")
         case .warning:
-            logger.warning("\(payload, privacy: .public)")
+            logger.warning("[correlation_id=\(cid, privacy: .public)] \(sanitized, privacy: .private)")
         case .error:
-            logger.error("\(payload, privacy: .public)")
+            logger.error("[correlation_id=\(cid, privacy: .public)] \(sanitized, privacy: .private)")
         case .fault:
-            logger.fault("\(payload, privacy: .public)")
+            logger.fault("[correlation_id=\(cid, privacy: .public)] \(sanitized, privacy: .private)")
         }
     }
 
@@ -187,22 +195,246 @@ public struct DiagnosticsLogger: Sendable {
     // MARK: - MCP JSONL Audit Log
 
     /// Appends a single redacted `< 4 KB` JSONL audit entry to `paths.mcpLogFileURL` (`0o600`),
-    /// creating `paths.logsDirURL` (`0o700`) if missing and rotating when file size exceeds `maxAuditFileBytes`.
+    /// validating/encoding before touching disk, serializing rotate + append under a sidecar `flock`,
+    /// repairing missing trailing LF, and enforcing `0o700` dir / `0o600` file permissions.
     public func appendMCPAuditEntry(_ entry: MCPLogEntry) throws(RackError) {
-        try ensureSecureLogsDirectory()
-        try rotateMCPAuditLogIfNeeded()
-
         let lineData = try Self.encodeRedactedAuditLine(entry, maxBytes: Self.maxAuditEntryBytes)
-        try UnsafeDarwinBridge.appendBytesAtomically(
-            lineData,
-            toPath: paths.mcpLogFileURL.path,
-            permissions: 0o600
-        )
+        try ensureSecureLogsDirectory()
+
+        try withAuditLogLock { () throws(RackError) in
+            try rotateMCPAuditLogLocked()
+
+            let logURL = paths.mcpLogFileURL
+            let status = UnsafeDarwinBridge.inspectPath(logURL.path)
+            if status.exists {
+                if status.isSymlink {
+                    let target = (try? UnsafeDarwinBridge.readSymlinkDestination(atPath: logURL.path)) ?? "<unknown>"
+                    throw .configSymlinkDetected(path: logURL.path, target: target)
+                }
+                if status.permissions != 0o600 {
+                    try UnsafeDarwinBridge.setPermissionsOrThrow(0o600, atPath: logURL.path)
+                }
+                if try needsLeadingNewlineSeparator(at: logURL) {
+                    try UnsafeDarwinBridge.appendBytesAtomically(
+                        Data([0x0A]),
+                        toPath: logURL.path,
+                        permissions: 0o600
+                    )
+                }
+            }
+
+            try UnsafeDarwinBridge.appendBytesAtomically(
+                lineData,
+                toPath: logURL.path,
+                permissions: 0o600
+            )
+        }
     }
 
     /// Rotates/truncates `paths.mcpLogFileURL` when its size exceeds `maxAuditFileBytes`,
-    /// retaining trailing complete JSONL entries atomically via `0o600` temp-file replacement.
+    /// retaining trailing complete JSONL entries atomically via `0o600` temp-file replacement
+    /// under the cross-process sidecar lock.
     public func rotateMCPAuditLogIfNeeded() throws(RackError) {
+        let logURL = paths.mcpLogFileURL
+        let status = UnsafeDarwinBridge.inspectPath(logURL.path)
+        guard status.exists else { return }
+
+        if status.isSymlink {
+            let target = (try? UnsafeDarwinBridge.readSymlinkDestination(atPath: logURL.path)) ?? "<unknown>"
+            throw .configSymlinkDetected(path: logURL.path, target: target)
+        }
+
+        try ensureSecureLogsDirectory()
+        try withAuditLogLock { () throws(RackError) in
+            try rotateMCPAuditLogLocked()
+        }
+    }
+
+    /// Reads up to `limit` trailing `MCPLogEntry` records from `paths.mcpLogFileURL`.
+    /// Splits strictly on LF (`0x0A`) bytes so literal `U+2028`/`U+2029` inside JSON strings stay intact.
+    /// Missing files return `[]`; malformed or truncated lines are skipped cleanly.
+    public func readMCPAuditEntries(limit: Int = 200) throws(RackError) -> [MCPLogEntry] {
+        guard limit > 0 else { return [] }
+
+        let logURL = paths.mcpLogFileURL
+        let status = UnsafeDarwinBridge.inspectPath(logURL.path)
+        guard status.exists else { return [] }
+
+        if status.isSymlink {
+            let target = (try? UnsafeDarwinBridge.readSymlinkDestination(atPath: logURL.path)) ?? "<unknown>"
+            throw .configSymlinkDetected(path: logURL.path, target: target)
+        }
+
+        let rawData: Data
+        do {
+            rawData = try Data(contentsOf: logURL)
+        } catch {
+            throw .ioError(path: logURL.path, detail: error.localizedDescription)
+        }
+
+        guard !rawData.isEmpty else { return [] }
+
+        let decoder = ActionPlan.makeJSONDecoder()
+        var parsed: [MCPLogEntry] = []
+
+        for rawLine in rawData.split(separator: 0x0A, omittingEmptySubsequences: true) {
+            let trimmed = Self.trimASCIIWhitespace(rawLine)
+            guard !trimmed.isEmpty else { continue }
+            if let entry = try? decoder.decode(MCPLogEntry.self, from: Data(trimmed)) {
+                parsed.append(entry)
+            }
+        }
+
+        if parsed.count <= limit {
+            return parsed
+        }
+        return Array(parsed.suffix(limit))
+    }
+
+    // MARK: - Diagnostic Archive Export
+
+    /// Exports recent process `OSLog` entries, redacted `mcp.jsonl` tail, and redacted
+    /// `additionalSummaries` (redacting both keys and values without silent collision drops)
+    /// to `destinationURL` atomically with `0o600` permissions.
+    @discardableResult
+    public func exportSanitizedDiagnosticArchive(
+        to destinationURL: URL,
+        additionalSummaries: [String: String] = [:],
+        lookbackSeconds: TimeInterval = DiagnosticsLogger.defaultOSLogLookbackSeconds,
+        mcpTailLimit: Int = 200
+    ) throws(RackError) -> URL {
+        let destStatus = UnsafeDarwinBridge.inspectPath(destinationURL.path)
+        if destStatus.exists, destStatus.isSymlink {
+            let target = (try? UnsafeDarwinBridge.readSymlinkDestination(atPath: destinationURL.path)) ?? "<unknown>"
+            throw .configSymlinkDetected(path: destinationURL.path, target: target)
+        }
+
+        let parentDir = destinationURL.deletingLastPathComponent()
+        do {
+            try FileManager.default.createDirectory(at: parentDir, withIntermediateDirectories: true)
+        } catch {
+            throw .ioError(path: parentDir.path, detail: error.localizedDescription)
+        }
+
+        let (osLogEntries, osLogNote) = Self.collectCurrentProcessOSLogs(
+            lookbackSeconds: lookbackSeconds,
+            maxEntries: Self.defaultMaxExportedOSLogEntries
+        )
+
+        let redactedMCPEntries: [MCPLogEntry]
+        let mcpAuditNote: String?
+        do {
+            let rawMCPEntries = try readMCPAuditEntries(limit: mcpTailLimit)
+            redactedMCPEntries = rawMCPEntries.map { Self.redactedEntry($0) }
+            mcpAuditNote = nil
+        } catch {
+            redactedMCPEntries = []
+            let detail = CredentialRedactor.redact(error.errorDescription ?? error.code)
+            mcpAuditNote = "MCP audit log unavailable: \(detail)"
+        }
+
+        let redactedSummaries = Self.redactSummaryDictionary(additionalSummaries)
+
+        let archive = SanitizedDiagnosticArchive(
+            processRole: processRole,
+            correlationID: correlationID,
+            subsystem: subsystem,
+            osLogEntries: osLogEntries,
+            osLogCollectionNote: osLogNote,
+            mcpAuditTail: redactedMCPEntries,
+            additionalSummaries: redactedSummaries,
+            mcpAuditCollectionNote: mcpAuditNote
+        )
+
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+
+        let payload: Data
+        do {
+            payload = try encoder.encode(archive)
+        } catch {
+            throw .jsonDecodeFailed(source: "SanitizedDiagnosticArchive", detail: error.localizedDescription)
+        }
+
+        try UnsafeDarwinBridge.createSecureFileAtomically(
+            atPath: destinationURL.path,
+            permissions: 0o600,
+            contents: payload
+        )
+        return destinationURL
+    }
+
+    // MARK: - Internal / Private Helpers
+
+    private func ensureSecureLogsDirectory() throws(RackError) {
+        let dirURL = paths.logsDirURL
+        let status = UnsafeDarwinBridge.inspectPath(dirURL.path)
+        if status.exists {
+            if status.isSymlink {
+                let target = (try? UnsafeDarwinBridge.readSymlinkDestination(atPath: dirURL.path)) ?? "<unknown>"
+                throw .configSymlinkDetected(path: dirURL.path, target: target)
+            }
+            let isDirectory: Bool
+            do {
+                isDirectory = try dirURL.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true
+            } catch {
+                throw .ioError(path: dirURL.path, detail: error.localizedDescription)
+            }
+            guard isDirectory else {
+                throw .ioError(path: dirURL.path, detail: "Expected a directory at logs path.")
+            }
+            if status.permissions != 0o700 {
+                try UnsafeDarwinBridge.setPermissionsOrThrow(0o700, atPath: dirURL.path)
+            }
+            return
+        }
+
+        do {
+            try FileManager.default.createDirectory(at: dirURL, withIntermediateDirectories: true)
+        } catch {
+            throw .ioError(path: dirURL.path, detail: error.localizedDescription)
+        }
+        try UnsafeDarwinBridge.setPermissionsOrThrow(0o700, atPath: dirURL.path)
+    }
+
+    private func withAuditLogLock<T>(_ body: () throws(RackError) -> T) throws(RackError) -> T {
+        let lockURL = paths.logsDirURL.appendingPathComponent(Self.auditLockFileName, isDirectory: false)
+        let lockStatus = UnsafeDarwinBridge.inspectPath(lockURL.path)
+        if lockStatus.exists, lockStatus.isSymlink {
+            let target = (try? UnsafeDarwinBridge.readSymlinkDestination(atPath: lockURL.path)) ?? "<unknown>"
+            throw .configSymlinkDetected(path: lockURL.path, target: target)
+        }
+
+        let fd: FileDescriptor
+        do {
+            // Atomically open and acquire a BSD exclusive advisory lock (`O_EXLOCK`, equivalent to
+            // `flock(fd, LOCK_EX)` on the open file description) with `EINTR` retry and zero `unsafe`.
+            let lockOptions: FileDescriptor.OpenOptions = [
+                .create,
+                .noFollow,
+                .closeOnExec,
+                FileDescriptor.OpenOptions(rawValue: Darwin.O_EXLOCK),
+            ]
+            fd = try FileDescriptor.open(
+                FilePath(lockURL.path),
+                .readWrite,
+                options: lockOptions,
+                permissions: [.ownerReadWrite],
+                retryOnInterrupt: true
+            )
+        } catch {
+            throw .ioError(path: lockURL.path, detail: error.localizedDescription)
+        }
+
+        defer {
+            try? fd.close()
+        }
+
+        return try body()
+    }
+
+    private func rotateMCPAuditLogLocked() throws(RackError) {
         let logURL = paths.mcpLogFileURL
         let status = UnsafeDarwinBridge.inspectPath(logURL.path)
         guard status.exists else { return }
@@ -239,133 +471,48 @@ public struct DiagnosticsLogger: Sendable {
         )
     }
 
-    /// Reads up to `limit` trailing `MCPLogEntry` records from `paths.mcpLogFileURL`.
-    /// Missing files return `[]`; malformed or truncated lines are skipped cleanly.
-    public func readMCPAuditEntries(limit: Int = 200) throws(RackError) -> [MCPLogEntry] {
-        guard limit > 0 else { return [] }
-
-        let logURL = paths.mcpLogFileURL
-        let status = UnsafeDarwinBridge.inspectPath(logURL.path)
-        guard status.exists else { return [] }
-
-        if status.isSymlink {
-            let target = (try? UnsafeDarwinBridge.readSymlinkDestination(atPath: logURL.path)) ?? "<unknown>"
-            throw .configSymlinkDetected(path: logURL.path, target: target)
-        }
-
-        let rawData: Data
+    private func needsLeadingNewlineSeparator(at logURL: URL) throws(RackError) -> Bool {
+        let attrs: [FileAttributeKey: Any]
         do {
-            rawData = try Data(contentsOf: logURL)
+            attrs = try FileManager.default.attributesOfItem(atPath: logURL.path)
         } catch {
             throw .ioError(path: logURL.path, detail: error.localizedDescription)
         }
 
-        guard !rawData.isEmpty else { return [] }
+        let fileSize = (attrs[.size] as? NSNumber)?.uint64Value ?? 0
+        guard fileSize > 0 else { return false }
 
-        let decoder = ActionPlan.makeJSONDecoder()
-        let content = String(decoding: rawData, as: UTF8.self)
-        var parsed: [MCPLogEntry] = []
-
-        for rawLine in content.split(whereSeparator: \.isNewline) {
-            let trimmed = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty else { continue }
-            if let entry = try? decoder.decode(MCPLogEntry.self, from: Data(trimmed.utf8)) {
-                parsed.append(entry)
+        do {
+            let handle = try FileHandle(forReadingFrom: logURL)
+            defer { try? handle.close() }
+            try handle.seek(toOffset: fileSize - 1)
+            guard let lastData = try handle.read(upToCount: 1), let lastByte = lastData.first else {
+                return false
             }
+            return lastByte != 0x0A
+        } catch {
+            throw .ioError(path: logURL.path, detail: error.localizedDescription)
         }
-
-        if parsed.count <= limit {
-            return parsed
-        }
-        return Array(parsed.suffix(limit))
     }
 
-    // MARK: - Diagnostic Archive Export
-
-    /// Exports recent process `OSLog` entries, redacted `mcp.jsonl` tail, and redacted
-    /// `additionalSummaries` to `destinationURL` atomically with `0o600` permissions.
-    @discardableResult
-    public func exportSanitizedDiagnosticArchive(
-        to destinationURL: URL,
-        additionalSummaries: [String: String] = [:],
-        lookbackSeconds: TimeInterval = DiagnosticsLogger.defaultOSLogLookbackSeconds,
-        mcpTailLimit: Int = 200
-    ) throws(RackError) -> URL {
-        let destStatus = UnsafeDarwinBridge.inspectPath(destinationURL.path)
-        if destStatus.exists, destStatus.isSymlink {
-            let target = (try? UnsafeDarwinBridge.readSymlinkDestination(atPath: destinationURL.path)) ?? "<unknown>"
-            throw .configSymlinkDetected(path: destinationURL.path, target: target)
-        }
-
-        let parentDir = destinationURL.deletingLastPathComponent()
-        do {
-            try FileManager.default.createDirectory(at: parentDir, withIntermediateDirectories: true)
-        } catch {
-            throw .ioError(path: parentDir.path, detail: error.localizedDescription)
-        }
-
-        let (osLogEntries, osLogNote) = Self.collectCurrentProcessOSLogs(
-            lookbackSeconds: lookbackSeconds,
-            maxEntries: Self.defaultMaxExportedOSLogEntries
-        )
-
-        let rawMCPEntries = (try? readMCPAuditEntries(limit: mcpTailLimit)) ?? []
-        let redactedMCPEntries = rawMCPEntries.map { Self.redactedEntry($0) }
-
-        var redactedSummaries: [String: String] = [:]
-        redactedSummaries.reserveCapacity(additionalSummaries.count)
-        for (key, value) in additionalSummaries {
-            redactedSummaries[key] = CredentialRedactor.redact(value)
-        }
-
-        let archive = SanitizedDiagnosticArchive(
-            processRole: processRole,
-            correlationID: correlationID,
-            subsystem: subsystem,
-            osLogEntries: osLogEntries,
-            osLogCollectionNote: osLogNote,
-            mcpAuditTail: redactedMCPEntries,
-            additionalSummaries: redactedSummaries
-        )
-
-        let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .iso8601
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-
-        let payload: Data
-        do {
-            payload = try encoder.encode(archive)
-        } catch {
-            throw .jsonDecodeFailed(source: "SanitizedDiagnosticArchive", detail: error.localizedDescription)
-        }
-
-        try UnsafeDarwinBridge.createSecureFileAtomically(
-            atPath: destinationURL.path,
-            permissions: 0o600,
-            contents: payload
-        )
-        return destinationURL
-    }
-
-    // MARK: - Internal / Private Helpers
-
-    private func ensureSecureLogsDirectory() throws(RackError) {
-        let dirURL = paths.logsDirURL
-        let status = UnsafeDarwinBridge.inspectPath(dirURL.path)
-        if status.exists {
-            if status.isSymlink {
-                let target = (try? UnsafeDarwinBridge.readSymlinkDestination(atPath: dirURL.path)) ?? "<unknown>"
-                throw .configSymlinkDetected(path: dirURL.path, target: target)
+    internal static func redactSummaryDictionary(_ summaries: [String: String]) -> [String: String] {
+        var result: [String: String] = [:]
+        result.reserveCapacity(summaries.count)
+        for key in summaries.keys.sorted() {
+            guard let value = summaries[key] else { continue }
+            let baseKey = CredentialRedactor.redact(key)
+            let redactedValue = CredentialRedactor.redact(value)
+            var targetKey = baseKey
+            if result[targetKey] != nil {
+                var suffix = 2
+                while result["\(baseKey) (\(suffix))"] != nil {
+                    suffix += 1
+                }
+                targetKey = "\(baseKey) (\(suffix))"
             }
-            return
+            result[targetKey] = redactedValue
         }
-
-        do {
-            try FileManager.default.createDirectory(at: dirURL, withIntermediateDirectories: true)
-        } catch {
-            throw .ioError(path: dirURL.path, detail: error.localizedDescription)
-        }
-        try UnsafeDarwinBridge.setPermissionsOrThrow(0o700, atPath: dirURL.path)
+        return result
     }
 
     internal static func redactedEntry(_ entry: MCPLogEntry, summaryOverride: String? = nil, truncated: Bool? = nil)
@@ -459,7 +606,10 @@ public struct DiagnosticsLogger: Sendable {
         guard data.count > maxBytes else { return data }
         guard maxBytes > 0 else { return Data() }
 
-        let tailStart = data.count - maxBytes
+        let tailStart = data.index(data.endIndex, offsetBy: -maxBytes)
+        if tailStart > data.startIndex, data[data.index(before: tailStart)] == 0x0A {
+            return Data(data[tailStart...])
+        }
         let tailSlice = data[tailStart...]
         guard let firstNewline = tailSlice.firstIndex(of: 0x0A) else {
             return Data()
@@ -469,6 +619,22 @@ public struct DiagnosticsLogger: Sendable {
             return Data()
         }
         return Data(data[nextIndex...])
+    }
+
+    private static func trimASCIIWhitespace(_ slice: Data.SubSequence) -> Data.SubSequence {
+        var start = slice.startIndex
+        var end = slice.endIndex
+        while start < end, isASCIIWhitespaceByte(slice[start]) {
+            start = slice.index(after: start)
+        }
+        while end > start, isASCIIWhitespaceByte(slice[slice.index(before: end)]) {
+            end = slice.index(before: end)
+        }
+        return slice[start..<end]
+    }
+
+    private static func isASCIIWhitespaceByte(_ byte: UInt8) -> Bool {
+        byte == 0x20 || byte == 0x09 || byte == 0x0D || byte == 0x0A
     }
 
     private static func collectCurrentProcessOSLogs(
