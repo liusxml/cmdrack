@@ -1,0 +1,23 @@
+# Sample developer Zsh configuration for offline CmdRack tests (no host user paths)
+# Commented lines must never trigger conflict or order warnings:
+# export NVM_DIR="$HOME/.nvm"
+# eval "$(/opt/homebrew/bin/brew shellenv)"
+
+export EDITOR='nvim'
+export VFOX_HOME='/opt/custom/vfox'
+export HOMEBREW_CASK_OPTS='--appdir=/Applications'
+export DYNAMIC_HOST="$(hostname)"
+export GITHUB_TOKEN=ghp_examplefixturetoken1234567890
+export PATH="$HOME/.local/bin:$PATH"
+
+# Legacy conflicting version managers
+export NVM_DIR="$HOME/.nvm"
+[ -s "$NVM_DIR/nvm.sh" ] && source "$NVM_DIR/nvm.sh"
+export PYENV_ROOT="$HOME/.pyenv"
+eval "$(pyenv init -)"
+
+# Intentionally reversed init order: vfox activated before brew shellenv
+eval "$(vfox activate zsh)"
+eval "$(/opt/homebrew/bin/brew shellenv)"
+
+alias gs='git status -sb'
