@@ -280,14 +280,14 @@ public struct AppPaths: Sendable, Equatable {
     // MARK: - Host App Bundle Resolution
 
     /// Resolves the enclosing `.app` bundle root from an executable path such as
-    /// `/Applications/CmdRack.app/Contents/MacOS/cmdrack` or `.../Contents/MacOS/CmdRack`.
+    /// `/Applications/CmdRack.app/Contents/Helpers/cmdrack` or `.../Contents/MacOS/CmdRack`.
     public static func resolveHostAppBundleURL(from executableURL: URL) -> URL? {
         let resolved = executableURL.resolvingSymlinksInPath().standardizedFileURL
-        let macOSDir = resolved.deletingLastPathComponent()
-        guard macOSDir.lastPathComponent == "MacOS" else {
+        let codeDir = resolved.deletingLastPathComponent()
+        guard codeDir.lastPathComponent == "MacOS" || codeDir.lastPathComponent == "Helpers" else {
             return nil
         }
-        let contentsDir = macOSDir.deletingLastPathComponent()
+        let contentsDir = codeDir.deletingLastPathComponent()
         guard contentsDir.lastPathComponent == "Contents" else {
             return nil
         }
@@ -296,6 +296,17 @@ public struct AppPaths: Sendable, Equatable {
             return nil
         }
         return bundleDir
+    }
+
+    /// Returns `<AppBundle>/Contents/Helpers/cmdrack`, placing the embedded CLI in `Contents/Helpers`
+    /// per Apple's *Placing content in a bundle* guidance to prevent APFS case-insensitive collisions
+    /// with `Contents/MacOS/CmdRack`.
+    public static func embeddedCLIExecutableURL(inAppBundle appBundleURL: URL) -> URL {
+        appBundleURL
+            .standardizedFileURL
+            .appendingPathComponent("Contents", isDirectory: true)
+            .appendingPathComponent("Helpers", isDirectory: true)
+            .appendingPathComponent("cmdrack", isDirectory: false)
     }
 
     /// Returns `true` only when `appBundleURL` resides directly under `/Applications/` or `~/Applications/`,

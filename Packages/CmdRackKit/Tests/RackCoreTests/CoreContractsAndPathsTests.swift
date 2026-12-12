@@ -312,13 +312,24 @@ struct CoreContractsAndPathsTests {
         let root = URL(fileURLWithPath: "/tmp/cmdrack-home", isDirectory: true)
         let paths = AppPaths.isolated(root: root)
 
-        let embeddedCLI = URL(fileURLWithPath: "/Applications/CmdRack.app/Contents/MacOS/cmdrack")
+        let embeddedCLI = URL(fileURLWithPath: "/Applications/CmdRack.app/Contents/Helpers/cmdrack")
         let resolvedBundle = AppPaths.resolveHostAppBundleURL(from: embeddedCLI)
         #expect(resolvedBundle?.path == "/Applications/CmdRack.app")
         #expect(resolvedBundle.map { paths.isSupportedAppInstallLocation($0) } == true)
+        #expect(
+            resolvedBundle.map { AppPaths.embeddedCLIExecutableURL(inAppBundle: $0).path }
+                == "/Applications/CmdRack.app/Contents/Helpers/cmdrack"
+        )
+
+        let guiExecutable = URL(fileURLWithPath: "/Applications/CmdRack.app/Contents/MacOS/CmdRack")
+        #expect(AppPaths.resolveHostAppBundleURL(from: guiExecutable)?.path == "/Applications/CmdRack.app")
 
         let userBundle = URL(fileURLWithPath: "/tmp/cmdrack-home/Applications/CmdRack.app")
         #expect(paths.isSupportedAppInstallLocation(userBundle) == true)
+        #expect(
+            AppPaths.embeddedCLIExecutableURL(inAppBundle: userBundle).path
+                == "/tmp/cmdrack-home/Applications/CmdRack.app/Contents/Helpers/cmdrack"
+        )
 
         let dmgBundle = URL(fileURLWithPath: "/Volumes/CmdRack/CmdRack.app")
         #expect(paths.isSupportedAppInstallLocation(dmgBundle) == false)
@@ -332,10 +343,10 @@ struct CoreContractsAndPathsTests {
         #expect(AppPaths.resolveHostAppBundleURL(from: randomCLI) == nil)
         #expect(
             AppPaths.resolveHostAppBundleURL(
-                from: URL(fileURLWithPath: "/Applications/CmdRack.app/Wrong/MacOS/cmdrack")) == nil)
+                from: URL(fileURLWithPath: "/Applications/CmdRack.app/Wrong/Helpers/cmdrack")) == nil)
         #expect(
             AppPaths.resolveHostAppBundleURL(
-                from: URL(fileURLWithPath: "/Applications/NotABundle/Contents/MacOS/cmdrack")) == nil)
+                from: URL(fileURLWithPath: "/Applications/NotABundle/Contents/Helpers/cmdrack")) == nil)
         #expect(paths.isSupportedAppInstallLocation(URL(fileURLWithPath: "/Applications/PlainFolder")) == false)
     }
 

@@ -15,12 +15,12 @@ struct AIClientConfigAdapterTests {
     @discardableResult
     private func createFakeCmdRackBundle(in applicationsDir: URL) throws -> (bundleURL: URL, cliURL: URL) {
         let bundleURL = applicationsDir.appendingPathComponent("CmdRack.app", isDirectory: true)
-        let macOSDir =
+        let helpersDir =
             bundleURL
             .appendingPathComponent("Contents", isDirectory: true)
-            .appendingPathComponent("MacOS", isDirectory: true)
-        try FileManager.default.createDirectory(at: macOSDir, withIntermediateDirectories: true)
-        let cliURL = macOSDir.appendingPathComponent("cmdrack", isDirectory: false)
+            .appendingPathComponent("Helpers", isDirectory: true)
+        try FileManager.default.createDirectory(at: helpersDir, withIntermediateDirectories: true)
+        let cliURL = helpersDir.appendingPathComponent("cmdrack", isDirectory: false)
         try Data("#!/bin/sh\nexit 0\n".utf8).write(to: cliURL)
         try UnsafeDarwinBridge.setPermissionsOrThrow(0o755, atPath: cliURL.path)
         return (bundleURL, cliURL)
@@ -46,7 +46,11 @@ struct AIClientConfigAdapterTests {
         #expect(derived.path == userBundle.resolvingSymlinksInPath().standardizedFileURL.path)
         #expect(
             AIClientConfigAdapter.embeddedCLIURL(forAppBundleURL: derived).path == derived.path
-                + "/Contents/MacOS/cmdrack")
+                + "/Contents/Helpers/cmdrack")
+
+        // GUI executable inside Contents/MacOS/CmdRack also resolves to the enclosing bundle.
+        let guiExecutable = URL(fileURLWithPath: "/Applications/CmdRack.app/Contents/MacOS/CmdRack")
+        #expect(try adapter.validateHostAppBundleURL(from: guiExecutable).path == "/Applications/CmdRack.app")
 
         // Reject DMG /Volumes/ mount.
         let dmgBundle = URL(fileURLWithPath: "/Volumes/CmdRack/CmdRack.app")
@@ -59,7 +63,7 @@ struct AIClientConfigAdapterTests {
 
         // Reject App Translocation path.
         let translocatedCLI = URL(
-            fileURLWithPath: "/private/var/folders/xx/AppTranslocation/UUID/d/CmdRack.app/Contents/MacOS/cmdrack"
+            fileURLWithPath: "/private/var/folders/xx/AppTranslocation/UUID/d/CmdRack.app/Contents/Helpers/cmdrack"
         )
         do {
             _ = try adapter.validateHostAppBundleURL(from: translocatedCLI)
@@ -106,7 +110,7 @@ struct AIClientConfigAdapterTests {
         let claudeDesktop = try adapter.generateClientSnippet(for: .claudeDesktop, appBundleURL: bundleURL)
         #expect(claudeDesktop.supportsAutomaticMerge == true)
         #expect(claudeDesktop.format == .json)
-        #expect(claudeDesktop.snippet.contains("/Applications/CmdRack.app/Contents/MacOS/cmdrack"))
+        #expect(claudeDesktop.snippet.contains("/Applications/CmdRack.app/Contents/Helpers/cmdrack"))
         #expect(!claudeDesktop.snippet.contains(#"\/Applications"#))
 
         let cursor = try adapter.generateClientSnippet(for: .cursor, appBundleURL: bundleURL)
@@ -196,7 +200,7 @@ struct AIClientConfigAdapterTests {
         let mergedServers = try #require(mergedObj["mcpServers"] as? [String: Any])
         #expect(mergedServers["filesystem"] != nil)
         let cmdrackNode = try #require(mergedServers["cmdrack"] as? [String: Any])
-        #expect(cmdrackNode["command"] as? String == "/Applications/CmdRack.app/Contents/MacOS/cmdrack")
+        #expect(cmdrackNode["command"] as? String == "/Applications/CmdRack.app/Contents/Helpers/cmdrack")
         #expect(cmdrackNode["args"] as? [String] == ["mcp-server"])
 
         // 3. Re-registering same config is a clean idempotent no-op.
@@ -355,7 +359,7 @@ struct AIClientConfigAdapterTests {
         // 3. Claude Code: missing binary path.
         let claudeCodeURL = paths.homeDirectoryURL.appendingPathComponent(".claude.json")
         try
-            #"{"mcpServers":{"cmdrack":{"command":"/Applications/Gone.app/Contents/MacOS/cmdrack","args":["mcp-server"]}}}"#
+            #"{"mcpServers":{"cmdrack":{"command":"/Applications/Gone.app/Contents/Helpers/cmdrack","args":["mcp-server"]}}}"#
             .write(to: claudeCodeURL, atomically: true, encoding: .utf8)
 
         // 4. Windsurf: unsupported install location (DMG binary that exists on disk).
@@ -473,7 +477,7 @@ struct AIClientConfigAdapterTests {
         // Re-installing updates existing managed symlink cleanly without error.
         let updated = try adapter.installCLISymlink(appBundleURL: URL(fileURLWithPath: "/Applications/CmdRack.app"))
         #expect(updated.usedFallbackLocation == false)
-        #expect(updated.targetURL.path == "/Applications/CmdRack.app/Contents/MacOS/cmdrack")
+        #expect(updated.targetURL.path == "/Applications/CmdRack.app/Contents/Helpers/cmdrack")
 
         // Remove cleanly.
         let removed = try adapter.removeCLISymlink()

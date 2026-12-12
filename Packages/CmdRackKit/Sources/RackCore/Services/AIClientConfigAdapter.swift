@@ -219,8 +219,8 @@ public struct AIClientConfigAdapter: Sendable {
     // MARK: - 1. Host App Bundle Validation
 
     /// Resolves a host `.app` bundle root (from either the `.app` URL itself or an embedded
-    /// `.../Contents/MacOS/cmdrack` / `CmdRack` executable URL) and verifies it resides under
-    /// `/Applications/` or `~/Applications/`.
+    /// `.../Contents/Helpers/cmdrack` / `.../Contents/MacOS/CmdRack` executable URL) and verifies it
+    /// resides under `/Applications/` or `~/Applications/`.
     public func validateHostAppBundleURL(from executableOrBundleURL: URL) throws(RackError) -> URL {
         let resolvedBundle: URL
         if executableOrBundleURL.pathExtension == "app" {
@@ -237,13 +237,9 @@ public struct AIClientConfigAdapter: Sendable {
         return resolvedBundle
     }
 
-    /// Returns `<AppBundle>/Contents/MacOS/cmdrack`.
+    /// Returns `<AppBundle>/Contents/Helpers/cmdrack`.
     public static func embeddedCLIURL(forAppBundleURL appBundleURL: URL) -> URL {
-        appBundleURL
-            .standardizedFileURL
-            .appendingPathComponent("Contents", isDirectory: true)
-            .appendingPathComponent("MacOS", isDirectory: true)
-            .appendingPathComponent("cmdrack", isDirectory: false)
+        AppPaths.embeddedCLIExecutableURL(inAppBundle: appBundleURL)
     }
 
     // MARK: - 2. Coding Agent SKILL.md & Copyable Client Snippets
@@ -554,7 +550,8 @@ public struct AIClientConfigAdapter: Sendable {
         return false
     }
 
-    /// Returns `true` only if `targetPath` points to an embedded `*.app/Contents/MacOS/cmdrack` binary.
+    /// Returns `true` only if `targetPath` points to an embedded `*.app/Contents/Helpers/cmdrack`
+    /// (or legacy `*.app/Contents/MacOS/cmdrack`) binary.
     public static func isCmdRackManagedSymlinkTarget(_ targetPath: String) -> Bool {
         let targetURL = URL(fileURLWithPath: targetPath).standardizedFileURL
         guard targetURL.lastPathComponent == "cmdrack" else {
@@ -680,7 +677,7 @@ public struct AIClientConfigAdapter: Sendable {
     ) throws(RackError) -> ClaudeDesktopConfigPreview {
         let configURL = paths.claudeDesktopConfigURL
         let fallbackCLIPath =
-            cliPathToRegister ?? "/Applications/CmdRack.app/Contents/MacOS/cmdrack"
+            cliPathToRegister ?? "/Applications/CmdRack.app/Contents/Helpers/cmdrack"
         let snippet = makeClientSnippet(for: .claudeDesktop, cliPath: fallbackCLIPath)
 
         let existingText: String
