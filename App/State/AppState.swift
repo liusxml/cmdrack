@@ -401,12 +401,13 @@ final class AppState {
 
         let shellStore = shellConfigStore
         let options = ManagedDataCleanupOptions(preserveBackups: preserveBackups)
-        let removeFenceClosure: (@Sendable () async throws(RackError) -> Void)? =
+        let removeFenceClosure: (@Sendable () async throws(RackError) -> Bool)? =
             removeShellFence
             ? { @Sendable () async throws(RackError) in
-                _ = try await shellStore.removeManagedFenceFromZshrc(
+                let result = try await shellStore.removeManagedFenceFromZshrc(
                     allowSymlinkTargetWrite: allowShellSymlinkTargetWrite
                 )
+                return result.changed
             }
             : nil
         let report = try await environmentProbeService.cleanManagedData(

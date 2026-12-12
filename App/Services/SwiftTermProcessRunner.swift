@@ -531,8 +531,12 @@ final class SwiftTermProcessRunner: InteractiveCommandRunning {
         env["HOMEBREW_LOCK_CONTEXT"] =
             "CmdRack(gui, pid=\(pid), req=\(sessionID.uuidString.lowercased()))"
 
-        // Interactive GUI PTY sessions allow `sudo` when needed; overlay caller additions last.
+        // Interactive GUI PTY sessions allow `sudo` when needed; apply caller removals
+        // before caller additions so disabled-proxy runs never inherit host proxy env vars.
         env.removeValue(forKey: "HOMEBREW_NO_SUDO")
+        for key in spec.environmentRemovals {
+            env.removeValue(forKey: key)
+        }
         for (key, value) in spec.environmentAdditions {
             env[key] = value
         }
