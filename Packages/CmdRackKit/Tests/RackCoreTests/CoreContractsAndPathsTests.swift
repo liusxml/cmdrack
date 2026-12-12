@@ -296,5 +296,202 @@ struct CoreContractsAndPathsTests {
 
         let randomCLI = URL(fileURLWithPath: "/opt/homebrew/bin/cmdrack")
         #expect(AppPaths.resolveHostAppBundleURL(from: randomCLI) == nil)
+        #expect(
+            AppPaths.resolveHostAppBundleURL(
+                from: URL(fileURLWithPath: "/Applications/CmdRack.app/Wrong/MacOS/cmdrack")) == nil)
+        #expect(
+            AppPaths.resolveHostAppBundleURL(
+                from: URL(fileURLWithPath: "/Applications/NotABundle/Contents/MacOS/cmdrack")) == nil)
+        #expect(paths.isSupportedAppInstallLocation(URL(fileURLWithPath: "/Applications/PlainFolder")) == false)
+    }
+
+    @Test("AppPaths exposes complete managed, native engine, and tilde expansion paths")
+    func appPathsCompleteSurface() {
+        let livePaths = AppPaths.live(environment: [:])
+        #expect(livePaths.homebrewPrefixURL.path == AppPaths.defaultHomebrewPrefix)
+
+        let root = URL(fileURLWithPath: "/tmp/cmdrack-surface", isDirectory: true)
+        let customPrefixPaths = AppPaths(
+            homeDirectoryURL: root,
+            environment: [
+                "HOMEBREW_PREFIX": "~/custom-brew",
+                "HOMEBREW_CASK_OPTS": "--appdir='~/Single Quoted' --no-quarantine",
+            ]
+        )
+        #expect(customPrefixPaths.homebrewPrefixURL.path == "/tmp/cmdrack-surface/custom-brew")
+        #expect(customPrefixPaths.homebrewExecutableURL.path == "/tmp/cmdrack-surface/custom-brew/bin/brew")
+        #expect(customPrefixPaths.homebrewCellarURL.path == "/tmp/cmdrack-surface/custom-brew/Cellar")
+        #expect(customPrefixPaths.homebrewCaskroomURL.path == "/tmp/cmdrack-surface/custom-brew/Caskroom")
+        #expect(customPrefixPaths.homebrewLocksDirURL.path == "/tmp/cmdrack-surface/custom-brew/var/homebrew/locks")
+        #expect(customPrefixPaths.vfoxExecutableURL.path == "/tmp/cmdrack-surface/custom-brew/bin/vfox")
+        #expect(customPrefixPaths.homebrewCaskAppDirURL.path == "/tmp/cmdrack-surface/Single Quoted")
+        #expect(customPrefixPaths.systemBrewEnvURLs.count == 2)
+        #expect(customPrefixPaths.systemBrewEnvURLs[0].path == "/etc/homebrew/brew.env")
+        #expect(customPrefixPaths.systemBrewEnvURLs[1].path == "/tmp/cmdrack-surface/custom-brew/etc/homebrew/brew.env")
+
+        let isolated = AppPaths.isolated(
+            root: root,
+            environment: ["HOMEBREW_PREFIX": "~/iso-brew", "HOMEBREW_CASK_OPTS": "--appdir"]
+        )
+        #expect(isolated.homebrewPrefixURL.path == "/tmp/cmdrack-surface/iso-brew")
+        #expect(isolated.homebrewCaskAppDirURL.path == "/tmp/cmdrack-surface/Applications")
+        #expect(isolated.stateDBURL.path == "/tmp/cmdrack-surface/Library/Application Support/CmdRack/state.db")
+        #expect(isolated.plansDirURL.path == "/tmp/cmdrack-surface/Library/Application Support/CmdRack/plans")
+        #expect(isolated.backupsDirURL.path == "/tmp/cmdrack-surface/Library/Application Support/CmdRack/backups")
+        #expect(isolated.catalogDBURL.path == "/tmp/cmdrack-surface/Library/Caches/CmdRack/catalog.db")
+        #expect(isolated.downloadsDirURL.path == "/tmp/cmdrack-surface/Library/Caches/CmdRack/downloads")
+        #expect(isolated.mcpLogFileURL.path == "/tmp/cmdrack-surface/Library/Logs/CmdRack/mcp.jsonl")
+        #expect(isolated.vfoxLegacyPluginsDirURL.path == "/tmp/cmdrack-surface/.version-fox/plugin")
+        #expect(
+            isolated.claudeDesktopConfigURL.path
+                == "/tmp/cmdrack-surface/Library/Application Support/Claude/claude_desktop_config.json"
+        )
+        #expect(AppPaths.expandTilde("~", homeDirectoryURL: root).path == "/tmp/cmdrack-surface")
+        #expect(AppPaths.expandTilde("/var/tmp/x", homeDirectoryURL: root).path == "/var/tmp/x")
+    }
+
+    @Test("DomainModels DTOs, error payloads, and tiny budget fallbacks round-trip cleanly")
+    func domainModelsRoundTrip() throws {
+        let encoder = ActionPlan.makeJSONEncoder()
+        let decoder = ActionPlan.makeJSONDecoder()
+        let fixedDate = Date(timeIntervalSince1970: 1_797_000_000)
+
+        let operation = PlanOperation(engine: .brew, action: .install, target: "jq")
+        #expect(operation.hasValidTarget == true)
+
+        let errorPayload = CLIErrorPayload(error: .brewNotInstalled)
+        #expect(errorPayload.code == "brew_not_installed")
+        #expect(errorPayload.recovery?.isEmpty == false)
+        let errorEnvelope = CLIResponseEnvelope<String>(ok: false, error: errorPayload)
+        let decodedErrEnvelope = try decoder.decode(
+            CLIResponseEnvelope<String>.self,
+            from: try encoder.encode(errorEnvelope)
+        )
+        #expect(decodedErrEnvelope == errorEnvelope)
+
+        // Tiny budget forces empty list truncation fallback cleanly.
+        let tinyBudgetData = try ResponseBudgetEnforcer.encodeListWithinBudget(
+            items: [String(repeating: "x", count: 400)],
+            maxBytes: 256
+        ) { $0 }
+        let tinyEnvelope = try decoder.decode(CLIResponseEnvelope<[String]>.self, from: tinyBudgetData)
+        #expect(tinyEnvelope.truncated == true)
+        #expect(tinyEnvelope.data == [])
+
+        let proxy = ProxyConfig(
+            mode: .manual,
+            httpProxy: "http://127.0.0.1:7890",
+            httpsProxy: "http://127.0.0.1:7890",
+            allProxy: nil,
+            noProxy: "localhost"
+        )
+        #expect(try decoder.decode(ProxyConfig.self, from: try encoder.encode(proxy)) == proxy)
+
+        let alias = LaunchAlias(
+            alias: "ce",
+            targetPath: "/Applications/CotEditor.app",
+            bundleID: "com.coteditor.CotEditor",
+            caskToken: "coteditor",
+            origin: .autoCask,
+            createdAt: fixedDate,
+            updatedAt: fixedDate
+        )
+        #expect(try decoder.decode(LaunchAlias.self, from: try encoder.encode(alias)) == alias)
+
+        let appRecord = InstalledAppRecord(
+            name: "CotEditor",
+            path: "/Applications/CotEditor.app",
+            bundleID: "com.coteditor.CotEditor",
+            version: "5.0"
+        )
+        #expect(appRecord.id == appRecord.path)
+        #expect(try decoder.decode(InstalledAppRecord.self, from: try encoder.encode(appRecord)) == appRecord)
+
+        let shellEntry = ShellEntry(kind: .env, name: "APP_ENV", value: "dev", presetID: nil, sortOrder: 1)
+        #expect(try decoder.decode(ShellEntry.self, from: try encoder.encode(shellEntry)) == shellEntry)
+
+        let recentProject = RecentProjectRecord(path: "/tmp/demo", lastOpenedAt: fixedDate)
+        #expect(try decoder.decode(RecentProjectRecord.self, from: try encoder.encode(recentProject)) == recentProject)
+
+        let catalogRecord = BrewCatalogRecord(
+            kind: .formula,
+            token: "jq",
+            desc: "Lightweight JSON processor",
+            version: "1.7.1"
+        )
+        #expect(catalogRecord.id == "formula:jq")
+        let searchResult = BrewSearchResult(record: catalogRecord, installedVersion: "1.7.1", outdated: false)
+        #expect(searchResult.id == "formula:jq")
+        #expect(searchResult.isInstalled == true)
+        #expect(try decoder.decode(BrewSearchResult.self, from: try encoder.encode(searchResult)) == searchResult)
+
+        let inventory = InstalledInventoryRecord(
+            kind: .cask,
+            token: "coteditor",
+            tap: "homebrew/cask",
+            installedVersion: "5.0",
+            appPaths: ["/Applications/CotEditor.app"],
+            updatedAt: fixedDate
+        )
+        #expect(inventory.id == "cask:coteditor")
+        #expect(try decoder.decode(InstalledInventoryRecord.self, from: try encoder.encode(inventory)) == inventory)
+
+        let plugin = VfoxPluginRecord(
+            name: "nodejs",
+            description: "Node.js runtime",
+            homepage: "https://nodejs.org",
+            manifestURL: "https://example.com/nodejs.json",
+            registryURL: "https://example.com/index.json",
+            updatedAt: fixedDate
+        )
+        #expect(plugin.id == "nodejs")
+        #expect(try decoder.decode(VfoxPluginRecord.self, from: try encoder.encode(plugin)) == plugin)
+
+        let diagnostic = DiagnosticSnapshot(
+            source: .brewVulns,
+            payloadJSON: "{\"ok\":true}",
+            ok: true,
+            updatedAt: fixedDate
+        )
+        #expect(try decoder.decode(DiagnosticSnapshot.self, from: try encoder.encode(diagnostic)) == diagnostic)
+
+        let syncState = SyncStateRecord(
+            source: .brewFormula,
+            endpointURL: "https://formulae.brew.sh/api/formula.json",
+            etag: "\"v1\"",
+            lastOKAt: fixedDate,
+            durationMS: 120,
+            recordCount: 100
+        )
+        #expect(try decoder.decode(SyncStateRecord.self, from: try encoder.encode(syncState)) == syncState)
+
+        let mcpLog = MCPLogEntry(
+            timestamp: fixedDate,
+            correlationID: UUID(),
+            tool: "rack_inspect_env",
+            ok: true,
+            durationMS: 15,
+            summary: "ok"
+        )
+        let mcpLogData = try encoder.encode(mcpLog)
+        let mcpLogJSON = String(decoding: mcpLogData, as: UTF8.self)
+        #expect(mcpLogJSON.contains("\"correlation_id\""))
+        #expect(mcpLogJSON.contains("\"duration_ms\""))
+        #expect(try decoder.decode(MCPLogEntry.self, from: mcpLogData) == mcpLog)
+
+        let caskEvent = CaskInventoryChanged(installedTokens: ["coteditor"], timestamp: fixedDate)
+        #expect(try decoder.decode(CaskInventoryChanged.self, from: try encoder.encode(caskEvent)) == caskEvent)
+
+        let taskSnapshot = ActiveTaskSnapshot(
+            engine: .brew,
+            title: "Install jq",
+            target: "jq",
+            requiresElevation: false,
+            startedAt: fixedDate
+        )
+        #expect(try decoder.decode(ActiveTaskSnapshot.self, from: try encoder.encode(taskSnapshot)) == taskSnapshot)
+
+        let addition = VfoxAdditionDTO(name: "npm", version: "10.9.2")
+        #expect(addition.name == "npm")
     }
 }

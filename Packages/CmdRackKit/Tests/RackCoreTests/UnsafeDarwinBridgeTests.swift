@@ -53,6 +53,8 @@ struct UnsafeDarwinBridgeTests {
         #expect(throws: RackError.self) {
             try UnsafeDarwinBridge.setPermissionsOrThrow(0o600, atPath: missing.path)
         }
+        #expect(UnsafeDarwinBridge.setPermissions(0o644, atPath: target.path) == 0)
+        #expect(UnsafeDarwinBridge.setPermissions(0o600, atPath: missing.path) == -1)
     }
 
     @Test("createSecureFileAtomically writes 0600 file and atomically replaces existing content")

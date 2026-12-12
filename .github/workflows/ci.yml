@@ -33,8 +33,46 @@ jobs:
       - name: Build CmdRackKit
         run: swift build --package-path Packages/CmdRackKit
 
-      - name: Run unit tests (parallel)
-        run: swift test --package-path Packages/CmdRackKit --parallel
+      - name: Run unit tests (parallel with coverage)
+        run: swift test --package-path Packages/CmdRackKit --parallel --enable-code-coverage
+
+      - name: Export SonarQube Generic Coverage XML
+        run: |
+          CODECOV_DIR="$(dirname "$(swift test --package-path Packages/CmdRackKit --show-codecov-path)")"
+          PROFDATA="${CODECOV_DIR}/default.profdata"
+          BINARIES=()
+          while IFS= read -r bin; do
+            BINARIES+=("$bin")
+          done < <(python3 -c '
+          import os, pathlib
+          root = pathlib.Path("Packages/CmdRackKit/.build")
+          names = {"RackCoreTests", "CmdRackCLITests", "CmdRackKitPackageTests"}
+          seen = set()
+          for path in root.rglob("Contents/MacOS/*"):
+              if path.is_file() and path.name in names:
+                  real = os.path.realpath(path)
+                  if real not in seen:
+                      seen.add(real)
+                      print(real)
+          ' | sort)
+          if [[ "${#BINARIES[@]}" -eq 0 ]]; then
+            echo "ERROR: No SwiftPM test binaries found for llvm-cov export." >&2
+            exit 1
+          fi
+          LLVM_ARGS=(--instr-profile="$PROFDATA" "${BINARIES[0]}")
+          for ((i = 1; i < ${#BINARIES[@]}; i++)); do
+            LLVM_ARGS+=(-object "${BINARIES[$i]}")
+          done
+          xcrun llvm-cov export -format=lcov "${LLVM_ARGS[@]}" Packages/CmdRackKit/Sources \
+            | python3 scripts/lcov_to_sonar_generic.py --repo-root "$PWD" --output sonarqube-generic-coverage.xml
+
+      - name: Upload SonarQube coverage artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: sonarqube-coverage
+          path: sonarqube-generic-coverage.xml
+          if-no-files-found: error
+          retention-days: 1
 
       - name: Run unit tests (TSan)
         run: swift test --package-path Packages/CmdRackKit --sanitize=thread
@@ -53,6 +91,7 @@ jobs:
 
   sonarqube:
     name: SonarQube Cloud Scan (Secretless OIDC)
+    needs: build-and-test
     runs-on: ubuntu-latest
     if: github.event_name == 'push' || github.event.pull_request.head.repo.fork == false
     permissions:
@@ -64,6 +103,12 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Download SonarQube coverage artifact
+        uses: actions/download-artifact@v8
+        with:
+          name: sonarqube-coverage
+          path: .
+
       - name: Authenticate to SonarQube Cloud via OIDC
         uses: SonarSource/sonarqube-auth-action@v1
         id: auth
@@ -74,3 +119,4 @@ jobs:
           args: >
             -Dsonar.organization=${{ steps.auth.outputs.organization }}
             -Dsonar.projectKey=${{ steps.auth.outputs.project-key }}
+            -Dsonar.coverageReportPaths=sonarqube-generic-coverage.xml

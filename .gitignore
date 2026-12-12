@@ -17,6 +17,7 @@ build/
 *.xcresult
 *.profdata
 *.lcov
+sonarqube-generic-coverage.xml
 
 # Local docs and agent rules/skills (kept local, not committed)
 docs/
