@@ -5,6 +5,7 @@ xcuserdata/
 DerivedData/
 .build/
 .swiftpm/
+.sourcePackages/
 build/
 
 # macOS
@@ -22,4 +23,5 @@ sonarqube-generic-coverage.xml
 # Local docs and agent rules/skills (kept local, not committed)
 docs/
 .agents/
+.worktrees/
 AGENTS.md
