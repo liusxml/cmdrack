@@ -1,0 +1,915 @@
+import AppKit
+import Foundation
+import Observation
+import RackCore
+
+struct VfoxPluginRowItem: Identifiable, Sendable, Equatable {
+    var id: String { name }
+    let name: String
+    let description: String
+    let homepage: String
+    let registryURL: String
+    let isInstalled: Bool
+    let localEntry: VfoxLocalSDKEntry?
+}
+
+struct VfoxRateLimitNotice: Sendable, Equatable {
+    let source: String
+    let retryAfterSeconds: Int?
+    let hasCachedFallback: Bool
+}
+
+/// Per-module `@Observable @MainActor` store for `SDKs · vfox`.
+///
+/// Manages cached registry plugins, strict two-stage plugin addition (never executing Lua
+/// before a plugin is installed), `12 h` cached Single-Flight remote version queries with
+/// `RackError.rateLimited` guidance, local SDK version matrices, global/project `.vfox.toml`
+/// switching, sequential first-version installs, and `0o700` Terminal verification scripts.
+@Observable
+@MainActor
+final class VfoxStore {
+    /// Lightweight cross-module handoff when `BrewCenterView` redirects a language runtime to `SDKs · vfox`.
+    static var pendingPluginSelection: String?
+
+    // MARK: - Search & Registry State
+
+    var pluginSearchQuery = "" {
+        didSet {
+            guard pluginSearchQuery != oldValue else { return }
+            rebuildPluginRows()
+        }
+    }
+
+    var versionSearchQuery = ""
+
+    private(set) var pluginRows: [VfoxPluginRowItem] = []
+    private(set) var localMatrix: [VfoxLocalSDKEntry] = []
+    private(set) var registrySyncState: SyncStateRecord?
+    private(set) var isLoading = false
+    private(set) var isSyncingRegistry = false
+    private(set) var recoverableErrorMessage: String?
+    private(set) var statusMessage: String?
+
+    // MARK: - Selected Plugin & Remote Versions
+
+    var selectedPluginName: String? {
+        didSet {
+            guard selectedPluginName != oldValue else { return }
+            handleSelectedPluginChanged()
+        }
+    }
+
+    var selectedRemoteVersion: String?
+    private(set) var availableVersionsResult: VfoxAvailableVersionsResult?
+    private(set) var isLoadingVersions = false
+    private(set) var rateLimitNotice: VfoxRateLimitNotice?
+    private(set) var versionsErrorMessage: String?
+
+    // MARK: - Mutation & Verification State
+
+    private(set) var isAddingPlugin = false
+    private(set) var isInstallingVersion = false
+    private(set) var isSwitchingVersion = false
+    private(set) var showNewTerminalReminder = false
+    private(set) var lastChangedSummary: String?
+    private(set) var lastVerificationMessage: String?
+
+    // MARK: - Project `.vfox.toml` Binding State
+
+    private(set) var selectedProjectURL: URL?
+    private(set) var recentProjects: [RecentProjectRecord] = []
+
+    // MARK: - Non-Proxy vfox Settings Sheet State
+
+    var isVfoxConfigSheetPresented = false
+    var configPathMode = "baseline"
+    var configLegacyVersionFileEnabled = true
+    var configLegacyVersionFileStrategy = "specified"
+    var configSDKPath = ""
+    private(set) var isSavingVfoxConfig = false
+    private(set) var vfoxConfigStatusMessage: String?
+
+    // MARK: - Custom Source Plugin Sheet State (Advanced Mode)
+
+    var isCustomPluginSheetPresented = false
+    var customPluginAlias = ""
+    var customPluginSourceURLText = ""
+
+    // MARK: - Internal Wiring
+
+    @ObservationIgnored private weak var appState: AppState?
+    @ObservationIgnored private var eventTask: Task<Void, Never>?
+    @ObservationIgnored private var versionsTask: Task<Void, Never>?
+    @ObservationIgnored private var catalogPlugins: [VfoxPluginRecord] = []
+    @ObservationIgnored private var hasStarted = false
+    @ObservationIgnored private var fixtureInstalledPlugins: Set<String> = ["nodejs"]
+
+    // MARK: - Derived Properties
+
+    var selectedPluginRow: VfoxPluginRowItem? {
+        guard let selectedPluginName else { return nil }
+        return pluginRows.first { $0.name == selectedPluginName }
+    }
+
+    var selectedLocalEntry: VfoxLocalSDKEntry? {
+        guard let selectedPluginName else { return nil }
+        return localMatrix.first { $0.plugin == selectedPluginName }
+    }
+
+    var isSelectedPluginInstalled: Bool {
+        selectedPluginRow?.isInstalled ?? false
+    }
+
+    var filteredRemoteVersions: [VfoxAvailableVersionDTO] {
+        let versions = availableVersionsResult?.versions ?? []
+        let trimmed = versionSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return Array(versions.prefix(120))
+        }
+        let lowered = trimmed.lowercased()
+        return Array(
+            versions.filter { item in
+                item.version.lowercased().contains(lowered)
+                    || (item.note?.lowercased().contains(lowered) ?? false)
+            }.prefix(120)
+        )
+    }
+
+    // MARK: - Lifecycle
+
+    func start(with appState: AppState) async {
+        self.appState = appState
+        subscribeToEventBus(appState: appState)
+        if !hasStarted {
+            hasStarted = true
+            await loadAll()
+        }
+        consumePendingPluginSelection()
+    }
+
+    func stop() {
+        eventTask?.cancel()
+        eventTask = nil
+        versionsTask?.cancel()
+        versionsTask = nil
+    }
+
+    func consumePendingPluginSelection() {
+        guard let pending = Self.pendingPluginSelection else { return }
+        Self.pendingPluginSelection = nil
+        if pluginRows.contains(where: { $0.name.caseInsensitiveCompare(pending) == .orderedSame }) {
+            let exact = pluginRows.first { $0.name.caseInsensitiveCompare(pending) == .orderedSame }?.name
+            pluginSearchQuery = ""
+            selectedPluginName = exact
+        } else {
+            pluginSearchQuery = pending
+            rebuildPluginRows()
+            selectedPluginName = pluginRows.first?.name
+        }
+    }
+
+    func refreshAll() async {
+        await loadAll()
+    }
+
+    // MARK: - Data Loading
+
+    private func loadAll() async {
+        guard let appState else { return }
+        isLoading = true
+        recoverableErrorMessage = nil
+
+        do {
+            catalogPlugins = try appState.catalogStore.listVfoxPlugins()
+            registrySyncState = try appState.catalogStore.syncState(for: .vfoxRegistry)
+            recentProjects = try appState.stateStore.listRecentProjects(limit: 12)
+        } catch {
+            recoverableErrorMessage = CredentialRedactor.redact(error.localizedDescription())
+        }
+
+        if appState.isUITestMode || appState.isPreviewMode {
+            localMatrix = buildOfflineFixtureMatrix()
+            rebuildPluginRows()
+            isLoading = false
+            ensureValidSelection()
+            return
+        }
+
+        do {
+            localMatrix = try await appState.vfoxService.localSDKMatrix(
+                workingDirectory: selectedProjectURL?.path
+            )
+        } catch {
+            recoverableErrorMessage = CredentialRedactor.redact(error.localizedDescription())
+        }
+
+        rebuildPluginRows()
+        isLoading = false
+        ensureValidSelection()
+    }
+
+    private func rebuildPluginRows() {
+        let trimmed = pluginSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let matrixByName = Dictionary(uniqueKeysWithValues: localMatrix.map { ($0.plugin.lowercased(), $0) })
+        let catalogByName = Dictionary(uniqueKeysWithValues: catalogPlugins.map { ($0.name.lowercased(), $0) })
+
+        var allNames = Set(catalogByName.keys)
+        allNames.formUnion(matrixByName.keys)
+
+        var rows: [VfoxPluginRowItem] = []
+        rows.reserveCapacity(allNames.count)
+
+        for key in allNames {
+            let catalog = catalogByName[key]
+            let local = matrixByName[key]
+            let canonicalName = catalog?.name ?? local?.plugin ?? key
+            let description = catalog?.description ?? ""
+
+            if !trimmed.isEmpty {
+                let matchesName = canonicalName.lowercased().contains(trimmed)
+                let matchesDesc = description.lowercased().contains(trimmed)
+                if !matchesName && !matchesDesc {
+                    continue
+                }
+            }
+
+            let isInstalled: Bool
+            if let appState, appState.isUITestMode || appState.isPreviewMode {
+                isInstalled = fixtureInstalledPlugins.contains(canonicalName.lowercased()) || local != nil
+            } else {
+                isInstalled =
+                    local?.pluginDirectoryPath != nil
+                    || (appState?.vfoxService.installedPluginDirectory(for: canonicalName) != nil)
+            }
+
+            rows.append(
+                VfoxPluginRowItem(
+                    name: canonicalName,
+                    description: description,
+                    homepage: catalog?.homepage ?? "",
+                    registryURL: catalog?.registryURL ?? VfoxService.defaultRegistryAddress,
+                    isInstalled: isInstalled,
+                    localEntry: local
+                )
+            )
+        }
+
+        rows.sort { lhs, rhs in
+            if lhs.isInstalled != rhs.isInstalled {
+                return lhs.isInstalled && !rhs.isInstalled
+            }
+            return lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending
+        }
+
+        pluginRows = rows
+    }
+
+    private func ensureValidSelection() {
+        if let selected = selectedPluginName, pluginRows.contains(where: { $0.name == selected }) {
+            loadVersionsIfInstalled(forceRefresh: false)
+        } else {
+            selectedPluginName = pluginRows.first?.name
+        }
+    }
+
+    private func handleSelectedPluginChanged() {
+        versionsTask?.cancel()
+        availableVersionsResult = nil
+        selectedRemoteVersion = nil
+        versionSearchQuery = ""
+        rateLimitNotice = nil
+        versionsErrorMessage = nil
+        lastVerificationMessage = nil
+
+        // Strict two-stage Lua guard: NEVER query remote versions for an uninstalled plugin!
+        loadVersionsIfInstalled(forceRefresh: false)
+    }
+
+    // MARK: - Registry Sync
+
+    func syncPluginCatalog() async {
+        guard let appState, !isSyncingRegistry else { return }
+
+        if appState.isUITestMode || appState.isPreviewMode {
+            statusMessage = String(
+                localized: "vfox.sync.offline_ready",
+                defaultValue: "Local vfox plugin registry fixture ready.",
+                table: "CoreViews"
+            )
+            return
+        }
+
+        isSyncingRegistry = true
+        statusMessage = nil
+        recoverableErrorMessage = nil
+        defer { isSyncingRegistry = false }
+
+        do {
+            let result = try await appState.vfoxService.syncPluginCatalog()
+            catalogPlugins = try appState.catalogStore.listVfoxPlugins()
+            registrySyncState = try appState.catalogStore.syncState(for: .vfoxRegistry)
+            rebuildPluginRows()
+            statusMessage = String(
+                localized: "vfox.sync.completed",
+                defaultValue: "Synced \(result.recordCount) vfox plugins in \(result.durationMS) ms.",
+                table: "CoreViews"
+            )
+        } catch {
+            recoverableErrorMessage = CredentialRedactor.redact(error.localizedDescription())
+            appState.errorCenter.present(
+                error,
+                context: "Sync vfox Plugin Registry",
+                retryAction: { [weak self] in
+                    await self?.syncPluginCatalog()
+                }
+            )
+        }
+    }
+
+    // MARK: - Stage 1: Explicit Plugin Addition (Two-Stage Lua Guard)
+
+    func addSelectedPlugin() async {
+        guard let pluginName = selectedPluginName else { return }
+        await addPlugin(name: pluginName, sourceURL: nil, alias: nil)
+    }
+
+    func addPlugin(name: String, sourceURL: URL?, alias: String?) async {
+        guard let appState, !isAddingPlugin else { return }
+        let targetName =
+            (alias?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
+            ?? name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !targetName.isEmpty else { return }
+
+        isAddingPlugin = true
+        statusMessage = nil
+        defer { isAddingPlugin = false }
+
+        if appState.isUITestMode || appState.isPreviewMode {
+            fixtureInstalledPlugins.insert(targetName.lowercased())
+            localMatrix = buildOfflineFixtureMatrix()
+            rebuildPluginRows()
+            selectedPluginName = targetName
+            loadVersionsIfInstalled(forceRefresh: false)
+            statusMessage = String(
+                localized: "vfox.plugin.added",
+                defaultValue: "Added vfox plugin '\(targetName)'. You can now fetch and install versions.",
+                table: "CoreViews"
+            )
+            return
+        }
+
+        do {
+            try await appState.vfoxService.addPlugin(name: name, sourceURL: sourceURL, alias: alias)
+            localMatrix = try await appState.vfoxService.localSDKMatrix(workingDirectory: selectedProjectURL?.path)
+            rebuildPluginRows()
+            selectedPluginName = targetName
+            loadVersionsIfInstalled(forceRefresh: false)
+            statusMessage = String(
+                localized: "vfox.plugin.added",
+                defaultValue: "Added vfox plugin '\(targetName)'. You can now fetch and install versions.",
+                table: "CoreViews"
+            )
+        } catch {
+            appState.errorCenter.present(
+                error,
+                context: "Add vfox Plugin (\(targetName))",
+                retryAction: { [weak self] in
+                    await self?.addPlugin(name: name, sourceURL: sourceURL, alias: alias)
+                }
+            )
+        }
+    }
+
+    // MARK: - Stage 2: 12 h Cached Single-Flight Remote Version Loading
+
+    func loadVersionsIfInstalled(forceRefresh: Bool) {
+        versionsTask?.cancel()
+        guard let appState, let pluginName = selectedPluginName else { return }
+
+        // Strict Stage-1 guard: NEVER run Available Lua hook before plugin is installed.
+        guard isSelectedPluginInstalled else {
+            availableVersionsResult = nil
+            isLoadingVersions = false
+            return
+        }
+
+        if appState.isUITestMode || appState.isPreviewMode {
+            isLoadingVersions = false
+            rateLimitNotice = nil
+            versionsErrorMessage = nil
+            let sampleResult = buildOfflineAvailableVersions(for: pluginName, fromCache: !forceRefresh)
+            availableVersionsResult = sampleResult
+            if selectedRemoteVersion == nil {
+                selectedRemoteVersion = sampleResult.versions.first?.version
+            }
+            return
+        }
+
+        isLoadingVersions = true
+        versionsErrorMessage = nil
+        if forceRefresh {
+            rateLimitNotice = nil
+        }
+
+        let targetPlugin = pluginName
+        versionsTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            do throws(RackError) {
+                let result = try await appState.vfoxService.availableVersions(
+                    for: targetPlugin,
+                    forceRefresh: forceRefresh,
+                    isBackgroundAutoRefresh: !forceRefresh
+                )
+                guard !Task.isCancelled, self.selectedPluginName == targetPlugin else { return }
+
+                self.availableVersionsResult = result
+                self.isLoadingVersions = false
+
+                if case let .rateLimited(source, retryAfter) = result.fallbackError {
+                    self.rateLimitNotice = VfoxRateLimitNotice(
+                        source: source,
+                        retryAfterSeconds: retryAfter,
+                        hasCachedFallback: !result.versions.isEmpty
+                    )
+                } else {
+                    self.rateLimitNotice = nil
+                }
+
+                if self.selectedRemoteVersion == nil
+                    || !result.versions.contains(where: { $0.version == self.selectedRemoteVersion })
+                {
+                    self.selectedRemoteVersion = result.versions.first?.version
+                }
+            } catch let rackError {
+                guard !Task.isCancelled, self.selectedPluginName == targetPlugin else { return }
+                self.isLoadingVersions = false
+                if case let .rateLimited(source, retryAfter) = rackError {
+                    self.rateLimitNotice = VfoxRateLimitNotice(
+                        source: source,
+                        retryAfterSeconds: retryAfter,
+                        hasCachedFallback: !(self.availableVersionsResult?.versions.isEmpty ?? true)
+                    )
+                } else {
+                    self.versionsErrorMessage = CredentialRedactor.redact(rackError.localizedDescription())
+                }
+            }
+        }
+    }
+
+    // MARK: - Sequential First-Version Install (add -> install -> use -g)
+
+    func installSelectedRemoteVersion() async {
+        guard let pluginName = selectedPluginName,
+            let version = selectedRemoteVersion,
+            !version.isEmpty
+        else {
+            return
+        }
+        await installVersion(plugin: pluginName, version: version)
+    }
+
+    func installVersion(plugin: String, version: String) async {
+        guard let appState, !isInstallingVersion else { return }
+
+        isInstallingVersion = true
+        statusMessage = nil
+        defer { isInstallingVersion = false }
+
+        let sdkSpec = "\(plugin)@\(version)"
+        if appState.isUITestMode || appState.isPreviewMode {
+            fixtureInstalledPlugins.insert(plugin.lowercased())
+            localMatrix = buildOfflineFixtureMatrix(additionalInstalled: (plugin: plugin, version: version))
+            rebuildPluginRows()
+            showNewTerminalReminder = true
+            lastChangedSummary = String(
+                localized: "vfox.install.completed_global",
+                defaultValue: "Installed \(sdkSpec) and set as global default.",
+                table: "CoreViews"
+            )
+            return
+        }
+
+        appState.expandAndFocusTerminalDrawer()
+
+        do {
+            let result = try await appState.vfoxService.installVersion(
+                plugin: plugin,
+                version: version,
+                setGlobalIfFirst: true,
+                interactiveRunner: appState.terminalRunner
+            )
+            if result.wasCancelled {
+                statusMessage = String(
+                    localized: "vfox.install.cancelled",
+                    defaultValue: "Installation of \(sdkSpec) was cancelled.",
+                    table: "CoreViews"
+                )
+                return
+            }
+
+            localMatrix = try await appState.vfoxService.localSDKMatrix(workingDirectory: selectedProjectURL?.path)
+            rebuildPluginRows()
+            showNewTerminalReminder = true
+            if result.didSetGlobalDefault {
+                lastChangedSummary = String(
+                    localized: "vfox.install.completed_global",
+                    defaultValue: "Installed \(sdkSpec) and set as global default.",
+                    table: "CoreViews"
+                )
+            } else {
+                lastChangedSummary = String(
+                    localized: "vfox.install.completed",
+                    defaultValue: "Installed \(sdkSpec).",
+                    table: "CoreViews"
+                )
+            }
+        } catch {
+            appState.errorCenter.present(
+                error,
+                context: "Install vfox SDK (\(plugin)@\(version))"
+            )
+        }
+    }
+
+    // MARK: - Global (`use -g`) & Project `.vfox.toml` (`use -p`) Switching
+
+    func setGlobalVersion(plugin: String, version: String) async {
+        guard let appState, !isSwitchingVersion else { return }
+        isSwitchingVersion = true
+        defer { isSwitchingVersion = false }
+
+        if appState.isUITestMode || appState.isPreviewMode {
+            showNewTerminalReminder = true
+            lastChangedSummary = String(
+                localized: "vfox.use.global_done",
+                defaultValue: "Switched global default for \(plugin) to \(version).",
+                table: "CoreViews"
+            )
+            return
+        }
+
+        do {
+            try await appState.vfoxService.useGlobalVersion(plugin: plugin, version: version)
+            localMatrix = try await appState.vfoxService.localSDKMatrix(workingDirectory: selectedProjectURL?.path)
+            rebuildPluginRows()
+            showNewTerminalReminder = true
+            lastChangedSummary = String(
+                localized: "vfox.use.global_done",
+                defaultValue: "Switched global default for \(plugin) to \(version).",
+                table: "CoreViews"
+            )
+        } catch {
+            appState.errorCenter.present(error, context: "vfox use -g \(plugin)@\(version)")
+        }
+    }
+
+    func chooseProjectDirectory() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.canCreateDirectories = false
+        panel.prompt = String(
+            localized: "vfox.project.panel_prompt",
+            defaultValue: "Select Project Folder",
+            table: "CoreViews"
+        )
+        panel.message = String(
+            localized: "vfox.project.panel_message",
+            defaultValue: "Choose a project directory to bind SDK versions via .vfox.toml (vfox use -p).",
+            table: "CoreViews"
+        )
+
+        guard panel.runModal() == .OK, let chosenURL = panel.url else {
+            return
+        }
+
+        guard isExistingDirectory(chosenURL) else {
+            recoverableErrorMessage = String(
+                localized: "vfox.project.invalid_dir",
+                defaultValue: "Selected path is not a valid directory.",
+                table: "CoreViews"
+            )
+            return
+        }
+
+        Task {
+            await selectProjectDirectory(chosenURL)
+        }
+    }
+
+    func selectProjectDirectory(_ url: URL) async {
+        guard let appState else { return }
+        guard isExistingDirectory(url) || appState.isUITestMode || appState.isPreviewMode else {
+            recoverableErrorMessage = String(
+                localized: "vfox.project.missing_dir",
+                defaultValue: "Project directory no longer exists on disk.",
+                table: "CoreViews"
+            )
+            return
+        }
+
+        selectedProjectURL = url.standardizedFileURL
+        try? appState.stateStore.recordRecentProject(path: url.standardizedFileURL.path)
+        recentProjects = (try? appState.stateStore.listRecentProjects(limit: 12)) ?? recentProjects
+
+        if !appState.isUITestMode && !appState.isPreviewMode {
+            if let updated = try? await appState.vfoxService.localSDKMatrix(workingDirectory: url.path) {
+                localMatrix = updated
+                rebuildPluginRows()
+            }
+        }
+    }
+
+    func clearSelectedProject() async {
+        selectedProjectURL = nil
+        guard let appState, !appState.isUITestMode && !appState.isPreviewMode else { return }
+        if let updated = try? await appState.vfoxService.localSDKMatrix(workingDirectory: nil) {
+            localMatrix = updated
+            rebuildPluginRows()
+        }
+    }
+
+    func removeRecentProject(_ path: String) {
+        guard let appState else { return }
+        try? appState.stateStore.removeRecentProject(path: path)
+        recentProjects = (try? appState.stateStore.listRecentProjects(limit: 12)) ?? []
+        if selectedProjectURL?.path == path {
+            selectedProjectURL = nil
+        }
+    }
+
+    func bindProjectVersion(plugin: String, version: String) async {
+        guard let appState, let projectURL = selectedProjectURL, !isSwitchingVersion else { return }
+        isSwitchingVersion = true
+        defer { isSwitchingVersion = false }
+
+        let sdkSpec = "\(plugin)@\(version)"
+        let projectName = projectURL.lastPathComponent
+        if appState.isUITestMode || appState.isPreviewMode {
+            showNewTerminalReminder = true
+            lastChangedSummary = String(
+                localized: "vfox.use.project_done",
+                defaultValue: "Bound \(sdkSpec) in \(projectName)/.vfox.toml.",
+                table: "CoreViews"
+            )
+            return
+        }
+
+        do {
+            try await appState.vfoxService.useProjectVersion(
+                plugin: plugin,
+                version: version,
+                projectDirectory: projectURL
+            )
+            recentProjects = (try? appState.stateStore.listRecentProjects(limit: 12)) ?? recentProjects
+            localMatrix = try await appState.vfoxService.localSDKMatrix(workingDirectory: projectURL.path)
+            rebuildPluginRows()
+            showNewTerminalReminder = true
+            lastChangedSummary = String(
+                localized: "vfox.use.project_done",
+                defaultValue: "Bound \(sdkSpec) in \(projectName)/.vfox.toml.",
+                table: "CoreViews"
+            )
+        } catch {
+            appState.errorCenter.present(error, context: "vfox use -p \(plugin)@\(version)")
+        }
+    }
+
+    // MARK: - Verify Version in New Terminal (`0o700` Script)
+
+    func verifySelectedPluginInNewTerminal() async {
+        guard let appState, let pluginName = selectedPluginName else { return }
+        let expectedVersion = selectedLocalEntry?.activeVersion ?? selectedLocalEntry?.installedVersions.first
+        let command = VfoxService.verificationCommand(for: pluginName)
+
+        do {
+            let scriptURL = try appState.vfoxService.generateVerificationScript(
+                for: pluginName,
+                expectedVersion: expectedVersion,
+                projectDirectory: selectedProjectURL
+            )
+
+            if appState.isUITestMode || appState.isPreviewMode {
+                lastVerificationMessage = String(
+                    localized: "vfox.verify.fixture_ready",
+                    defaultValue: "Generated 0700 verification script for '\(command)'.",
+                    table: "CoreViews"
+                )
+                return
+            }
+
+            let config = NSWorkspace.OpenConfiguration()
+            config.activates = true
+
+            if let terminalURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Terminal") {
+                _ = try await NSWorkspace.shared.open(
+                    [scriptURL],
+                    withApplicationAt: terminalURL,
+                    configuration: config
+                )
+            } else {
+                NSWorkspace.shared.open(scriptURL)
+            }
+
+            lastVerificationMessage = String(
+                localized: "vfox.verify.opened",
+                defaultValue: "Opened Terminal to run '\(command)'.",
+                table: "CoreViews"
+            )
+        } catch {
+            appState.errorCenter.present(error: error, context: "Verify Version in New Terminal")
+        }
+    }
+
+    // MARK: - Non-Proxy vfox Settings
+
+    func loadVfoxConfig() async {
+        guard let appState else { return }
+        vfoxConfigStatusMessage = nil
+
+        if appState.isUITestMode || appState.isPreviewMode {
+            configPathMode = "baseline"
+            configLegacyVersionFileEnabled = true
+            configLegacyVersionFileStrategy = "specified"
+            configSDKPath = ""
+            return
+        }
+
+        if let snapshot = try? await appState.vfoxService.readConfig() {
+            configPathMode = snapshot.pathMode ?? "baseline"
+            configLegacyVersionFileEnabled = snapshot.legacyVersionFileEnabled
+            configLegacyVersionFileStrategy = snapshot.legacyVersionFileStrategy ?? "specified"
+            configSDKPath = snapshot.sdkPath ?? ""
+        }
+    }
+
+    func saveVfoxConfig(includeAdvanced: Bool) async {
+        guard let appState, !isSavingVfoxConfig else { return }
+        isSavingVfoxConfig = true
+        vfoxConfigStatusMessage = nil
+        defer { isSavingVfoxConfig = false }
+
+        if appState.isUITestMode || appState.isPreviewMode {
+            vfoxConfigStatusMessage = String(
+                localized: "vfox.config.saved",
+                defaultValue: "Saved vfox configuration.",
+                table: "CoreViews"
+            )
+            return
+        }
+
+        do {
+            try await appState.vfoxService.setConfig(
+                key: "legacyVersionFile.enable",
+                value: configLegacyVersionFileEnabled ? "true" : "false"
+            )
+            try await appState.vfoxService.setConfig(
+                key: "legacyVersionFile.strategy",
+                value: configLegacyVersionFileStrategy
+            )
+            if includeAdvanced {
+                try await appState.vfoxService.setConfig(key: "path.mode", value: configPathMode)
+                let trimmedPath = configSDKPath.trimmingCharacters(in: .whitespacesAndNewlines)
+                try await appState.vfoxService.setConfig(
+                    key: "storage.sdkPath",
+                    value: trimmedPath.isEmpty ? nil : trimmedPath
+                )
+            } else {
+                try await appState.vfoxService.setConfig(key: "path.mode", value: "baseline")
+            }
+            vfoxConfigStatusMessage = String(
+                localized: "vfox.config.saved",
+                defaultValue: "Saved vfox configuration.",
+                table: "CoreViews"
+            )
+        } catch {
+            appState.errorCenter.present(error, context: "Save vfox Configuration")
+        }
+    }
+
+    // MARK: - Helpers
+
+    private func isExistingDirectory(_ url: URL) -> Bool {
+        (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
+    }
+
+    private func subscribeToEventBus(appState: AppState) {
+        eventTask?.cancel()
+        let bus = appState.eventBus
+        eventTask = Task { @MainActor [weak self] in
+            let stream = await bus.subscribe()
+            for await event in stream {
+                guard !Task.isCancelled, let self else { break }
+                switch event {
+                case .vfoxInventoryChanged:
+                    await self.loadAll()
+                case let .catalogUpdated(source, _, _) where source == .vfoxRegistry:
+                    await self.loadAll()
+                case .preferencesChanged:
+                    await self.loadVfoxConfig()
+                case .brewInventoryChanged, .caskInventoryChanged, .catalogUpdated,
+                    .diagnosticsUpdated, .proxyConfigChanged, .shellConfigChanged,
+                    .activeTaskChanged, .networkStatusChanged:
+                    break
+                }
+            }
+        }
+    }
+
+    // MARK: - Offline UI Test & Preview Fixtures
+
+    private func buildOfflineFixtureMatrix(
+        additionalInstalled: (plugin: String, version: String)? = nil
+    ) -> [VfoxLocalSDKEntry] {
+        var entries: [VfoxLocalSDKEntry] = []
+        for plugin in fixtureInstalledPlugins.sorted() {
+            if plugin == "nodejs" {
+                var versions = ["22.14.0", "20.18.1"]
+                if let extra = additionalInstalled, extra.plugin.lowercased() == "nodejs",
+                    !versions.contains(extra.version)
+                {
+                    versions.insert(extra.version, at: 0)
+                }
+                entries.append(
+                    VfoxLocalSDKEntry(
+                        plugin: "nodejs",
+                        pluginDirectoryPath: "~/.vfox/plugin/nodejs",
+                        installedVersions: versions,
+                        activeVersion: "22.14.0",
+                        requiredVersion: selectedProjectURL != nil ? "22.14.0" : nil,
+                        activeScope: selectedProjectURL != nil ? "project" : "global"
+                    )
+                )
+            } else {
+                let versions: [String] =
+                    if let extra = additionalInstalled, extra.plugin.lowercased() == plugin {
+                        [extra.version]
+                    } else {
+                        []
+                    }
+                entries.append(
+                    VfoxLocalSDKEntry(
+                        plugin: plugin,
+                        pluginDirectoryPath: "~/.vfox/plugin/\(plugin)",
+                        installedVersions: versions,
+                        activeVersion: versions.first,
+                        activeScope: versions.isEmpty ? nil : "global"
+                    )
+                )
+            }
+        }
+        return entries
+    }
+
+    private func buildOfflineAvailableVersions(
+        for plugin: String,
+        fromCache: Bool
+    ) -> VfoxAvailableVersionsResult {
+        let versions: [VfoxAvailableVersionDTO]
+        switch plugin.lowercased() {
+        case "nodejs":
+            versions = [
+                VfoxAvailableVersionDTO(
+                    version: "22.14.0",
+                    note: "LTS (Jod)",
+                    addition: [VfoxAdditionDTO(name: "npm", version: "10.9.2")]
+                ),
+                VfoxAvailableVersionDTO(
+                    version: "22.13.1",
+                    note: "LTS",
+                    addition: [VfoxAdditionDTO(name: "npm", version: "10.9.2")]
+                ),
+                VfoxAvailableVersionDTO(
+                    version: "20.18.1",
+                    note: "LTS (Iron)",
+                    addition: [VfoxAdditionDTO(name: "npm", version: "10.8.2")]
+                ),
+                VfoxAvailableVersionDTO(version: "18.20.7", note: "Maintenance LTS"),
+            ]
+        case "python":
+            versions = [
+                VfoxAvailableVersionDTO(version: "3.13.2", note: "Latest"),
+                VfoxAvailableVersionDTO(version: "3.12.9", note: "Stable"),
+                VfoxAvailableVersionDTO(version: "3.11.11", note: "Security"),
+            ]
+        case "golang":
+            versions = [
+                VfoxAvailableVersionDTO(version: "1.24.0", note: "Latest"),
+                VfoxAvailableVersionDTO(version: "1.23.6", note: "Stable"),
+            ]
+        default:
+            versions = [
+                VfoxAvailableVersionDTO(version: "1.0.0", note: "Latest")
+            ]
+        }
+
+        return VfoxAvailableVersionsResult(
+            plugin: plugin,
+            versions: versions,
+            fromCache: fromCache,
+            isStale: false,
+            fetchedAt: Date()
+        )
+    }
+}
