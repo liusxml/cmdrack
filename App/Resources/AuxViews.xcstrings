@@ -1,0 +1,5792 @@
+{
+  "sourceLanguage": "en",
+  "strings": {
+    "aux.common.cancel": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cancel"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "取消"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "取消"
+          }
+        }
+      }
+    },
+    "aux.common.close": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Close"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "关闭"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "關閉"
+          }
+        }
+      }
+    },
+    "aux.common.copy": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copy"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "复制"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "複製"
+          }
+        }
+      }
+    },
+    "aux.common.dismiss": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dismiss"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "关闭"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "關閉"
+          }
+        }
+      }
+    },
+    "aux.common.retry": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Retry"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重试"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重試"
+          }
+        }
+      }
+    },
+    "aux.common.reveal_in_finder": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reveal in Finder"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在访达中显示"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在 Finder 中顯示"
+          }
+        }
+      }
+    },
+    "mcp.action.export_skill": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Export SKILL.md…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "导出 SKILL.md…"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "匯出 SKILL.md…"
+          }
+        }
+      }
+    },
+    "mcp.action.reaudit": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Re-Audit"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重新巡检"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重新巡檢"
+          }
+        }
+      }
+    },
+    "mcp.audit.copy_log": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copy Log"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "复制日志"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "複製日誌"
+          }
+        }
+      }
+    },
+    "mcp.audit.empty.desc": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Redacted tool invocations appended by cmdrack mcp-server will appear here with correlation IDs and latency."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "由 cmdrack mcp-server 追加写入的脱敏工具调用记录将在此显示，包含关联 ID 与耗时。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "由 cmdrack mcp-server 追加寫入的去敏工具呼叫記錄將在此顯示，包含關聯 ID 與耗時。"
+          }
+        }
+      }
+    },
+    "mcp.audit.empty.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No MCP Tool Calls Recorded"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂无 MCP 工具调用记录"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暫無 MCP 工具呼叫記錄"
+          }
+        }
+      }
+    },
+    "mcp.audit.filter.all": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "All"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "全部"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "全部"
+          }
+        }
+      }
+    },
+    "mcp.audit.filter.all_tools": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "All Tools"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "全部工具"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "全部工具"
+          }
+        }
+      }
+    },
+    "mcp.audit.filter.errors": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Errors"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅失败"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "僅失敗"
+          }
+        }
+      }
+    },
+    "mcp.audit.filter.ok": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Succeeded"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅成功"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "僅成功"
+          }
+        }
+      }
+    },
+    "mcp.audit.refresh": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Refresh Log"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "刷新日志"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重新整理日誌"
+          }
+        }
+      }
+    },
+    "mcp.audit.registered_path": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Binary: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已注册路径：%@"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已註冊路徑：%@"
+          }
+        }
+      }
+    },
+    "mcp.audit.status_filter": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Status"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "状态"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "狀態"
+          }
+        }
+      }
+    },
+    "mcp.audit.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sanitized MCP Audit Log (mcp.jsonl)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "脱敏 MCP 审计日志（mcp.jsonl）"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "去敏 MCP 稽核日誌（mcp.jsonl）"
+          }
+        }
+      }
+    },
+    "mcp.audit.tool_filter": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tool"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "工具"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "工具"
+          }
+        }
+      }
+    },
+    "mcp.audit.truncated_badge": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Truncated"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已裁剪"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已裁剪"
+          }
+        }
+      }
+    },
+    "mcp.claude.lossless_badge": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lossless JSON Merge + Diff"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无损 JSON 合并 + Diff"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "無損 JSON 合併 + Diff"
+          }
+        }
+      }
+    },
+    "mcp.claude.note": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Previews a unified Diff and writes a timestamped backup before merging mcpServers.cmdrack. Files with JSONC comments degrade safely to copyable snippet guidance without modifying disk."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "合并 mcpServers.cmdrack 前先展示统一 Diff 并写入时间戳备份；若原文件包含 JSONC 注释，则安全降级为可复制片段且不改写磁盘。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "合併 mcpServers.cmdrack 前先顯示統一 Diff 並寫入時間戳備份；若原檔案包含 JSONC 註解，則安全降級為可複製片段且不改寫磁碟。"
+          }
+        }
+      }
+    },
+    "mcp.claude.register_action": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Register Claude Desktop…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "接入 Claude Desktop…"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "接入 Claude Desktop…"
+          }
+        }
+      }
+    },
+    "mcp.claude.unregister_action": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unregister…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "反注册…"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "取消註冊…"
+          }
+        }
+      }
+    },
+    "mcp.claude.update_action": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Update Registration…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更新接入配置…"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更新接入設定…"
+          }
+        }
+      }
+    },
+    "mcp.claude_sheet.confirm_register": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Backup & Register"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "备份并接入"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "備份並接入"
+          }
+        }
+      }
+    },
+    "mcp.claude_sheet.confirm_unregister": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Backup & Remove"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "备份并移除"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "備份並移除"
+          }
+        }
+      }
+    },
+    "mcp.claude_sheet.degraded.invalid_servers": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Automatic merge was skipped because the existing mcpServers field is not a JSON object."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已跳过自动合并：现有的 mcpServers 字段不是标准 JSON 对象。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已略過自動合併：現有的 mcpServers 欄位不是標準 JSON 物件。"
+          }
+        }
+      }
+    },
+    "mcp.claude_sheet.degraded.jsonc": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Automatic merge was skipped because claude_desktop_config.json contains JSONC comments (// or /* */). Copy the snippet below and merge manually to preserve your comments."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已跳过自动合并：claude_desktop_config.json 包含 JSONC 注释（// 或 /* */）。请复制下方片段手工合并以保留原有注释。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已略過自動合併：claude_desktop_config.json 包含 JSONC 註解（// 或 /* */）。請複製下方片段手動合併以保留原有註解。"
+          }
+        }
+      }
+    },
+    "mcp.claude_sheet.degraded.malformed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Automatic merge was skipped because claude_desktop_config.json is not valid strict JSON. Fix the JSON syntax or paste the snippet manually."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已跳过自动合并：claude_desktop_config.json 不是合法的严格 JSON。请先修复语法或手动粘贴下方片段。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已略過自動合併：claude_desktop_config.json 不是合法的嚴格 JSON。請先修復語法或手動貼上下方片段。"
+          }
+        }
+      }
+    },
+    "mcp.claude_sheet.degraded.non_object": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Automatic merge was skipped because the root of claude_desktop_config.json is not a JSON object."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已跳过自动合并：claude_desktop_config.json 根节点不是 JSON 对象。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已略過自動合併：claude_desktop_config.json 根節點不是 JSON 物件。"
+          }
+        }
+      }
+    },
+    "mcp.claude_sheet.diff_heading": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unified Diff Preview (timestamped backup created before atomic write)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "统一 Diff 预览（原子写入前自动创建时间戳备份）"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "統一 Diff 預覽（原子寫入前自動建立時間戳備份）"
+          }
+        }
+      }
+    },
+    "mcp.claude_sheet.no_changes": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No changes required — Claude Desktop config is already up to date."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无需变更——Claude Desktop 配置已是最新状态。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "無需變更——Claude Desktop 設定已是最新狀態。"
+          }
+        }
+      }
+    },
+    "mcp.claude_sheet.register_title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Register CmdRack in Claude Desktop"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将 CmdRack 接入 Claude Desktop"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "將 CmdRack 接入 Claude Desktop"
+          }
+        }
+      }
+    },
+    "mcp.claude_sheet.symlink_confirm": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Allow writing directly to symlink target (backup preserved)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "确认直接写入软链目标文件（自动留存备份）"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "確認直接寫入符號連結目標檔案（自動留存備份）"
+          }
+        }
+      }
+    },
+    "mcp.claude_sheet.symlink_desc": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "claude_desktop_config.json is a symlink to %@. Confirm writing to the resolved target with automatic backup."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "claude_desktop_config.json 是指向 %@ 的软链。请确认写入解析后的目标文件（写前自动备份）。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "claude_desktop_config.json 是指向 %@ 的符號連結。請確認寫入解析後的目標檔案（寫前自動備份）。"
+          }
+        }
+      }
+    },
+    "mcp.claude_sheet.symlink_title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Configuration Symlink Detected"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "检测到配置文件软链"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "偵測到設定檔符號連結"
+          }
+        }
+      }
+    },
+    "mcp.claude_sheet.unregister_title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unregister CmdRack from Claude Desktop"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "从 Claude Desktop 反注册 CmdRack"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "從 Claude Desktop 取消註冊 CmdRack"
+          }
+        }
+      }
+    },
+    "mcp.cli_skill.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Coding Agent Track: cmdrack CLI & SKILL.md"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Coding Agent 通道：cmdrack CLI 与 SKILL.md"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Coding Agent 通道：cmdrack CLI 與 SKILL.md"
+          }
+        }
+      }
+    },
+    "mcp.cli_skill.zero_mcp_badge": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "0 Persistent MCP Tokens"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "零常驻 MCP Token"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "零常駐 MCP Token"
+          }
+        }
+      }
+    },
+    "mcp.clients.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MCP Client Integrations"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MCP 客户端接入配置"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MCP 用戶端接入設定"
+          }
+        }
+      }
+    },
+    "mcp.header.subtitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Low-noise dual-track AI integration: SKILL.md + cmdrack --json for Coding Agents, and 4 read-only/plan MCP tools for desktop clients."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "双轨低噪声 AI 接入：Coding Agent 走 SKILL.md + cmdrack --json，无终端桌面客户端走 4 个只读与预演 MCP 工具。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "雙軌低噪訊 AI 接入：Coding Agent 走 SKILL.md + cmdrack --json，無終端桌面用戶端走 4 個唯讀與預演 MCP 工具。"
+          }
+        }
+      }
+    },
+    "mcp.header.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AI · MCP & Read-Only CLI"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AI · MCP 与只读 CLI"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AI · MCP 與唯讀 CLI"
+          }
+        }
+      }
+    },
+    "mcp.health.badge.healthy": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Healthy"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正常"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正常"
+          }
+        }
+      }
+    },
+    "mcp.health.badge.missing_binary": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Missing Binary"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "二进制缺失"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "二進位檔缺失"
+          }
+        }
+      }
+    },
+    "mcp.health.badge.not_configured": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Not Configured"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未配置"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未設定"
+          }
+        }
+      }
+    },
+    "mcp.health.badge.stale_path": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Stale Path"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "路径过期"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "路徑過期"
+          }
+        }
+      }
+    },
+    "mcp.health.badge.unparseable": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "JSONC / Unparseable"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "JSONC / 无法解析"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "JSONC / 無法解析"
+          }
+        }
+      }
+    },
+    "mcp.health.badge.unsupported_location": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unsupported Location"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "非标准安装位置"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "非標準安裝位置"
+          }
+        }
+      }
+    },
+    "mcp.health.current_bundle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Running Bundle Path"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前运行路径"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目前執行路徑"
+          }
+        }
+      }
+    },
+    "mcp.health.location_explanation": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MCP client registration and the cmdrack CLI symlink require CmdRack.app to live in /Applications/ or ~/Applications/ so registered paths never point to temporary DMG mounts or build directories."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MCP 客户端接入与 cmdrack CLI 软链要求 CmdRack.app 安装于 /Applications/ 或 ~/Applications/，避免注册指向只读 DMG 或临时构建目录的失效路径。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MCP 用戶端接入與 cmdrack CLI 符號連結要求 CmdRack.app 安裝於 /Applications/ 或 ~/Applications/，避免註冊指向唯讀 DMG 或暫時建置目錄的失效路徑。"
+          }
+        }
+      }
+    },
+    "mcp.health.location_ok": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Supported Applications Path"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "安装路径合规"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "安裝路徑合規"
+          }
+        }
+      }
+    },
+    "mcp.health.location_warning": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Move to /Applications"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请移至 /Applications"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "請移至 /Applications"
+          }
+        }
+      }
+    },
+    "mcp.health.no_client_configs": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No existing Claude Desktop, Cursor, Claude Code, Codex CLI, or Windsurf config files were found on disk."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未在磁盘上检测到已有的 Claude Desktop、Cursor、Claude Code、Codex CLI 或 Windsurf 配置文件。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未在磁碟上偵測到已有的 Claude Desktop、Cursor、Claude Code、Codex CLI 或 Windsurf 設定檔。"
+          }
+        }
+      }
+    },
+    "mcp.health.open_applications": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open /Applications"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开 /Applications"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "開啟 /Applications"
+          }
+        }
+      }
+    },
+    "mcp.health.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Host App Install Location & Registered Client Audit"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "应用安装路径健康与客户端配置巡检"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "應用程式安裝路徑健康與用戶端設定巡檢"
+          }
+        }
+      }
+    },
+    "mcp.loading": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Auditing app install location, AI client configs, and MCP logs…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在巡检应用安装位置、AI 客户端配置与 MCP 审计日志…"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在巡檢應用程式安裝位置、AI 用戶端設定與 MCP 稽核日誌…"
+          }
+        }
+      }
+    },
+    "mcp.overlap.description": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Running brew mcp-server alongside CmdRack MCP can cause AI clients to install language runtimes via Homebrew and bypass vfox guardrails. Consider disabling brew mcp-server in the affected client config(s)."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "同时挂载 brew mcp-server 与 CmdRack MCP 可能导致 AI 客户端绕过 vfox 护栏并用 Homebrew 安装语言运行时。建议在受影响的客户端配置中停用 brew mcp-server。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "同時掛載 brew mcp-server 與 CmdRack MCP 可能導致 AI 用戶端繞過 vfox 護欄並用 Homebrew 安裝語言執行環境。建議在受影響的用戶端設定中停用 brew mcp-server。"
+          }
+        }
+      }
+    },
+    "mcp.overlap.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Homebrew brew mcp-server Overlap Detected"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "检测到 Homebrew brew mcp-server 重叠配置"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "偵測到 Homebrew brew mcp-server 重疊設定"
+          }
+        }
+      }
+    },
+    "mcp.skill.copy": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copy SKILL.md"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "复制 SKILL.md"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "複製 SKILL.md"
+          }
+        }
+      }
+    },
+    "mcp.skill.export": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Export…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "导出…"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "匯出…"
+          }
+        }
+      }
+    },
+    "mcp.skill.heading": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Coding Agent SKILL.md (~30 lines)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Coding Agent SKILL.md（约 30 行）"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Coding Agent SKILL.md（約 30 行）"
+          }
+        }
+      }
+    },
+    "mcp.skill.save_prompt": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Export SKILL.md"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "导出 SKILL.md"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "匯出 SKILL.md"
+          }
+        }
+      }
+    },
+    "mcp.snippets.client_picker": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Client"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "客户端"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "用戶端"
+          }
+        }
+      }
+    },
+    "mcp.snippets.copy_command": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copy Command"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "复制命令"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "複製指令"
+          }
+        }
+      }
+    },
+    "mcp.snippets.copy_snippet": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copy Snippet"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "复制片段"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "複製片段"
+          }
+        }
+      }
+    },
+    "mcp.snippets.heading": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copyable MCP Snippets & CLI Commands"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可复制 MCP 配置片段与 CLI 命令"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可複製 MCP 設定片段與 CLI 指令"
+          }
+        }
+      }
+    },
+    "mcp.status.audit_copied": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copied sanitized MCP audit log summary to the clipboard."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已将脱敏 MCP 审计日志摘要复制到剪贴板。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已將去敏 MCP 稽核日誌摘要複製到剪貼簿。"
+          }
+        }
+      }
+    },
+    "mcp.status.claude_registered": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Registered CmdRack MCP server in Claude Desktop config (backup created). Restart Claude Desktop to load."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已将 CmdRack MCP 服务接入 Claude Desktop 配置（已留存备份），重启 Claude Desktop 后生效。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已將 CmdRack MCP 服務接入 Claude Desktop 設定（已留存備份），重新啟動 Claude Desktop 後生效。"
+          }
+        }
+      }
+    },
+    "mcp.status.claude_unchanged": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Claude Desktop configuration is already up to date."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Claude Desktop 配置已是最新状态。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Claude Desktop 設定已是最新狀態。"
+          }
+        }
+      }
+    },
+    "mcp.status.claude_unregistered": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Removed 'cmdrack' from Claude Desktop config while preserving other servers."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已从 Claude Desktop 配置移除 'cmdrack' 节点，其余服务配置保持不变。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已從 Claude Desktop 設定移除 'cmdrack' 節點，其餘服務設定保持不變。"
+          }
+        }
+      }
+    },
+    "mcp.status.skill_copied": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copied Coding Agent SKILL.md to the clipboard."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已将 Coding Agent SKILL.md 复制到剪贴板。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已將 Coding Agent SKILL.md 複製到剪貼簿。"
+          }
+        }
+      }
+    },
+    "mcp.status.skill_exported": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Exported SKILL.md to %@."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已导出 SKILL.md 至 %@。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已匯出 SKILL.md 至 %@。"
+          }
+        }
+      }
+    },
+    "mcp.status.snippet_copied": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copied %@ MCP configuration snippet to the clipboard."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已将 %@ 的 MCP 配置片段复制到剪贴板。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已將 %@ 的 MCP 設定片段複製到剪貼簿。"
+          }
+        }
+      }
+    },
+    "mcp.status.symlink_installed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Installed CLI symlink at %@."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已创建 CLI 软链：%@。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已建立 CLI 符號連結：%@。"
+          }
+        }
+      }
+    },
+    "mcp.status.symlink_installed_fallback": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Installed CLI symlink at %@ (fallback because Homebrew bin/ was not writable). Ensure ~/.local/bin is in PATH."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已回退创建 CLI 软链至 %@（因 Homebrew bin/ 目录不可写）。请确认 ~/.local/bin 已加入 PATH。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已回退建立 CLI 符號連結至 %@（因 Homebrew bin/ 目錄不可寫入）。請確認 ~/.local/bin 已加入 PATH。"
+          }
+        }
+      }
+    },
+    "mcp.status.symlink_none_removed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No CmdRack-managed CLI symlink was present."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前不存在由 CmdRack 托管的 CLI 软链。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目前不存在由 CmdRack 託管的 CLI 符號連結。"
+          }
+        }
+      }
+    },
+    "mcp.status.symlink_removed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Removed CmdRack CLI symlink."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已移除 CmdRack CLI 软链。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已移除 CmdRack CLI 符號連結。"
+          }
+        }
+      }
+    },
+    "mcp.symlink.active_desc": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Active symlink at %@."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前软链已生效：%@。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目前符號連結已生效：%@。"
+          }
+        }
+      }
+    },
+    "mcp.symlink.conflict_desc": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "An unrelated non-CmdRack file exists at %@. CmdRack will not overwrite it."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 已存在非 CmdRack 文件，CmdRack 不会覆盖该文件。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 已存在非 CmdRack 檔案，CmdRack 不會覆寫該檔案。"
+          }
+        }
+      }
+    },
+    "mcp.symlink.default_desc": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Creates /opt/homebrew/bin/cmdrack (falling back to ~/.local/bin/cmdrack) pointing to the embedded cmdrack binary."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "创建指向内嵌 cmdrack 二进制的 /opt/homebrew/bin/cmdrack 软链（不可写时回退至 ~/.local/bin/cmdrack）。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "建立指向內嵌 cmdrack 二進位檔的 /opt/homebrew/bin/cmdrack 符號連結（不可寫入時回退至 ~/.local/bin/cmdrack）。"
+          }
+        }
+      }
+    },
+    "mcp.symlink.inactive_desc": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Links %1$@ (or fallback %2$@) to the embedded cmdrack binary."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将 %1$@（备选 %2$@）软链至内嵌 cmdrack 二进制文件。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "將 %1$@（備選 %2$@）符號連結至內嵌 cmdrack 二進位檔。"
+          }
+        }
+      }
+    },
+    "mcp.symlink.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Install cmdrack CLI Symlink"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "安装 cmdrack CLI 软链"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "安裝 cmdrack CLI 符號連結"
+          }
+        }
+      }
+    },
+    "mcp.tool.inspect_env.contract": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Read-only · Stale-While-Revalidate cache · JSON <= 8 KB"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "只读 · 后台缓存读取 · JSON <= 8 KB"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "唯讀 · 背景快取讀取 · JSON <= 8 KB"
+          }
+        }
+      }
+    },
+    "mcp.tool.inspect_env.desc": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Returns Homebrew and vfox versions, doctor summaries, cached high-severity fixable vulnerability summary, Zsh startup order, and sync_state freshness."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "返回 Homebrew 与 vfox 版本、doctor 摘要、缓存的高危可修复漏洞摘要、Zsh 启动顺序及 sync_state 新鲜度。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "回傳 Homebrew 與 vfox 版本、doctor 摘要、快取的高危可修復漏洞摘要、Zsh 啟動順序及 sync_state 新鮮度。"
+          }
+        }
+      }
+    },
+    "mcp.tool.inventory.contract": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Read-only · Default 30 / max 50 items per page"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "只读 · 默认每页 30 条 / 上限 50 条"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "唯讀 · 預設每頁 30 筆 / 上限 50 筆"
+          }
+        }
+      }
+    },
+    "mcp.tool.inventory.desc": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Returns paginated summaries of installed Formulae/Casks, active vfox plugins/versions, and short launch aliases without dumping raw brew info."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "分页返回已装 Formula / Cask、激活中的 vfox 插件版本与快速启动短别名摘要，不回吐冗长原始 brew info。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "分頁回傳已裝 Formula / Cask、啟用中的 vfox 外掛版本與快速啟動短別名摘要，不回吐冗長原始 brew info。"
+          }
+        }
+      }
+    },
+    "mcp.tool.plan_action.contract": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No host mutations · Single-use GUI re-verification with live --dry-run"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "零本机变更 · GUI 单次消费并现场重跑 --dry-run"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "零本機變更 · GUI 單次消費並現場重跑 --dry-run"
+          }
+        }
+      }
+    },
+    "mcp.tool.plan_action.desc": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Classifies targets across Homebrew and vfox, writes a pure-intent 0600 plan file (30 min TTL, 50-file LRU), and returns a cmdrack://review-plan/<id> deep link."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自动按 Homebrew 与 vfox 护栏分流目标，写入 0600 纯意图计划文件（30 分钟有效、上限 50 份）并返回 cmdrack://review-plan/<id> 深链。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自動按 Homebrew 與 vfox 護欄分流目標，寫入 0600 純意圖計畫檔（30 分鐘有效、上限 50 份）並回傳 cmdrack://review-plan/<id> 深層連結。"
+          }
+        }
+      }
+    },
+    "mcp.tool.search_classify.contract": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Read-only · Control-char stripped descriptions <= 200 chars"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "只读 · 描述剥离控制字符并截断 <= 200 字符"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "唯讀 · 描述剝離控制字元並截斷 <= 200 字元"
+          }
+        }
+      }
+    },
+    "mcp.tool.search_classify.desc": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Searches local catalog.db FTS5 (degrading cleanly if absent) and classifies ownership as vfox vs Homebrew with guardrail reasoning."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "检索本地 catalog.db FTS5 索引（缺失时优雅降级），输出 Homebrew 与 vfox 归属判定及分流护栏原因。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "檢索本機 catalog.db FTS5 索引（缺失時優雅降級），輸出 Homebrew 與 vfox 歸屬判定及分流護欄原因。"
+          }
+        }
+      }
+    },
+    "mcp.tools.badge.plan_only": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "planOnly"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅预演"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "僅預演"
+          }
+        }
+      }
+    },
+    "mcp.tools.badge.readonly": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "readOnly"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "只读"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "唯讀"
+          }
+        }
+      }
+    },
+    "mcp.tools.budget_badge": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Schema < 1,000 tokens · Response <= 8 KB · No sudo"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Schema < 1,000 tokens · 响应 <= 8 KB · 禁止 sudo"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Schema < 1,000 tokens · 回應 <= 8 KB · 禁止 sudo"
+          }
+        }
+      }
+    },
+    "mcp.tools.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Embedded MCP Server Surface (4 Tools · 0 Resources)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "内嵌 MCP 服务暴露面（4 工具 · 0 资源）"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "內嵌 MCP 服務暴露面（4 工具 · 0 資源）"
+          }
+        }
+      }
+    },
+    "quicklaunch.action.add_alias": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Add Alias"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "添加短别名"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新增短別名"
+          }
+        }
+      }
+    },
+    "quicklaunch.action.prune_orphans": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Prune Stale"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "清理失效项"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "清理失效項目"
+          }
+        }
+      }
+    },
+    "quicklaunch.action.prune_orphans_help": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remove auto-Cask aliases whose target .app or Caskroom folder no longer exists"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "清理目标 .app 或 Caskroom 目录已不存在的自动 Cask 短别名"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "清理目標 .app 或 Caskroom 目錄已不存在的自動 Cask 短別名"
+          }
+        }
+      }
+    },
+    "quicklaunch.action.test_launcher": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Test Floating Quick Launcher"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "测试浮动快捷启动窗"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "測試浮動快速啟動視窗"
+          }
+        }
+      }
+    },
+    "quicklaunch.delete.action": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Delete Alias"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "删除别名"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "刪除別名"
+          }
+        }
+      }
+    },
+    "quicklaunch.delete.confirm_message": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Removing '%@' deletes it from the Quick Launcher and removes its Zsh function from shell.zsh. The target application will not be uninstalled."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "删除“%@”会将其从快捷启动浮窗中移除，并同步清理 shell.zsh 中的对应 Zsh 函数，不会卸载目标应用。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "刪除「%@」會將其從快速啟動浮窗中移除，並同步清理 shell.zsh 中的對應 Zsh 函式，不會解除安裝目標應用程式。"
+          }
+        }
+      }
+    },
+    "quicklaunch.delete.confirm_title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remove Short Alias?"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "确认删除短别名？"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "確認刪除短別名？"
+          }
+        }
+      }
+    },
+    "quicklaunch.editor.add_title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Add Manual Short Alias"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "添加手动短别名"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新增手動短別名"
+          }
+        }
+      }
+    },
+    "quicklaunch.editor.alias_hint": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "2–16 lowercase letters, digits, '-' or '_'. Reserved POSIX/CLI names (ls, cd, git, brew, vfox…) are blocked."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "使用 2–16 位小写字母、数字、'-' 或 '_'。系统保留的 POSIX / CLI 命令（如 ls、cd、git、brew、vfox 等）会被自动拦截。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "使用 2–16 位小寫字母、數字、'-' 或 '_'。系統保留的 POSIX / CLI 指令（如 ls、cd、git、brew、vfox 等）會被自動攔截。"
+          }
+        }
+      }
+    },
+    "quicklaunch.editor.alias_label": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Short Alias"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "短别名"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "短別名"
+          }
+        }
+      }
+    },
+    "quicklaunch.editor.alias_placeholder": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "e.g. cot, gh, dg"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "例如 cot、gh、dg"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "例如 cot、gh、dg"
+          }
+        }
+      }
+    },
+    "quicklaunch.editor.browse_app": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose .app…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "选择 .app…"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "選擇 .app…"
+          }
+        }
+      }
+    },
+    "quicklaunch.editor.create_action": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Create Alias"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "创建短别名"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "建立短別名"
+          }
+        }
+      }
+    },
+    "quicklaunch.editor.edit_title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Edit Short Alias"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "编辑短别名"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "編輯短別名"
+          }
+        }
+      }
+    },
+    "quicklaunch.editor.no_discovered_apps": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No matching discovered apps. Use 'Choose .app…' to pick any bundle."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未找到匹配的已发现应用，可点击“选择 .app…”手工选取任意应用。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "找不到相符的已探索應用程式，可點擊「選擇 .app…」手動選取任意應用程式。"
+          }
+        }
+      }
+    },
+    "quicklaunch.editor.save_action": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Save Changes"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保存修改"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "儲存變更"
+          }
+        }
+      }
+    },
+    "quicklaunch.editor.search_apps": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Search discovered applications…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "搜索已发现的应用…"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "搜尋已探索的應用程式…"
+          }
+        }
+      }
+    },
+    "quicklaunch.editor.subtitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Short aliases appear first in the floating Quick Launcher and optionally sync as collision-safe Zsh functions."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "短别名在浮动快捷启动窗中置顶直启，并可选择同步为防命令冲突的 Zsh 终端函数。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "短別名在浮動快速啟動視窗中置頂直啟，並可選擇同步為防指令衝突的 Zsh 終端函式。"
+          }
+        }
+      }
+    },
+    "quicklaunch.editor.sync_zsh_toggle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sync collision-safe Zsh function to ~/.config/cmdrack/shell.zsh"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "同步防冲突 Zsh 启动函数至 ~/.config/cmdrack/shell.zsh"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "同步防衝突 Zsh 啟動函式至 ~/.config/cmdrack/shell.zsh"
+          }
+        }
+      }
+    },
+    "quicklaunch.editor.target_app": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Target Application (.app)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目标应用（.app）"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目標應用程式（.app）"
+          }
+        }
+      }
+    },
+    "quicklaunch.editor.zsh_preview": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Generated Zsh Function Guard"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将生成的防冲突 Zsh 函数"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "將產生的防衝突 Zsh 函式"
+          }
+        }
+      }
+    },
+    "quicklaunch.empty.add_first": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Add Manual Alias"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "添加手动短别名"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新增手動短別名"
+          }
+        }
+      }
+    },
+    "quicklaunch.empty.clear_filters": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clear Filters"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "清除筛选条件"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "清除篩選條件"
+          }
+        }
+      }
+    },
+    "quicklaunch.empty.desc": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cask apps installed via CmdRack automatically register short aliases here, or you can manually bind any installed .app."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "通过 CmdRack 安装的标准 Cask 应用会自动在此生成短别名，也可以为任意已装 .app 手动创建。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "透過 CmdRack 安裝的標準 Cask 應用程式會自動在此產生短別名，也可以為任意已裝 .app 手動建立。"
+          }
+        }
+      }
+    },
+    "quicklaunch.empty.filtered_desc": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Try clearing the search query or switching the origin filter."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请尝试清空搜索关键词或切换来源筛选。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "請嘗試清空搜尋關鍵字或切換來源篩選。"
+          }
+        }
+      }
+    },
+    "quicklaunch.empty.filtered_title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No Matching Short Aliases"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有匹配的短别名"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "沒有相符的短別名"
+          }
+        }
+      }
+    },
+    "quicklaunch.empty.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No Short Aliases Yet"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂无短别名"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暫無短別名"
+          }
+        }
+      }
+    },
+    "quicklaunch.filter.all": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "All"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "全部"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "全部"
+          }
+        }
+      }
+    },
+    "quicklaunch.filter.auto_cask": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Auto Cask"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自动 Cask"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自動 Cask"
+          }
+        }
+      }
+    },
+    "quicklaunch.filter.label": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Origin"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "来源"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "來源"
+          }
+        }
+      }
+    },
+    "quicklaunch.filter.manual": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Manual"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "手动"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "手動"
+          }
+        }
+      }
+    },
+    "quicklaunch.header.subtitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Floating app launcher with collision-safe Zsh functions synced automatically for Cask apps and manual shortcuts."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "轻量浮动应用启动器与防冲突 Zsh 短别名函数注册表，支持 Cask 装后自动生成与手动维护。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "輕量浮動應用程式啟動器與防衝突 Zsh 短別名函式註冊表，支援 Cask 裝後自動產生與手動維護。"
+          }
+        }
+      }
+    },
+    "quicklaunch.header.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quick Launch & Short Aliases"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "快速启动与短别名"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "快速啟動與短別名"
+          }
+        }
+      }
+    },
+    "quicklaunch.hotkey.help": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open Settings to customize or disable the global Quick Launcher shortcut"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开设置以自定义或停用全局快捷启动快捷键"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "開啟設定以自訂或停用全域快速啟動快捷鍵"
+          }
+        }
+      }
+    },
+    "quicklaunch.hotkey.label": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hotkey: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "快捷键：%@"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "快捷鍵：%@"
+          }
+        }
+      }
+    },
+    "quicklaunch.loading": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Loading short-alias registry and scanning applications…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在加载短别名注册表并扫描本机应用…"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在載入短別名註冊表並掃描本機應用程式…"
+          }
+        }
+      }
+    },
+    "quicklaunch.metric.auto_cask": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Auto Cask"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自动 Cask"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自動 Cask"
+          }
+        }
+      }
+    },
+    "quicklaunch.metric.manual": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Manual"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "手动"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "手動"
+          }
+        }
+      }
+    },
+    "quicklaunch.metric.total": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Total Aliases"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "短别名总数"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "短別名總數"
+          }
+        }
+      }
+    },
+    "quicklaunch.metric.zsh_synced": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Synced to Zsh"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已同步终端"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已同步終端"
+          }
+        }
+      }
+    },
+    "quicklaunch.open_panel.prompt": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Select App"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "选择应用"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "選擇應用程式"
+          }
+        }
+      }
+    },
+    "quicklaunch.origin.auto_cask_token": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cask: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cask：%@"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cask：%@"
+          }
+        }
+      }
+    },
+    "quicklaunch.row.delete_help": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Delete Alias"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "删除别名"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "刪除別名"
+          }
+        }
+      }
+    },
+    "quicklaunch.row.edit_help": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Edit Alias"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "编辑别名"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "編輯別名"
+          }
+        }
+      }
+    },
+    "quicklaunch.row.enabled": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enabled"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "启用"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "啟用"
+          }
+        }
+      }
+    },
+    "quicklaunch.row.launch_help": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Launch Application"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "启动应用"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "啟動應用程式"
+          }
+        }
+      }
+    },
+    "quicklaunch.row.missing_app": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "App Missing"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "应用不存在"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "應用程式不存在"
+          }
+        }
+      }
+    },
+    "quicklaunch.row.zsh_func": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Zsh Function"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Zsh 函数"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Zsh 函式"
+          }
+        }
+      }
+    },
+    "quicklaunch.search.clear": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clear search filter"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "清除搜索筛选"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "清除搜尋篩選"
+          }
+        }
+      }
+    },
+    "quicklaunch.search.placeholder": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Filter aliases, apps, or Cask tokens (⌘F)…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "搜索短别名、应用名称或 Cask 标识（⌘F）…"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "搜尋短別名、應用程式名稱或 Cask 識別碼（⌘F）…"
+          }
+        }
+      }
+    },
+    "quicklaunch.status.created": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Added short alias '%1$@' for %2$@."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已为 %2$@ 添加短别名“%1$@”。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已為 %2$@ 新增短別名「%1$@」。"
+          }
+        }
+      }
+    },
+    "quicklaunch.status.deleted": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Removed short alias '%@'."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已删除短别名“%@”。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已刪除短別名「%@」。"
+          }
+        }
+      }
+    },
+    "quicklaunch.status.prune_none": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No orphaned auto-Cask aliases found."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未发现失效的自动 Cask 短别名。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未發現失效的自動 Cask 短別名。"
+          }
+        }
+      }
+    },
+    "quicklaunch.status.prune_removed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cleaned %lld orphaned auto-Cask alias(es)."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已清理 %lld 个失效的自动 Cask 短别名。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已清理 %lld 個失效的自動 Cask 短別名。"
+          }
+        }
+      }
+    },
+    "quicklaunch.status.updated": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Updated short alias '%@' and synced configuration."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已更新短别名“%@”并同步配置。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已更新短別名「%@」並同步設定。"
+          }
+        }
+      }
+    },
+    "quicklaunch.status.zsh_sync_off": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Disabled Zsh function '%@' in shell.zsh."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已停用 shell.zsh 中的 Zsh 函数“%@”。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已停用 shell.zsh 中的 Zsh 函式「%@」。"
+          }
+        }
+      }
+    },
+    "quicklaunch.status.zsh_sync_on": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enabled Zsh function '%@' in shell.zsh."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已启用 shell.zsh 中的 Zsh 函数“%@”。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已啟用 shell.zsh 中的 Zsh 函式「%@」。"
+          }
+        }
+      }
+    },
+    "quicklaunch.validation.already_in_use": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Alias is already assigned to %@."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "该短别名已被 %@ 占用。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "該短別名已被 %@ 佔用。"
+          }
+        }
+      }
+    },
+    "quicklaunch.validation.available": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Available — no conflict with POSIX/CLI commands or existing aliases."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可用——未与 POSIX / CLI 命令或已有短别名冲突。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可用——未與 POSIX / CLI 指令或已有短別名衝突。"
+          }
+        }
+      }
+    },
+    "quicklaunch.validation.empty": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enter a 2–16 character short alias starting with a lowercase letter."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请输入 2–16 位以小写字母开头的短别名。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "請輸入 2–16 位以小寫字母開頭的短別名。"
+          }
+        }
+      }
+    },
+    "quicklaunch.validation.invalid_format": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use 2–16 lowercase letters, digits, '-' or '_', starting with a letter."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请使用以字母开头的 2–16 位小写字母、数字、'-' 或 '_'。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "請使用以字母開頭的 2–16 位小寫字母、數字、'-' 或 '_'。"
+          }
+        }
+      }
+    },
+    "quicklaunch.validation.reserved": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "'%@' is a reserved POSIX/CLI command or stop-word and cannot be shadowed."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "“%@”是保留的 POSIX / CLI 命令或停用词，禁止覆写遮蔽。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "「%@」是保留的 POSIX / CLI 指令或停用詞，禁止覆寫遮蔽。"
+          }
+        }
+      }
+    },
+    "terminal.action.apply_fence": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apply .zshrc Fence"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "写入 .zshrc 围栏块"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "寫入 .zshrc 圍欄區塊"
+          }
+        }
+      }
+    },
+    "terminal.action.remove_fence": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remove .zshrc Fence"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移除 .zshrc 围栏块"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移除 .zshrc 圍欄區塊"
+          }
+        }
+      }
+    },
+    "terminal.action.reveal_backup": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reveal Backup"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "查看备份文件"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "檢視備份檔案"
+          }
+        }
+      }
+    },
+    "terminal.action.sync_shell": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sync shell.zsh"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "同步 shell.zsh"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "同步 shell.zsh"
+          }
+        }
+      }
+    },
+    "terminal.alias.add_button": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "New Alias"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新增别名"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新增別名"
+          }
+        }
+      }
+    },
+    "terminal.alias.empty": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No managed Zsh aliases yet."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂无托管的 Zsh 别名。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暫無託管的 Zsh 別名。"
+          }
+        }
+      }
+    },
+    "terminal.alias.heading": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Custom Shell Aliases (%lld)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自定义 Shell 别名（%lld）"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自訂 Shell 別名（%lld）"
+          }
+        }
+      }
+    },
+    "terminal.alias.name_placeholder": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Alias (e.g. ll)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "别名（如 ll）"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "別名（如 ll）"
+          }
+        }
+      }
+    },
+    "terminal.alias.save_button": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Save Alias"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保存别名"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "儲存別名"
+          }
+        }
+      }
+    },
+    "terminal.alias.value_placeholder": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Command (e.g. eza -la --git)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "命令（如 eza -la --git）"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "指令（如 eza -la --git）"
+          }
+        }
+      }
+    },
+    "terminal.chain.conflicts_title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Conflicting Version Managers Detected (%lld)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "检测到冲突的版本管理器（%lld 处）"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "偵測到衝突的版本管理器（%lld 處）"
+          }
+        }
+      }
+    },
+    "terminal.chain.dynamic_exports": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dynamic export expressions detected (verify in Settings): %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "检测到动态 export 表达式（建议在设置中核对路径）：%@"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "偵測到動態 export 運算式（建議在設定中核對路徑）：%@"
+          }
+        }
+      }
+    },
+    "terminal.chain.lines_count": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld lines"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 行"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 行"
+          }
+        }
+      }
+    },
+    "terminal.chain.not_found": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Not present"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不存在"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不存在"
+          }
+        }
+      }
+    },
+    "terminal.chain.symlink_badge": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Symlink"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "软链"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "符號連結"
+          }
+        }
+      }
+    },
+    "terminal.chain.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Zsh Startup Chain Diagnostics"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Zsh 启动链顺序诊断"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Zsh 啟動鏈順序診斷"
+          }
+        }
+      }
+    },
+    "terminal.editor.description": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "All entries are written safely to ~/.config/cmdrack/shell.zsh with POSIX single-quoting and verified with /bin/zsh -n before replacing the active file. Overwriting PATH, HOME, or SHELL is blocked."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "所有条目均按 POSIX 单引号安全转义写入 ~/.config/cmdrack/shell.zsh，并在替换前通过 /bin/zsh -n 静态语法校验；禁止覆写 PATH、HOME 与 SHELL。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "所有項目均按 POSIX 單引號安全跳脫寫入 ~/.config/cmdrack/shell.zsh，並在替換前通過 /bin/zsh -n 靜態語法校驗；禁止覆寫 PATH、HOME 與 SHELL。"
+          }
+        }
+      }
+    },
+    "terminal.editor.syntax_ok": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "/bin/zsh -n passed at %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "/bin/zsh -n 语法校验通过（%@）"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "/bin/zsh -n 語法校驗通過（%@）"
+          }
+        }
+      }
+    },
+    "terminal.editor.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Managed Environment Variables & Aliases"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "托管环境变量与别名编辑器"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "託管環境變數與別名編輯器"
+          }
+        }
+      }
+    },
+    "terminal.entry.delete": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Delete Entry"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "删除条目"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "刪除項目"
+          }
+        }
+      }
+    },
+    "terminal.entry.edit": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Edit Entry"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "编辑条目"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "編輯項目"
+          }
+        }
+      }
+    },
+    "terminal.entry.enabled": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enabled"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "启用"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "啟用"
+          }
+        }
+      }
+    },
+    "terminal.env.add_button": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "New Variable"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新增变量"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新增變數"
+          }
+        }
+      }
+    },
+    "terminal.env.empty": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No managed environment variables yet."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂无托管的环境变量。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暫無託管的環境變數。"
+          }
+        }
+      }
+    },
+    "terminal.env.heading": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Environment Variables (%lld)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "环境变量（%lld）"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "環境變數（%lld）"
+          }
+        }
+      }
+    },
+    "terminal.env.name_placeholder": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "NAME (e.g. APP_ENV)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "变量名（如 APP_ENV）"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "變數名稱（如 APP_ENV）"
+          }
+        }
+      }
+    },
+    "terminal.env.save_button": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Save Env"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保存变量"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "儲存變數"
+          }
+        }
+      }
+    },
+    "terminal.env.update_button": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Update"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更新"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更新"
+          }
+        }
+      }
+    },
+    "terminal.env.value_placeholder": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Value (e.g. dev)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "变量值（如 dev）"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "變數值（如 dev）"
+          }
+        }
+      }
+    },
+    "terminal.fence.active": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fence Active"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "围栏块已启用"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "圍欄區塊已啟用"
+          }
+        }
+      }
+    },
+    "terminal.fence.inactive": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fence Not Installed"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未写入围栏块"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未寫入圍欄區塊"
+          }
+        }
+      }
+    },
+    "terminal.fence_sheet.apply_title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apply CmdRack 4-Line Managed Fence"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "写入 CmdRack 4 行托管围栏块"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "寫入 CmdRack 4 行託管圍欄區塊"
+          }
+        }
+      }
+    },
+    "terminal.fence_sheet.confirm_apply": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Backup & Apply Fence"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "备份并写入围栏块"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "備份並寫入圍欄區塊"
+          }
+        }
+      }
+    },
+    "terminal.fence_sheet.confirm_remove": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Backup & Remove Fence"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "备份并移除围栏块"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "備份並移除圍欄區塊"
+          }
+        }
+      }
+    },
+    "terminal.fence_sheet.copy_fence": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copy 4-Line Fenced Block Instead"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "改为复制 4 行围栏代码"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "改為複製 4 行圍欄程式碼"
+          }
+        }
+      }
+    },
+    "terminal.fence_sheet.diff_heading": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unified Diff Preview (timestamped backup & /bin/zsh -n validation run before write)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "统一 Diff 预览（写前自动留存时间戳备份并执行 /bin/zsh -n 校验）"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "統一 Diff 預覽（寫前自動留存時間戳備份並執行 /bin/zsh -n 校驗）"
+          }
+        }
+      }
+    },
+    "terminal.fence_sheet.no_changes": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No changes required — target .zshrc is already up to date."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无需变更——目标 .zshrc 已处于最新状态。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "無需變更——目標 .zshrc 已處於最新狀態。"
+          }
+        }
+      }
+    },
+    "terminal.fence_sheet.remove_title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remove CmdRack Managed Fence"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移除 CmdRack 托管围栏块"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移除 CmdRack 託管圍欄區塊"
+          }
+        }
+      }
+    },
+    "terminal.fence_sheet.symlink_confirm": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "I confirm writing directly to symlink target (with automatic backup)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "我确认直接写入软链指向的目标文件（写前自动备份）"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "我確認直接寫入符號連結指向的目標檔案（寫前自動備份）"
+          }
+        }
+      }
+    },
+    "terminal.fence_sheet.symlink_desc": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Target .zshrc is a symbolic link pointing to %@. Confirm direct write to the resolved target (preserving the symlink), or copy the 4-line fenced block to paste manually."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目标 .zshrc 是指向 %@ 的软链。请确认写入解析后的真实目标文件（保留原软链），或复制 4 行围栏代码手动粘贴。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目標 .zshrc 是指向 %@ 的符號連結。請確認寫入解析後的真實目標檔案（保留原符號連結），或複製 4 行圍欄程式碼手動貼上。"
+          }
+        }
+      }
+    },
+    "terminal.fence_sheet.symlink_title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dotfiles Symlink Detected"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "检测到 dotfiles 软链"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "偵測到 dotfiles 符號連結"
+          }
+        }
+      }
+    },
+    "terminal.header.subtitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Non-destructive Zsh startup-chain diagnostics, managed environment variables & aliases, and Homebrew CLI presets."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "非破坏性 Zsh 启动链诊断、安全托管环境变量与别名编辑，以及现代 Homebrew CLI 预设清单。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "非破壞性 Zsh 啟動鏈診斷、安全託管環境變數與別名編輯，以及現代 Homebrew CLI 預設清單。"
+          }
+        }
+      }
+    },
+    "terminal.header.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Terminal Tools & Managed Zsh"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "终端工具与 Zsh 托管配置"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "終端工具與 Zsh 託管設定"
+          }
+        }
+      }
+    },
+    "terminal.loading": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Scanning Zsh startup chain and managed shell configuration…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在扫描 Zsh 启动链与托管 Shell 配置…"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在掃描 Zsh 啟動鏈與託管 Shell 設定…"
+          }
+        }
+      }
+    },
+    "terminal.order.both_missing": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Not Initialized"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未初始化"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未初始化"
+          }
+        }
+      }
+    },
+    "terminal.order.desc.both_missing": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Neither brew shellenv nor vfox activate zsh was found. Apply the 4-line CmdRack fence to source ~/.config/cmdrack/shell.zsh safely."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未在 Zsh 启动链中检测到 brew shellenv 与 vfox activate zsh。可写入 4 行 CmdRack 围栏块以安全加载 ~/.config/cmdrack/shell.zsh。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未在 Zsh 啟動鏈中偵測到 brew shellenv 與 vfox activate zsh。可寫入 4 行 CmdRack 圍欄區塊以安全載入 ~/.config/cmdrack/shell.zsh。"
+          }
+        }
+      }
+    },
+    "terminal.order.desc.missing_brew": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No brew shellenv hook was found in your Zsh startup files. Apply the CmdRack fence to initialize Homebrew safely."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未在 Zsh 启动文件中检测到 brew shellenv。可写入 CmdRack 围栏块以安全初始化 Homebrew。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未在 Zsh 啟動檔中偵測到 brew shellenv。可寫入 CmdRack 圍欄區塊以安全初始化 Homebrew。"
+          }
+        }
+      }
+    },
+    "terminal.order.desc.missing_vfox": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No vfox activate zsh hook was found in your Zsh startup files. Apply the CmdRack fence to activate vfox automatically."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未在 Zsh 启动文件中检测到 vfox activate zsh。可写入 CmdRack 围栏块以自动激活 vfox。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未在 Zsh 啟動檔中偵測到 vfox activate zsh。可寫入 CmdRack 圍欄區塊以自動啟用 vfox。"
+          }
+        }
+      }
+    },
+    "terminal.order.desc.optimal": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Homebrew shellenv runs before vfox activate zsh, keeping vfox SDK shims ahead on PATH."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Homebrew shellenv 位于 vfox activate zsh 之前，可确保 vfox SDK shim 在 PATH 中优先命中。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Homebrew shellenv 位於 vfox activate zsh 之前，可確保 vfox SDK shim 在 PATH 中優先命中。"
+          }
+        }
+      }
+    },
+    "terminal.order.desc.out_of_order": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "brew shellenv appears after vfox activate zsh without a PATH guard and may shadow vfox language shims."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "检测到无 PATH 守卫的 brew shellenv 位于 vfox activate zsh 之后，可能会反向遮蔽 vfox 语言运行时。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "偵測到無 PATH 守衛的 brew shellenv 位於 vfox activate zsh 之後，可能會反向遮蔽 vfox 語言執行環境。"
+          }
+        }
+      }
+    },
+    "terminal.order.missing_brew": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Missing brew"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "缺少 brew"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "缺少 brew"
+          }
+        }
+      }
+    },
+    "terminal.order.missing_vfox": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Missing vfox"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "缺少 vfox"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "缺少 vfox"
+          }
+        }
+      }
+    },
+    "terminal.order.optimal": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Order Optimal"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "顺序正常"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "順序正常"
+          }
+        }
+      }
+    },
+    "terminal.order.out_of_order": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Out of Order"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "顺序冲突"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "順序衝突"
+          }
+        }
+      }
+    },
+    "terminal.preset.atuin.summary": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Shell history search backed by local SQLite."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "基于本地 SQLite 的增强终端历史检索工具。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "基於本機 SQLite 的增強終端歷史檢索工具。"
+          }
+        }
+      }
+    },
+    "terminal.preset.bat.summary": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cat clone with syntax highlighting and Git integration."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "支持语法高亮与 Git 变更标记的现代 cat 替代工具。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "支援語法高亮與 Git 變更標記的現代 cat 替代工具。"
+          }
+        }
+      }
+    },
+    "terminal.preset.direnv.summary": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Automatic per-directory environment loading."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "按项目目录自动加载与卸载环境变量。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "按專案目錄自動載入與卸載環境變數。"
+          }
+        }
+      }
+    },
+    "terminal.preset.eza.summary": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Modern replacement for ls with Git status support."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "支持 Git 状态与图标展示的现代 ls 替代工具。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "支援 Git 狀態與圖示顯示的現代 ls 替代工具。"
+          }
+        }
+      }
+    },
+    "terminal.preset.fd.summary": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Simple, fast, and user-friendly alternative to find."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "简洁高速的现代 find 文件查找替代工具。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "簡潔高速的現代 find 檔案尋找替代工具。"
+          }
+        }
+      }
+    },
+    "terminal.preset.fzf.summary": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Command-line fuzzy finder with Zsh keybindings."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自带 Zsh 快捷键绑定的命令行模糊检索工具。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "內建 Zsh 快捷鍵綁定的命令列模糊檢索工具。"
+          }
+        }
+      }
+    },
+    "terminal.preset.ghostty.summary": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fast, native, GPU-accelerated terminal emulator."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "原生高性能 GPU 加速现代终端模拟器。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "原生高效能 GPU 加速現代終端模擬器。"
+          }
+        }
+      }
+    },
+    "terminal.preset.iterm2.summary": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Feature-rich macOS terminal emulator."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "功能丰富的经典 macOS 终端模拟器。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "功能豐富的經典 macOS 終端模擬器。"
+          }
+        }
+      }
+    },
+    "terminal.preset.jq.summary": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lightweight and flexible command-line JSON processor."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "轻量灵活的命令行 JSON 解析与处理工具。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "輕量靈活的命令列 JSON 解析與處理工具。"
+          }
+        }
+      }
+    },
+    "terminal.preset.ripgrep.summary": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultra-fast recursive line-oriented search tool (rg)."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "极速递归文本检索工具（rg）。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "極速遞迴文字檢索工具（rg）。"
+          }
+        }
+      }
+    },
+    "terminal.preset.starship.summary": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cross-shell customizable prompt with Nerd Font or plain-text preset."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "跨 Shell 可定制提示符，支持 Nerd Font 或纯文本预设。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "跨 Shell 可自訂提示符，支援 Nerd Font 或純文字預設。"
+          }
+        }
+      }
+    },
+    "terminal.preset.zoxide.summary": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Smarter cd command inspired by z and autojump."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "记录目录频率的智能目录跳转工具（cd 替代）。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "記錄目錄頻率的智慧目錄跳轉工具（cd 替代）。"
+          }
+        }
+      }
+    },
+    "terminal.preset_sheet.confirm": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Install in Terminal Drawer"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在终端抽屉中安装"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在終端抽屜中安裝"
+          }
+        }
+      }
+    },
+    "terminal.preset_sheet.elevation_note": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Administrator authentication may be requested inside the terminal drawer during installation."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "安装过程中可能需要在底部终端抽屉中完成管理员认证。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "安裝過程中可能需要在底部終端抽屜中完成管理員認證。"
+          }
+        }
+      }
+    },
+    "terminal.preset_sheet.packages": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Packages: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目标包：%@"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目標套件：%@"
+          }
+        }
+      }
+    },
+    "terminal.preset_sheet.starship_plaintext": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Plain Text preset selected: a backed-up ~/.config/starship.toml without Nerd Font icons will be created."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已选用纯文本预设：将备份原有配置并写入无需 Nerd Font 图标的 ~/.config/starship.toml。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已選用純文字預設：將備份原有設定並寫入無需 Nerd Font 圖示的 ~/.config/starship.toml。"
+          }
+        }
+      }
+    },
+    "terminal.preset_sheet.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Confirm Homebrew Installation: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "确认通过 Homebrew 安装：%@"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "確認透過 Homebrew 安裝：%@"
+          }
+        }
+      }
+    },
+    "terminal.presets.delegated_note": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Installed via Homebrew (--dry-run preview + PTY)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "100% 委托 Homebrew 安装（--dry-run 预览 + PTY 执行）"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "100% 委託 Homebrew 安裝（--dry-run 預覽 + PTY 執行）"
+          }
+        }
+      }
+    },
+    "terminal.presets.install": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Install via Homebrew"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "通过 Homebrew 安装"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "透過 Homebrew 安裝"
+          }
+        }
+      }
+    },
+    "terminal.presets.installed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Installed"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已安装"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已安裝"
+          }
+        }
+      }
+    },
+    "terminal.presets.reinstall": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Re-check / Install"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重新检查 / 安装"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重新檢查 / 安裝"
+          }
+        }
+      }
+    },
+    "terminal.presets.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Modern Terminal & CLI Presets"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "现代终端与 CLI 预设清单"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "現代終端與 CLI 預設清單"
+          }
+        }
+      }
+    },
+    "terminal.presets.zsh_init": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Zsh Init"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Zsh 初始化"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Zsh 初始化"
+          }
+        }
+      }
+    },
+    "terminal.preview.empty": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "(File does not exist or is currently empty.)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "（文件尚不存在或当前为空。）"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "（檔案尚不存在或目前為空。）"
+          }
+        }
+      }
+    },
+    "terminal.preview.pending_sync": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pending Sync"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "待同步"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "待同步"
+          }
+        }
+      }
+    },
+    "terminal.preview.picker": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Preview File"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "预览文件"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "預覽檔案"
+          }
+        }
+      }
+    },
+    "terminal.preview.tab.managed_shell": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Managed shell.zsh"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "托管 shell.zsh"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "託管 shell.zsh"
+          }
+        }
+      }
+    },
+    "terminal.preview.tab.zshrc": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Target .zshrc"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目标 .zshrc"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目標 .zshrc"
+          }
+        }
+      }
+    },
+    "terminal.preview.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Read-Only Shell Preview"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Shell 配置只读预览"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Shell 設定唯讀預覽"
+          }
+        }
+      }
+    },
+    "terminal.starship.prompt_style": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Prompt Glyph Mode"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "提示符字体预设"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "提示符字體預設"
+          }
+        }
+      }
+    },
+    "terminal.starship.style.nerd_font": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nerd Font (JetBrains Mono)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nerd Font（JetBrains Mono）"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nerd Font（JetBrains Mono）"
+          }
+        }
+      }
+    },
+    "terminal.starship.style.plain_text": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Plain Text Preset"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "纯文本预设"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "純文字預設"
+          }
+        }
+      }
+    },
+    "terminal.status.alias_saved": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Saved alias '%@' and verified shell.zsh via /bin/zsh -n."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已保存别名“%@”并通过 /bin/zsh -n 校验 shell.zsh。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已儲存別名「%@」並通過 /bin/zsh -n 校驗 shell.zsh。"
+          }
+        }
+      }
+    },
+    "terminal.status.entry_deleted": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Removed '%@' and updated shell.zsh."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已删除“%@”并更新 shell.zsh。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已刪除「%@」並更新 shell.zsh。"
+          }
+        }
+      }
+    },
+    "terminal.status.env_saved": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Saved environment variable '%@' and verified shell.zsh via /bin/zsh -n."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已保存环境变量“%@”并通过 /bin/zsh -n 校验 shell.zsh。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已儲存環境變數「%@」並通過 /bin/zsh -n 校驗 shell.zsh。"
+          }
+        }
+      }
+    },
+    "terminal.status.fence_applied": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Applied CmdRack 4-line managed fence to target .zshrc after /bin/zsh -n check."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已通过 /bin/zsh -n 校验并将 4 行 CmdRack 托管围栏块写入目标 .zshrc。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已通過 /bin/zsh -n 校驗並將 4 行 CmdRack 託管圍欄區塊寫入目標 .zshrc。"
+          }
+        }
+      }
+    },
+    "terminal.status.fence_copied": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copied the 4-line CmdRack fenced block to the clipboard."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已将 4 行 CmdRack 围栏代码复制到剪贴板。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已將 4 行 CmdRack 圍欄程式碼複製到剪貼簿。"
+          }
+        }
+      }
+    },
+    "terminal.status.fence_removed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Removed CmdRack managed fence from target .zshrc while preserving your settings."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已从目标 .zshrc 精确移除 CmdRack 围栏块，您的其余配置保持不变。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已從目標 .zshrc 精確移除 CmdRack 圍欄區塊，您的其餘設定保持不變。"
+          }
+        }
+      }
+    },
+    "terminal.status.preset_init_off": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Disabled %@ initialization in shell.zsh."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已在 shell.zsh 中停用 %@ 初始化片段。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已在 shell.zsh 中停用 %@ 初始化片段。"
+          }
+        }
+      }
+    },
+    "terminal.status.preset_init_on": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enabled %@ initialization in shell.zsh."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已在 shell.zsh 中启用 %@ 初始化片段。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已在 shell.zsh 中啟用 %@ 初始化片段。"
+          }
+        }
+      }
+    },
+    "terminal.status.preset_installed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Installed %@ via Homebrew and synced shell.zsh."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已通过 Homebrew 安装 %@ 并同步 shell.zsh。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已透過 Homebrew 安裝 %@ 並同步 shell.zsh。"
+          }
+        }
+      }
+    },
+    "terminal.status.preview_copied": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copied preview text to the clipboard."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已将预览内容复制到剪贴板。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已將預覽內容複製到剪貼簿。"
+          }
+        }
+      }
+    },
+    "terminal.status.shell_synced": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Validated and updated ~/.config/cmdrack/shell.zsh via /bin/zsh -n."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已通过 /bin/zsh -n 校验并更新 ~/.config/cmdrack/shell.zsh。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已通過 /bin/zsh -n 校驗並更新 ~/.config/cmdrack/shell.zsh。"
+          }
+        }
+      }
+    },
+    "terminal.syntax_error.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "/bin/zsh -n syntax validation failed — existing shell.zsh was kept untouched."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "/bin/zsh -n 静态语法校验失败——现有 shell.zsh 保持原样未做修改。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "/bin/zsh -n 靜態語法校驗失敗——現有 shell.zsh 保持原樣未做修改。"
+          }
+        }
+      }
+    },
+    "terminal.validation.alias_duplicate": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Alias '%@' already exists."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "别名“%@”已存在。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "別名「%@」已存在。"
+          }
+        }
+      }
+    },
+    "terminal.validation.alias_empty": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enter both an alias name and target command."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请输入别名名称与对应命令。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "請輸入別名名稱與對應指令。"
+          }
+        }
+      }
+    },
+    "terminal.validation.alias_invalid": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "'%@' is not a valid Zsh alias name (start with a letter or '_', use letters, digits, '_', '-', or '.')."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "“%@”不是合法的 Zsh 别名（须以字母或 '_' 开头，仅允许字母、数字、'_'、'-' 或 '.'）。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "「%@」不是合法的 Zsh 別名（須以字母或 '_' 開頭，僅允許字母、數字、'_'、'-' 或 '.'）。"
+          }
+        }
+      }
+    },
+    "terminal.validation.env_duplicate": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Environment variable '%@' already exists."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "环境变量“%@”已存在。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "環境變數「%@」已存在。"
+          }
+        }
+      }
+    },
+    "terminal.validation.env_empty": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enter an environment variable name."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请输入环境变量名。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "請輸入環境變數名稱。"
+          }
+        }
+      }
+    },
+    "terminal.validation.env_forbidden": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Overwriting protected variable '%@' (PATH/HOME/SHELL) is blocked."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "禁止覆写受保护的系统变量“%@”（PATH / HOME / SHELL）。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "禁止覆寫受保護的系統變數「%@」（PATH / HOME / SHELL）。"
+          }
+        }
+      }
+    },
+    "terminal.validation.env_invalid": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "'%@' is not a valid POSIX identifier (use letters, digits, and '_' starting with a letter or '_')."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "“%@”不是合法的 POSIX 变量标识符（须以字母或 '_' 开头，仅允许字母、数字与 '_'）。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "「%@」不是合法的 POSIX 變數識別字（須以字母或 '_' 開頭，僅允許字母、數字與 '_'）。"
+          }
+        }
+      }
+    }
+  },
+  "version": "1.0"
+}

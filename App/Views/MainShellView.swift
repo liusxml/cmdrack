@@ -157,11 +157,11 @@ struct MainShellView: View {
         case .vfox:
             VfoxCenterView()
         case .quickLaunch:
-            SectionPlaceholderView(section: .quickLaunch)
+            QuickLaunchView()
         case .terminal:
-            SectionPlaceholderView(section: .terminal)
+            TerminalToolsView()
         case .aiMCP:
-            SectionPlaceholderView(section: .aiMCP)
+            AIMCPView()
         }
     }
 
