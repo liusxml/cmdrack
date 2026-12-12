@@ -602,6 +602,16 @@ public struct CatalogStore: Sendable {
         } ?? []
     }
 
+    public struct VfoxPluginLookupSnapshot: Sendable, Equatable {
+        public let plugin: VfoxPluginRecord?
+        public let isCatalogEmpty: Bool
+
+        public init(plugin: VfoxPluginRecord?, isCatalogEmpty: Bool) {
+            self.plugin = plugin
+            self.isCatalogEmpty = isCatalogEmpty
+        }
+    }
+
     public func vfoxPlugin(named name: String) throws(RackError) -> VfoxPluginRecord? {
         try databaseManager.readCatalog { db in
             guard
@@ -610,15 +620,40 @@ public struct CatalogStore: Sendable {
                     sql: """
                         SELECT name, description, homepage, manifest_url, registry_url, updated_at
                         FROM vfox_plugins_catalog
-                        WHERE name = ?
+                        WHERE LOWER(name) = LOWER(?)
+                        ORDER BY CASE WHEN name = ? THEN 0 ELSE 1 END, name ASC
+                        LIMIT 1
                         """,
-                    arguments: [name]
+                    arguments: [name, name]
                 )
             else {
                 return nil
             }
             return Self.decodeVfoxPlugin(from: row)
         } ?? nil
+    }
+
+    /// Reads both plugin membership and whether `vfox_plugins_catalog` is empty inside a single
+    /// atomic SQLite read snapshot so concurrent `replaceVfoxPlugins` writes cannot split the check.
+    public func vfoxPluginLookupSnapshot(named name: String) throws(RackError) -> VfoxPluginLookupSnapshot {
+        try databaseManager.readCatalog { db in
+            if let row = try Row.fetchOne(
+                db,
+                sql: """
+                    SELECT name, description, homepage, manifest_url, registry_url, updated_at
+                    FROM vfox_plugins_catalog
+                    WHERE LOWER(name) = LOWER(?)
+                    ORDER BY CASE WHEN name = ? THEN 0 ELSE 1 END, name ASC
+                    LIMIT 1
+                    """,
+                arguments: [name, name]
+            ) {
+                return VfoxPluginLookupSnapshot(plugin: Self.decodeVfoxPlugin(from: row), isCatalogEmpty: false)
+            }
+            let hasAny =
+                (try Int.fetchOne(db, sql: "SELECT EXISTS(SELECT 1 FROM vfox_plugins_catalog LIMIT 1)") ?? 0) != 0
+            return VfoxPluginLookupSnapshot(plugin: nil, isCatalogEmpty: !hasAny)
+        } ?? VfoxPluginLookupSnapshot(plugin: nil, isCatalogEmpty: true)
     }
 
     // MARK: - vfox Versions Cache (12 h TTL)

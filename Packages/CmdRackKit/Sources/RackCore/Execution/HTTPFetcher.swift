@@ -109,6 +109,16 @@ public protocol HTTPFetching: Sendable {
         proxyConfig: ProxyConfig?
     ) async throws(RackError) -> HTTPResponse
 
+    /// Performs a raw HTTP connectivity probe, returning non-2xx HTTP responses (e.g. HTTP 503)
+    /// without converting HTTP status codes into transport errors.
+    func probe(
+        url: URL,
+        method: String,
+        headers: [String: String],
+        timeoutTier: HTTPTimeoutTier,
+        proxyConfig: ProxyConfig?
+    ) async throws(RackError) -> HTTPResponse
+
     func download(
         url: URL,
         to destinationURL: URL,
@@ -116,6 +126,17 @@ public protocol HTTPFetching: Sendable {
         minimumRequiredBytes: Int64?,
         timeoutTier: HTTPTimeoutTier,
         proxyConfig: ProxyConfig?,
+        onProgress: (@Sendable (HTTPDownloadProgress) -> Void)?
+    ) async throws(RackError) -> HTTPDownloadResult
+
+    func download(
+        url: URL,
+        to destinationURL: URL,
+        headers: [String: String],
+        minimumRequiredBytes: Int64?,
+        timeoutTier: HTTPTimeoutTier,
+        proxyConfig: ProxyConfig?,
+        redirectValidator: (@Sendable (URL) throws(RackError) -> Void)?,
         onProgress: (@Sendable (HTTPDownloadProgress) -> Void)?
     ) async throws(RackError) -> HTTPDownloadResult
 }
@@ -139,6 +160,23 @@ extension HTTPFetching {
         )
     }
 
+    public func probe(
+        url: URL,
+        method: String = "HEAD",
+        headers: [String: String] = [:],
+        timeoutTier: HTTPTimeoutTier = .probe,
+        proxyConfig: ProxyConfig? = nil
+    ) async throws(RackError) -> HTTPResponse {
+        try await fetch(
+            url: url,
+            method: method,
+            headers: headers,
+            etag: nil,
+            timeoutTier: timeoutTier,
+            proxyConfig: proxyConfig
+        )
+    }
+
     public func download(
         url: URL,
         to destinationURL: URL,
@@ -149,6 +187,28 @@ extension HTTPFetching {
         onProgress: (@Sendable (HTTPDownloadProgress) -> Void)? = nil
     ) async throws(RackError) -> HTTPDownloadResult {
         try await download(
+            url: url,
+            to: destinationURL,
+            headers: headers,
+            minimumRequiredBytes: minimumRequiredBytes,
+            timeoutTier: timeoutTier,
+            proxyConfig: proxyConfig,
+            onProgress: onProgress
+        )
+    }
+
+    public func download(
+        url: URL,
+        to destinationURL: URL,
+        headers: [String: String] = [:],
+        minimumRequiredBytes: Int64? = nil,
+        timeoutTier: HTTPTimeoutTier = .largeDownload,
+        proxyConfig: ProxyConfig? = nil,
+        redirectValidator: (@Sendable (URL) throws(RackError) -> Void)?,
+        onProgress: (@Sendable (HTTPDownloadProgress) -> Void)? = nil
+    ) async throws(RackError) -> HTTPDownloadResult {
+        _ = redirectValidator
+        return try await download(
             url: url,
             to: destinationURL,
             headers: headers,
@@ -260,6 +320,44 @@ public final class EphemeralHTTPFetcher: HTTPFetching, Sendable {
         timeoutTier: HTTPTimeoutTier,
         proxyConfig: ProxyConfig?
     ) async throws(RackError) -> HTTPResponse {
+        try await executeFetch(
+            url: url,
+            method: method,
+            headers: headers,
+            etag: etag,
+            timeoutTier: timeoutTier,
+            proxyConfig: proxyConfig,
+            validateStatus: true
+        )
+    }
+
+    public func probe(
+        url: URL,
+        method: String,
+        headers: [String: String],
+        timeoutTier: HTTPTimeoutTier,
+        proxyConfig: ProxyConfig?
+    ) async throws(RackError) -> HTTPResponse {
+        try await executeFetch(
+            url: url,
+            method: method,
+            headers: headers,
+            etag: nil,
+            timeoutTier: timeoutTier,
+            proxyConfig: proxyConfig,
+            validateStatus: false
+        )
+    }
+
+    private func executeFetch(
+        url: URL,
+        method: String,
+        headers: [String: String],
+        etag: String?,
+        timeoutTier: HTTPTimeoutTier,
+        proxyConfig: ProxyConfig?,
+        validateStatus: Bool
+    ) async throws(RackError) -> HTTPResponse {
         var request = URLRequest(url: url)
         request.httpMethod = method
         request.timeoutInterval = timeoutTier.requestTimeout
@@ -301,7 +399,7 @@ public final class EphemeralHTTPFetcher: HTTPFetching, Sendable {
             )
         }
 
-        if let statusError = Self.validateHTTPStatus(statusCode, headers: responseHeaders, url: url) {
+        if validateStatus, let statusError = Self.validateHTTPStatus(statusCode, headers: responseHeaders, url: url) {
             throw statusError
         }
 
@@ -320,6 +418,28 @@ public final class EphemeralHTTPFetcher: HTTPFetching, Sendable {
         minimumRequiredBytes: Int64?,
         timeoutTier: HTTPTimeoutTier,
         proxyConfig: ProxyConfig?,
+        onProgress: (@Sendable (HTTPDownloadProgress) -> Void)?
+    ) async throws(RackError) -> HTTPDownloadResult {
+        try await download(
+            url: url,
+            to: destinationURL,
+            headers: headers,
+            minimumRequiredBytes: minimumRequiredBytes,
+            timeoutTier: timeoutTier,
+            proxyConfig: proxyConfig,
+            redirectValidator: nil,
+            onProgress: onProgress
+        )
+    }
+
+    public func download(
+        url: URL,
+        to destinationURL: URL,
+        headers: [String: String],
+        minimumRequiredBytes: Int64?,
+        timeoutTier: HTTPTimeoutTier,
+        proxyConfig: ProxyConfig?,
+        redirectValidator: (@Sendable (URL) throws(RackError) -> Void)?,
         onProgress: (@Sendable (HTTPDownloadProgress) -> Void)?
     ) async throws(RackError) -> HTTPDownloadResult {
         let destStatus = UnsafeDarwinBridge.inspectPath(destinationURL.path)
@@ -344,6 +464,7 @@ public final class EphemeralHTTPFetcher: HTTPFetching, Sendable {
             sourceURL: url,
             destinationURL: destinationURL,
             diskSpaceChecker: diskSpaceChecker,
+            redirectValidator: redirectValidator,
             onProgress: onProgress
         )
         let session = URLSession(configuration: config, delegate: bridge, delegateQueue: nil)
@@ -499,6 +620,7 @@ private final class DownloadTaskBridge: NSObject, URLSessionDownloadDelegate, @u
     private let sourceURL: URL
     private let destinationURL: URL
     private let diskSpaceChecker: EphemeralHTTPFetcher.DiskSpaceChecker
+    private let redirectValidator: (@Sendable (URL) throws(RackError) -> Void)?
     private let onProgress: (@Sendable (HTTPDownloadProgress) -> Void)?
     private let state = OSAllocatedUnfairLock(initialState: State())
 
@@ -506,11 +628,13 @@ private final class DownloadTaskBridge: NSObject, URLSessionDownloadDelegate, @u
         sourceURL: URL,
         destinationURL: URL,
         diskSpaceChecker: @escaping EphemeralHTTPFetcher.DiskSpaceChecker,
+        redirectValidator: (@Sendable (URL) throws(RackError) -> Void)? = nil,
         onProgress: (@Sendable (HTTPDownloadProgress) -> Void)?
     ) {
         self.sourceURL = sourceURL
         self.destinationURL = destinationURL
         self.diskSpaceChecker = diskSpaceChecker
+        self.redirectValidator = redirectValidator
         self.onProgress = onProgress
         super.init()
     }
@@ -563,6 +687,35 @@ private final class DownloadTaskBridge: NSObject, URLSessionDownloadDelegate, @u
             return pending
         }
         continuation?.resume(with: result)
+    }
+
+    // MARK: - URLSessionTaskDelegate
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping @Sendable (URLRequest?) -> Void
+    ) {
+        guard let redirectValidator else {
+            completionHandler(request)
+            return
+        }
+        guard let targetURL = request.url else {
+            finish(with: .failure(RackError.networkError(detail: "HTTP redirect did not include a target URL.")))
+            task.cancel()
+            completionHandler(nil)
+            return
+        }
+        do {
+            try redirectValidator(targetURL)
+            completionHandler(request)
+        } catch {
+            finish(with: .failure(error))
+            task.cancel()
+            completionHandler(nil)
+        }
     }
 
     // MARK: - URLSessionDownloadDelegate
