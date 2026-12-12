@@ -47,7 +47,10 @@ let package = Package(
         ),
         .testTarget(
             name: "RackCoreTests",
-            dependencies: ["RackCore"],
+            dependencies: [
+                "RackCore",
+                .product(name: "GRDB", package: "GRDB.swift"),
+            ],
             resources: [
                 .copy("Fixtures")
             ],

@@ -1,50 +1,996 @@
 {
-  "sourceLanguage": "en",
-  "strings": {
-    "error.brew_not_installed.description": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Homebrew is not installed at /opt/homebrew/bin/brew."
+  "sourceLanguage" : "en",
+  "strings" : {
+    "error.brew_not_installed.description" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Homebrew is not installed at /opt/homebrew/bin/brew."
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "未在 /opt/homebrew/bin/brew 检测到 Homebrew。"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未在 /opt/homebrew/bin/brew 检测到 Homebrew。"
           }
         },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "未在 /opt/homebrew/bin/brew 偵測到 Homebrew。"
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未在 /opt/homebrew/bin/brew 偵測到 Homebrew。"
           }
         }
       }
     },
-    "error.vfox_not_installed.description": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "vfox is not installed."
+    "error.brew_not_installed.recovery" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Complete Homebrew installation in CmdRack Onboarding or install the official Apple Silicon Homebrew package."
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "尚未安装 vfox。"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请在 CmdRack 引导流程中完成 Homebrew 安装，或通过官方 Apple Silicon 安装包安装。"
           }
         },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "尚未安裝 vfox。"
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請在 CmdRack 引導流程中完成 Homebrew 安裝，或透過官方 Apple Silicon 安裝套件安裝。"
+          }
+        }
+      }
+    },
+    "error.brew_prefix_not_writable.description" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Homebrew prefix %@ is not writable by the current user."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "当前用户对 Homebrew 目录 %@ 没有写入权限。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "目前使用者對 Homebrew 目錄 %@ 沒有寫入權限。"
+          }
+        }
+      }
+    },
+    "error.brew_prefix_not_writable.recovery" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fix directory ownership with an administrator account or continue in read-only diagnostic mode."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请使用管理员账号修复目录属主权限，或跳过引导进入只读诊断模式。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請使用管理員帳號修復目錄擁有者權限，或略過引導進入唯讀診斷模式。"
+          }
+        }
+      }
+    },
+    "error.clt_not_installed.description" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Xcode Command Line Tools are not installed."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "尚未安装 Xcode Command Line Tools。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "尚未安裝 Xcode Command Line Tools。"
+          }
+        }
+      }
+    },
+    "error.clt_not_installed.recovery" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Run 'xcode-select --install' or trigger installation from CmdRack Onboarding and wait for completion."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请运行 'xcode-select --install' 或在 CmdRack 引导流程中触发安装并等待完成。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請執行 'xcode-select --install' 或在 CmdRack 引導流程中觸發安裝並等待完成。"
+          }
+        }
+      }
+    },
+    "error.command_failed.description" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Command '%1$@' exited with code %2$d: %3$@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "命令 '%1$@' 以退出码 %2$d 失败：%3$@"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "指令 '%1$@' 以結束碼 %2$d 失敗：%3$@"
+          }
+        }
+      }
+    },
+    "error.command_failed.recovery" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Inspect the sanitized error summary or run the command diagnostics in CmdRack for details."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请查看脱敏后的错误摘要，或在 CmdRack 诊断面板中进一步排查。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請檢視脫敏後的錯誤摘要，或在 CmdRack 診斷面板中進一步排查。"
+          }
+        }
+      }
+    },
+    "error.config_symlink_detected.description" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Configuration file %1$@ is a symbolic link pointing to %2$@."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "配置文件 %1$@ 是指向 %2$@ 的符号链接。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "設定檔 %1$@ 是指向 %2$@ 的符號連結。"
+          }
+        }
+      }
+    },
+    "error.config_symlink_detected.recovery" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Confirm writing to the symlink destination in CmdRack, or copy the managed fenced block into your dotfiles manually."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请在 CmdRack 弹窗中确认写入软链目标，或手动将托管围栏块复制到你的 dotfiles 仓库中。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請在 CmdRack 對話框中確認寫入符號連結目標，或手動將託管圍欄區塊複製到你的 dotfiles 儲存庫中。"
+          }
+        }
+      }
+    },
+    "error.database_error.description" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Local database error: %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "本地数据库错误：%@"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "本機資料庫錯誤：%@"
+          }
+        }
+      }
+    },
+    "error.database_error.recovery" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Retry the operation; if the cache database is corrupted, rebuild the local catalog cache in Settings."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请重试操作；若缓存数据库损坏，可在设置中清理并重建本地目录缓存。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請重試操作；若快取資料庫損毀，可在設定中清理並重建本機目錄快取。"
+          }
+        }
+      }
+    },
+    "error.engine_busy.description" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Engine %1$@ is busy running %2$@."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "引擎 %1$@ 正在执行任务：%2$@。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "引擎 %1$@ 正在執行任務：%2$@。"
+          }
+        }
+      }
+    },
+    "error.engine_busy.recovery" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wait for the current task to finish or cancel it from the terminal drawer before starting another write operation."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请等待当前任务完成，或在终端抽屉中安全取消后再发起新的写操作。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請等待目前任務完成，或在終端機抽屜中安全取消後再發起新的寫入操作。"
+          }
+        }
+      }
+    },
+    "error.forbidden_env_var_overwrite.description" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Overwriting protected environment variable '%@' is not allowed."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "禁止直接覆写受保护的环境变量 '%@'。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "禁止直接覆寫受保護的環境變數 '%@'。"
+          }
+        }
+      }
+    },
+    "error.forbidden_env_var_overwrite.recovery" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Remove PATH, HOME, or SHELL from custom environment entries to prevent breaking Zsh startup."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请勿在自定义环境变量中修改 PATH、HOME 或 SHELL，以免破坏 Zsh 启动环境。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請勿在自訂環境變數中修改 PATH、HOME 或 SHELL，以免破壞 Zsh 啟動環境。"
+          }
+        }
+      }
+    },
+    "error.invalid_app_install_location.description" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "CmdRack.app must be installed in /Applications or ~/Applications (current: %@)."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "CmdRack.app 必须安装至 /Applications 或 ~/Applications（当前位置：%@）。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "CmdRack.app 必須安裝至 /Applications 或 ~/Applications（目前位置：%@）。"
+          }
+        }
+      }
+    },
+    "error.invalid_app_install_location.recovery" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Move CmdRack.app into /Applications or ~/Applications and relaunch before configuring CLI or MCP integrations."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请将 CmdRack.app 移至 /Applications 或 ~/Applications 并重新启动，然后再配置 CLI 或 MCP 接入。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請將 CmdRack.app 移至 /Applications 或 ~/Applications 並重新啟動，然後再設定 CLI 或 MCP 整合。"
+          }
+        }
+      }
+    },
+    "error.invalid_env_var_name.description" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Invalid environment variable name: '%@'."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无效的环境变量名称：'%@'。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "無效的環境變數名稱：'%@'。"
+          }
+        }
+      }
+    },
+    "error.invalid_env_var_name.recovery" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Use a valid POSIX identifier starting with a letter or underscore and containing only ASCII letters, digits, and underscores."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请使用合法的 POSIX 标识符：以字母或下划线开头，且仅包含英文字母、数字和下划线。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請使用合法的 POSIX 識別字：以字母或底線開頭，且僅包含英文字母、數字與底線。"
+          }
+        }
+      }
+    },
+    "error.invalid_plan_id.description" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Invalid action plan identifier: '%@'."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无效的操作计划标识：'%@'。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "無效的操作計畫識別碼：'%@'。"
+          }
+        }
+      }
+    },
+    "error.invalid_plan_id.recovery" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ensure the cmdrack://review-plan/<uuid> deep link contains a valid UUIDv4 plan identifier."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请确认 cmdrack://review-plan/<uuid> 深链包含合法的 UUIDv4 计划标识。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請確認 cmdrack://review-plan/<uuid> 深連結包含合法的 UUIDv4 計畫識別碼。"
+          }
+        }
+      }
+    },
+    "error.io_error.description" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "File I/O error at %1$@: %2$@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "路径 %1$@ 文件读写失败：%2$@"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "路徑 %1$@ 檔案讀寫失敗：%2$@"
+          }
+        }
+      }
+    },
+    "error.io_error.recovery" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Check file permissions and available disk space at the target path, then retry."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请检查目标路径的读写权限与剩余磁盘空间后重试。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請檢查目標路徑的讀寫權限與可用磁碟空間後重試。"
+          }
+        }
+      }
+    },
+    "error.json_decode_failed.description" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Failed to decode JSON from %1$@: %2$@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "解析来自 %1$@ 的 JSON 数据失败：%2$@"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "解析來自 %1$@ 的 JSON 資料失敗：%2$@"
+          }
+        }
+      }
+    },
+    "error.json_decode_failed.recovery" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Verify the upstream command output or retry syncing; check Diagnostics if the issue persists."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请检查上游命令输出或重试同步；如持续出现，请导出诊断日志排查。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請檢查上游指令輸出或重試同步；若持續發生，請匯出診斷日誌排查。"
+          }
+        }
+      }
+    },
+    "error.network_error.description" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Network request failed: %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "网络请求失败：%@"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "網路請求失敗：%@"
+          }
+        }
+      }
+    },
+    "error.network_error.recovery" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Verify your internet connection or proxy settings in Settings. Local catalog search remains available offline."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请检查网络连接或设置中的代理配置；离线状态下仍可继续使用本地目录检索。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請檢查網路連線或設定中的代理組態；離線狀態下仍可繼續使用本機目錄檢索。"
+          }
+        }
+      }
+    },
+    "error.pkg_signature_invalid.description" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Homebrew installer package signature validation failed: %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Homebrew 安装包签名或公证校验失败：%@"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Homebrew 安裝套件簽章或公證驗證失敗：%@"
+          }
+        }
+      }
+    },
+    "error.pkg_signature_invalid.recovery" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "CmdRack deleted the unverified package. Check your network proxy and retry downloading from the official Homebrew release."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "CmdRack 已删除未通过校验的安装包。请检查网络代理后重新从 Homebrew 官方源下载。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "CmdRack 已刪除未通過驗證的安裝套件。請檢查網路代理後重新從 Homebrew 官方來源下載。"
+          }
+        }
+      }
+    },
+    "error.plan_not_found_or_expired.description" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Action plan %@ was not found or has expired."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未找到操作计划 %@，或该计划已过期失效。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "找不到操作計畫 %@，或該計畫已過期失效。"
+          }
+        }
+      }
+    },
+    "error.plan_not_found_or_expired.recovery" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Generate a new action plan via CLI or MCP and open the review link within 30 minutes."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请通过 CLI 或 MCP 重新生成操作计划，并在 30 分钟内打开审批链接。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請透過 CLI 或 MCP 重新產生操作計畫，並在 30 分鐘內開啟審批連結。"
+          }
+        }
+      }
+    },
+    "error.proxy_protocol_unsupported.description" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Proxy protocol '%1$@' is not supported by %2$@."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%2$@ 不支持代理协议 '%1$@'。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%2$@ 不支援代理協定 '%1$@'。"
+          }
+        }
+      }
+    },
+    "error.proxy_protocol_unsupported.recovery" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Switch to an HTTP or HTTPS proxy endpoint in Settings before syncing proxy configuration."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请在设置中改用 HTTP 或 HTTPS 代理地址后再同步代理配置。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請在設定中改用 HTTP 或 HTTPS 代理位址後再同步代理設定。"
+          }
+        }
+      }
+    },
+    "error.rate_limited.description" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rate limited by %@."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ 触发请求限流。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ 觸發請求限流。"
+          }
+        }
+      }
+    },
+    "error.rate_limited.recovery" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wait for the rate-limit window to reset or configure GITHUB_TOKEN to raise GitHub API limits."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请等待限流窗口重置，或在环境中配置 GITHUB_TOKEN 以提升 GitHub API 配额。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請等待限流視窗重設，或在環境中設定 GITHUB_TOKEN 以提升 GitHub API 配額。"
+          }
+        }
+      }
+    },
+    "error.rate_limited_retry.description" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rate limited by %1$@. Retry after %2$lld seconds."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ 触发请求限流，请在 %2$lld 秒后重试。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ 觸發請求限流，請在 %2$lld 秒後重試。"
+          }
+        }
+      }
+    },
+    "error.shell_syntax_invalid.description" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zsh syntax validation failed: %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zsh 语法校验失败：%@"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zsh 語法驗證失敗：%@"
+          }
+        }
+      }
+    },
+    "error.shell_syntax_invalid.recovery" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Review your managed environment variables and aliases; CmdRack kept your previous shell configuration untouched."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请检查托管的环境变量与别名配置；CmdRack 已保留原有 Shell 配置文件未作覆盖。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請檢查託管的環境變數與別名設定；CmdRack 已保留原有 Shell 設定檔未作覆寫。"
+          }
+        }
+      }
+    },
+    "error.sudo_required.description" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Administrator privileges are required to operate on %@."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "操作 %@ 需要管理员权限。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "操作 %@ 需要管理員權限。"
+          }
+        }
+      }
+    },
+    "error.sudo_required.recovery" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Run this operation interactively in CmdRack.app and authenticate when prompted in the terminal drawer."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请在 CmdRack.app 交互模式下执行此操作，并在终端抽屉弹出提示时完成管理员认证。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請在 CmdRack.app 互動模式下執行此操作，並在終端機抽屜彈出提示時完成管理員驗證。"
+          }
+        }
+      }
+    },
+    "error.vfox_not_installed.description" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "vfox is not installed."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "尚未安装 vfox。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "尚未安裝 vfox。"
+          }
+        }
+      }
+    },
+    "error.vfox_not_installed.recovery" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Install vfox via CmdRack Onboarding or run 'brew install vfox'."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请通过 CmdRack 引导流程安装 vfox，或执行 'brew install vfox'。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請透過 CmdRack 引導流程安裝 vfox，或執行 'brew install vfox'。"
+          }
+        }
+      }
+    },
+    "error.vfox_plugin_not_installed.description" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "vfox plugin '%@' is not installed."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "尚未安装 vfox 插件 '%@'。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "尚未安裝 vfox 外掛 '%@'。"
+          }
+        }
+      }
+    },
+    "error.vfox_plugin_not_installed.recovery" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Add the plugin first in SDK·vfox or run 'vfox add <plugin>' before querying available versions."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请先在 SDK·vfox 中添加该插件，或运行 'vfox add <plugin>' 后再拉取可用版本。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請先在 SDK·vfox 中新增該外掛，或執行 'vfox add <plugin>' 後再擷取可用版本。"
           }
         }
       }
     }
   },
-  "version": "1.0"
+  "version" : "1.0"
 }
