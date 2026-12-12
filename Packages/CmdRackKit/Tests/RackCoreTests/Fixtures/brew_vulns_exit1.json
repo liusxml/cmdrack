@@ -21,7 +21,15 @@
           "fixed_versions": ["3.4.2"]
         }
       ],
-      "patched": []
+      "patched": [
+        {
+          "id": "CVE-2026-09999",
+          "severity": "MEDIUM",
+          "summary": "Patched upstream in Homebrew formula revision",
+          "aliases": [],
+          "fixed_versions": ["3.4.0"]
+        }
+      ]
     },
     {
       "formula": "libyaml",
@@ -44,5 +52,5 @@
   "complete": true,
   "outdated_without_sbom": [],
   "skipped_formulae": ["custom-local-tool"],
-  "unscanned_formulae": []
+  "unscanned_formulae": {}
 }

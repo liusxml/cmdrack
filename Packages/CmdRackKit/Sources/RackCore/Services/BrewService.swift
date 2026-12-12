@@ -1,4 +1,5 @@
 public import Foundation
+import os
 
 // MARK: - BrewService Models
 
@@ -255,6 +256,7 @@ public struct BrewVulnerabilityFinding: Codable, Sendable, Equatable {
     public let repoURL: String?
     public let vulnerabilities: [BrewVulnerabilityEntry]
     public let patched: [String]
+    public let patchedAdvisories: [BrewVulnerabilityEntry]
 
     public enum CodingKeys: String, CodingKey {
         case formula
@@ -263,6 +265,7 @@ public struct BrewVulnerabilityFinding: Codable, Sendable, Equatable {
         case repoURL = "repo_url"
         case vulnerabilities
         case patched
+        case patchedAdvisories = "patched_advisories"
     }
 
     public init(
@@ -271,14 +274,20 @@ public struct BrewVulnerabilityFinding: Codable, Sendable, Equatable {
         tag: String? = nil,
         repoURL: String? = nil,
         vulnerabilities: [BrewVulnerabilityEntry] = [],
-        patched: [String] = []
+        patched: [String] = [],
+        patchedAdvisories: [BrewVulnerabilityEntry] = []
     ) {
         self.formula = formula
         self.version = version
         self.tag = tag
         self.repoURL = repoURL
         self.vulnerabilities = vulnerabilities
-        self.patched = patched
+        self.patchedAdvisories = patchedAdvisories
+        if patched.isEmpty && !patchedAdvisories.isEmpty {
+            self.patched = patchedAdvisories.map(\.id)
+        } else {
+            self.patched = patched
+        }
     }
 
     public init(from decoder: any Decoder) throws {
@@ -289,7 +298,17 @@ public struct BrewVulnerabilityFinding: Codable, Sendable, Equatable {
         self.repoURL = try container.decodeIfPresent(String.self, forKey: .repoURL)
         self.vulnerabilities =
             try container.decodeIfPresent([BrewVulnerabilityEntry].self, forKey: .vulnerabilities) ?? []
-        self.patched = try container.decodeIfPresent([String].self, forKey: .patched) ?? []
+        if let advisoryObjects = try? container.decode([BrewVulnerabilityEntry].self, forKey: .patched) {
+            self.patchedAdvisories = advisoryObjects
+            self.patched = advisoryObjects.map(\.id)
+        } else {
+            let decodedAdvisories =
+                try container.decodeIfPresent([BrewVulnerabilityEntry].self, forKey: .patchedAdvisories) ?? []
+            let decodedIDs =
+                try container.decodeIfPresent([String].self, forKey: .patched) ?? decodedAdvisories.map(\.id)
+            self.patchedAdvisories = decodedAdvisories
+            self.patched = decodedIDs
+        }
     }
 }
 
@@ -300,6 +319,7 @@ public struct BrewVulnsReport: Codable, Sendable, Equatable {
     public let outdatedWithoutSBOM: [String]
     public let skippedFormulae: [String]
     public let unscannedFormulae: [String]
+    public let unscannedFormulaeReasons: [String: String]
     public let updatedAt: Date
 
     public enum CodingKeys: String, CodingKey {
@@ -309,6 +329,7 @@ public struct BrewVulnsReport: Codable, Sendable, Equatable {
         case outdatedWithoutSBOM = "outdated_without_sbom"
         case skippedFormulae = "skipped_formulae"
         case unscannedFormulae = "unscanned_formulae"
+        case unscannedFormulaeReasons = "unscanned_formulae_reasons"
         case updatedAt = "updated_at"
     }
 
@@ -319,6 +340,7 @@ public struct BrewVulnsReport: Codable, Sendable, Equatable {
         outdatedWithoutSBOM: [String] = [],
         skippedFormulae: [String] = [],
         unscannedFormulae: [String] = [],
+        unscannedFormulaeReasons: [String: String] = [:],
         updatedAt: Date = Date()
     ) {
         self.findings = findings
@@ -326,17 +348,88 @@ public struct BrewVulnsReport: Codable, Sendable, Equatable {
         self.complete = complete
         self.outdatedWithoutSBOM = outdatedWithoutSBOM
         self.skippedFormulae = skippedFormulae
-        self.unscannedFormulae = unscannedFormulae
+        self.unscannedFormulaeReasons = unscannedFormulaeReasons
+        if unscannedFormulae.isEmpty && !unscannedFormulaeReasons.isEmpty {
+            self.unscannedFormulae = unscannedFormulaeReasons.keys.sorted()
+        } else {
+            self.unscannedFormulae = unscannedFormulae
+        }
         self.updatedAt = updatedAt
     }
 
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.findings = try container.decodeIfPresent([BrewVulnerabilityFinding].self, forKey: .findings) ?? []
+        self.checked = try container.decodeIfPresent(Int.self, forKey: .checked) ?? 0
+        self.complete = try container.decodeIfPresent(Bool.self, forKey: .complete) ?? true
+        self.outdatedWithoutSBOM =
+            try container.decodeIfPresent([String].self, forKey: .outdatedWithoutSBOM) ?? []
+        self.skippedFormulae = try container.decodeIfPresent([String].self, forKey: .skippedFormulae) ?? []
+        if let reasonMap = try? container.decode([String: String].self, forKey: .unscannedFormulae) {
+            self.unscannedFormulaeReasons = reasonMap
+            self.unscannedFormulae = reasonMap.keys.sorted()
+        } else {
+            let decodedReasons =
+                try container.decodeIfPresent([String: String].self, forKey: .unscannedFormulaeReasons) ?? [:]
+            let decodedNames =
+                try container.decodeIfPresent([String].self, forKey: .unscannedFormulae)
+                ?? decodedReasons.keys.sorted()
+            self.unscannedFormulaeReasons = decodedReasons
+            self.unscannedFormulae = decodedNames
+        }
+        self.updatedAt = try container.decodeIfPresent(Date.self, forKey: .updatedAt) ?? Date()
+    }
+
     public var ok: Bool {
-        findings.isEmpty
+        complete && findings.isEmpty
     }
 
     public var highSeverityFixableCount: Int {
         findings.reduce(into: 0) { count, finding in
             count += finding.vulnerabilities.filter { $0.isHighOrCritical && $0.hasFixAvailable }.count
+        }
+    }
+}
+
+public enum BrewDoctorTier: Codable, Sendable, Equatable, Hashable, ExpressibleByIntegerLiteral {
+    case numeric(Int)
+    case unsupported
+
+    public init(integerLiteral value: Int) {
+        self = .numeric(value)
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        if let intValue = try? container.decode(Int.self) {
+            self = .numeric(intValue)
+        } else if let strValue = try? container.decode(String.self) {
+            let trimmed = strValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.lowercased() == "unsupported" {
+                self = .unsupported
+            } else if let parsed = Int(trimmed) {
+                self = .numeric(parsed)
+            } else {
+                throw DecodingError.dataCorruptedError(
+                    in: container,
+                    debugDescription: "Unsupported brew doctor tier '\(strValue)'."
+                )
+            }
+        } else {
+            throw DecodingError.dataCorruptedError(
+                in: container,
+                debugDescription: "Expected integer or 'unsupported' for brew doctor tier."
+            )
+        }
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.singleValueContainer()
+        switch self {
+        case let .numeric(value):
+            try container.encode(value)
+        case .unsupported:
+            try container.encode("unsupported")
         }
     }
 }
@@ -359,14 +452,14 @@ public struct BrewDoctorRemediation: Codable, Sendable, Equatable {
 
 public struct BrewDoctorFinding: Codable, Sendable, Equatable {
     public let text: String
-    public let tier: Int
+    public let tier: BrewDoctorTier
     public let affects: [String]
     public let links: [String]
     public let remediation: BrewDoctorRemediation?
 
     public init(
         text: String,
-        tier: Int = 1,
+        tier: BrewDoctorTier = 1,
         affects: [String] = [],
         links: [String] = [],
         remediation: BrewDoctorRemediation? = nil
@@ -381,7 +474,7 @@ public struct BrewDoctorFinding: Codable, Sendable, Equatable {
     public init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         self.text = try container.decodeIfPresent(String.self, forKey: .text) ?? ""
-        self.tier = try container.decodeIfPresent(Int.self, forKey: .tier) ?? 1
+        self.tier = try container.decodeIfPresent(BrewDoctorTier.self, forKey: .tier) ?? 1
         self.affects = try container.decodeIfPresent([String].self, forKey: .affects) ?? []
         self.links = try container.decodeIfPresent([String].self, forKey: .links) ?? []
         self.remediation = try container.decodeIfPresent(BrewDoctorRemediation.self, forKey: .remediation)
@@ -390,14 +483,14 @@ public struct BrewDoctorFinding: Codable, Sendable, Equatable {
 
 public struct BrewDoctorReport: Codable, Sendable, Equatable {
     public let ok: Bool
-    public let tier: Int
+    public let tier: BrewDoctorTier
     public let findings: [BrewDoctorFinding]
     public let usedPlainTextFallback: Bool
     public let updatedAt: Date
 
     public init(
         ok: Bool,
-        tier: Int = 1,
+        tier: BrewDoctorTier = 1,
         findings: [BrewDoctorFinding] = [],
         usedPlainTextFallback: Bool = false,
         updatedAt: Date = Date()
@@ -468,6 +561,8 @@ public struct BrewMutationExecutionResult: Sendable, Equatable {
     public let durationMS: Int
     public let caskInventoryEvent: CaskInventoryChanged?
     public let refreshedInventoryCount: Int
+    public let inventoryRefreshSucceeded: Bool
+    public let inventoryRefreshError: RackError?
 
     public init(
         plan: BrewMutationPlan,
@@ -476,7 +571,9 @@ public struct BrewMutationExecutionResult: Sendable, Equatable {
         wasCancelled: Bool,
         durationMS: Int,
         caskInventoryEvent: CaskInventoryChanged? = nil,
-        refreshedInventoryCount: Int = 0
+        refreshedInventoryCount: Int = 0,
+        inventoryRefreshSucceeded: Bool = true,
+        inventoryRefreshError: RackError? = nil
     ) {
         self.plan = plan
         self.exitCode = exitCode
@@ -485,6 +582,8 @@ public struct BrewMutationExecutionResult: Sendable, Equatable {
         self.durationMS = durationMS
         self.caskInventoryEvent = caskInventoryEvent
         self.refreshedInventoryCount = refreshedInventoryCount
+        self.inventoryRefreshSucceeded = inventoryRefreshSucceeded
+        self.inventoryRefreshError = inventoryRefreshError
     }
 }
 
@@ -630,40 +729,43 @@ public struct BrewService: Sendable {
         batchSize: Int = BrewService.defaultBatchSize,
         chunkSize: Int = BrewService.streamReadChunkSize
     ) async throws(RackError) -> BrewCatalogSyncReport {
-        let totalClock = ContinuousClock()
-        let totalStart = totalClock.now
-        let domain = resolvedAPIDomain(override: apiDomainOverride)
-        let resolvedProxy = try resolveProxyConfig(explicit: proxyConfig)
+        let serializer = BrewCatalogSyncSerializerRegistry.shared.serializer(for: paths.catalogDBURL)
+        return try await serializer.withLock { () async throws(RackError) in
+            let totalClock = ContinuousClock()
+            let totalStart = totalClock.now
+            let domain = self.resolvedAPIDomain(override: apiDomainOverride)
+            let resolvedProxy = try self.resolveProxyConfig(explicit: proxyConfig)
 
-        // Strict serial ingestion: `cask.json` first, then `formula.json`.
-        let caskResult = try await syncCatalogSource(
-            kind: .cask,
-            source: .brewCask,
-            filename: "cask.json",
-            apiDomain: domain,
-            force: force,
-            proxyConfig: resolvedProxy,
-            batchSize: max(1, batchSize),
-            chunkSize: max(1, chunkSize)
-        )
-        let formulaResult = try await syncCatalogSource(
-            kind: .formula,
-            source: .brewFormula,
-            filename: "formula.json",
-            apiDomain: domain,
-            force: force,
-            proxyConfig: resolvedProxy,
-            batchSize: max(1, batchSize),
-            chunkSize: max(1, chunkSize)
-        )
+            // Strict serial ingestion: `cask.json` first, then `formula.json`.
+            let caskResult = try await self.syncCatalogSource(
+                kind: .cask,
+                source: .brewCask,
+                filename: "cask.json",
+                apiDomain: domain,
+                force: force,
+                proxyConfig: resolvedProxy,
+                batchSize: max(1, batchSize),
+                chunkSize: max(1, chunkSize)
+            )
+            let formulaResult = try await self.syncCatalogSource(
+                kind: .formula,
+                source: .brewFormula,
+                filename: "formula.json",
+                apiDomain: domain,
+                force: force,
+                proxyConfig: resolvedProxy,
+                batchSize: max(1, batchSize),
+                chunkSize: max(1, chunkSize)
+            )
 
-        let totalDurationMS = Self.milliseconds(from: totalStart.duration(to: totalClock.now))
-        return BrewCatalogSyncReport(
-            apiDomain: domain,
-            cask: caskResult,
-            formula: formulaResult,
-            durationMS: totalDurationMS
-        )
+            let totalDurationMS = Self.milliseconds(from: totalStart.duration(to: totalClock.now))
+            return BrewCatalogSyncReport(
+                apiDomain: domain,
+                cask: caskResult,
+                formula: formulaResult,
+                durationMS: totalDurationMS
+            )
+        }
     }
 
     // MARK: - Non-Blocking Local Search & Detail
@@ -793,15 +895,19 @@ public struct BrewService: Sendable {
         fixAvailableOnly: Bool = false
     ) async throws(RackError) -> BrewVulnsReport {
         var arguments = ["vulns", "--json"]
-        if let severity {
-            let trimmed = severity.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            if !trimmed.isEmpty {
-                arguments.append("--severity=\(trimmed)")
+        let normalizedSeverity: String? =
+            if let severity {
+                Self.nonEmptyTrimmed(severity)?.lowercased()
+            } else {
+                nil
             }
+        if let normalizedSeverity {
+            arguments.append("--severity=\(normalizedSeverity)")
         }
         if fixAvailableOnly {
             arguments.append("--fix-available")
         }
+        let isFiltered = normalizedSeverity != nil || fixAvailableOnly
 
         let output = try await runBrewCommand(
             arguments: arguments,
@@ -824,19 +930,22 @@ public struct BrewService: Sendable {
             outdatedWithoutSBOM: rawDTO.outdatedWithoutSBOM,
             skippedFormulae: rawDTO.skippedFormulae,
             unscannedFormulae: rawDTO.unscannedFormulae,
+            unscannedFormulaeReasons: rawDTO.unscannedFormulaeReasons,
             updatedAt: now
         )
 
-        let payloadJSON = try Self.encodeJSONString(report, source: "BrewVulnsReport")
-        try catalogStore.upsertDiagnosticSnapshot(
-            DiagnosticSnapshot(
-                source: .brewVulns,
-                payloadJSON: payloadJSON,
-                ok: report.ok,
-                updatedAt: now
+        if !isFiltered {
+            let payloadJSON = try Self.encodeJSONString(report, source: "BrewVulnsReport")
+            try catalogStore.upsertDiagnosticSnapshot(
+                DiagnosticSnapshot(
+                    source: .brewVulns,
+                    payloadJSON: payloadJSON,
+                    ok: report.ok,
+                    updatedAt: now
+                )
             )
-        )
-        await eventBus.publish(.diagnosticsUpdated(source: .brewVulns, ok: report.ok, timestamp: now))
+            await eventBus.publish(.diagnosticsUpdated(source: .brewVulns, ok: report.ok, timestamp: now))
+        }
         return report
     }
 
@@ -940,7 +1049,7 @@ public struct BrewService: Sendable {
         }
 
         if kind == .cask {
-            let caskElevation = await detectCaskElevationReasons(token: target)
+            let caskElevation = await detectCaskElevationReasons(token: target, action: action)
             for reason in caskElevation where !elevationReasons.contains(reason) {
                 elevationReasons.append(reason)
             }
@@ -1063,23 +1172,38 @@ public struct BrewService: Sendable {
                 )
             }
 
-            let refreshed = try await self.refreshInstalledInventory()
+            var refreshedCount = 0
+            var inventoryRefreshSucceeded = true
+            var inventoryRefreshError: RackError?
             var caskEvent: CaskInventoryChanged?
-            if plan.kind == .cask {
-                let postCasks = Dictionary(
-                    uniqueKeysWithValues:
-                        refreshed
-                        .filter { $0.kind == .cask }
-                        .map { ($0.token, $0.installedVersion) }
-                )
-                let computed = Self.buildCaskInventoryEvent(
-                    plan: plan,
-                    before: preCasks,
-                    after: postCasks,
-                    timestamp: self.nowProvider()
-                )
-                caskEvent = computed
-                await self.eventBus.publish(.caskInventoryChanged(computed))
+
+            do throws(RackError) {
+                let refreshed = try await self.refreshInstalledInventory()
+                refreshedCount = refreshed.count
+                if plan.kind == .cask {
+                    let postCasks = Dictionary(
+                        uniqueKeysWithValues:
+                            refreshed
+                            .filter { $0.kind == .cask }
+                            .map { ($0.token, $0.installedVersion) }
+                    )
+                    let computed = Self.buildCaskInventoryEvent(
+                        before: preCasks,
+                        after: postCasks,
+                        timestamp: self.nowProvider()
+                    )
+                    if !computed.installedTokens.isEmpty
+                        || !computed.uninstalledTokens.isEmpty
+                        || !computed.upgradedTokens.isEmpty
+                    {
+                        caskEvent = computed
+                        await self.eventBus.publish(.caskInventoryChanged(computed))
+                    }
+                }
+            } catch {
+                inventoryRefreshSucceeded = false
+                inventoryRefreshError = error
+                caskEvent = nil
             }
 
             return BrewMutationExecutionResult(
@@ -1089,7 +1213,9 @@ public struct BrewService: Sendable {
                 wasCancelled: false,
                 durationMS: durationMS,
                 caskInventoryEvent: caskEvent,
-                refreshedInventoryCount: refreshed.count
+                refreshedInventoryCount: refreshedCount,
+                inventoryRefreshSucceeded: inventoryRefreshSucceeded,
+                inventoryRefreshError: inventoryRefreshError
             )
         }
     }
@@ -1123,9 +1249,10 @@ public struct BrewService: Sendable {
 
     /// Applies typed non-proxy recommended & advanced settings to the authoritative `brew.env`
     /// via `BrewEnvPatcher.apply`, deleting disabled `:set` flags cleanly rather than writing empty values.
+    /// Leaves unmanaged `additionalNonProxyEntries` untouched (use `updateBrewEnvSettings` for custom keys).
     @discardableResult
     public func applyBrewEnvSettings(_ settings: BrewEnvironmentSettings) throws(RackError) -> BrewEnvPatchResult {
-        var updates: [String: String?] = [
+        let updates: [String: String?] = [
             "HOMEBREW_NO_ENV_HINTS": settings.noEnvHints ? "1" : nil,
             "HOMEBREW_CLEANUP_MAX_AGE_DAYS": settings.cleanupMaxAgeDays.map { String(max(0, $0)) },
             "HOMEBREW_AUTO_UPDATE_SECS": settings.autoUpdateSeconds.map { String(max(0, $0)) },
@@ -1134,9 +1261,6 @@ public struct BrewService: Sendable {
             "HOMEBREW_DOWNLOAD_CONCURRENCY": Self.nonEmptyTrimmed(settings.downloadConcurrency),
             "HOMEBREW_API_DOMAIN": Self.nonEmptyTrimmed(settings.apiDomain),
         ]
-        for (key, value) in settings.additionalNonProxyEntries {
-            updates[key] = Self.nonEmptyTrimmed(value)
-        }
         return try updateBrewEnvSettings(updates)
     }
 
@@ -1193,34 +1317,17 @@ public struct BrewService: Sendable {
 
         let effectiveChunkSize = max(1, chunkSize)
         var state: FramerState = .beforeArray
-        var isFirstChunk = true
+        var bomResolved = false
+        var bomBuffer: [UInt8] = []
+        bomBuffer.reserveCapacity(3)
         var braceDepth = 0
         var inString = false
         var escaping = false
         var currentObjectBytes: [UInt8] = []
         currentObjectBytes.reserveCapacity(4096)
 
-        while true {
-            let chunk: Data?
-            do {
-                chunk = try handle.read(upToCount: effectiveChunkSize)
-            } catch {
-                throw .ioError(path: fileURL.path, detail: error.localizedDescription)
-            }
-            guard let chunk, !chunk.isEmpty else {
-                break
-            }
-
-            let bytes = [UInt8](chunk)
-            var index = 0
-
-            if isFirstChunk {
-                isFirstChunk = false
-                if bytes.count >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF {
-                    index = 3
-                }
-            }
-
+        func processBytes(_ bytes: [UInt8], startingAt startIndex: Int) throws(RackError) {
+            var index = startIndex
             var objectSliceStart: Int? = (state == .inObject) ? index : nil
 
             while index < bytes.count {
@@ -1339,6 +1446,45 @@ public struct BrewService: Sendable {
             }
         }
 
+        while true {
+            let chunk: Data?
+            do {
+                chunk = try handle.read(upToCount: effectiveChunkSize)
+            } catch {
+                throw .ioError(path: fileURL.path, detail: error.localizedDescription)
+            }
+            guard let chunk, !chunk.isEmpty else {
+                break
+            }
+
+            let bytes = [UInt8](chunk)
+            var startIndex = 0
+
+            if !bomResolved {
+                let needed = 3 - bomBuffer.count
+                let take = min(needed, bytes.count)
+                bomBuffer.append(contentsOf: bytes[0..<take])
+                startIndex = take
+                if bomBuffer.count < 3 {
+                    continue
+                }
+                bomResolved = true
+                let isBOM = bomBuffer[0] == 0xEF && bomBuffer[1] == 0xBB && bomBuffer[2] == 0xBF
+                if !isBOM {
+                    try processBytes(bomBuffer, startingAt: 0)
+                }
+                bomBuffer.removeAll(keepingCapacity: false)
+            }
+
+            if startIndex < bytes.count {
+                try processBytes(bytes, startingAt: startIndex)
+            }
+        }
+
+        if !bomResolved && !bomBuffer.isEmpty {
+            try processBytes(bomBuffer, startingAt: 0)
+        }
+
         guard state == .afterArray else {
             throw .jsonDecodeFailed(source: source, detail: "Unexpected end of stream before closing ']'.")
         }
@@ -1361,7 +1507,11 @@ public struct BrewService: Sendable {
         let now = nowProvider()
 
         let endpointString = "\(apiDomain)/\(filename)"
-        guard let endpointURL = URL(string: endpointString) else {
+        guard let endpointURL = URL(string: endpointString, encodingInvalidCharacters: false),
+            let scheme = endpointURL.scheme?.lowercased(),
+            scheme == "http" || scheme == "https",
+            endpointURL.host != nil
+        else {
             throw .networkError(detail: "Invalid Homebrew API URL: \(CredentialRedactor.redact(endpointString)).")
         }
 
@@ -1406,6 +1556,7 @@ public struct BrewService: Sendable {
         defer { try? FileManager.default.removeItem(at: tempFileURL) }
 
         let downloadResult: HTTPDownloadResult?
+        var notModifiedETag: String?
         do {
             let result = try await httpFetcher.download(
                 url: endpointURL,
@@ -1417,12 +1568,14 @@ public struct BrewService: Sendable {
                 onProgress: nil
             )
             if result.statusCode == 304 {
+                notModifiedETag = Self.nonEmptyTrimmed(result.etag) ?? priorETag
                 downloadResult = nil
             } else {
                 downloadResult = result
             }
         } catch {
             if priorETag != nil, Self.isHTTP304Error(error) {
+                notModifiedETag = priorETag
                 downloadResult = nil
             } else {
                 recordSyncFailure(
@@ -1438,24 +1591,29 @@ public struct BrewService: Sendable {
 
         guard let downloadResult else {
             let durationMS = Self.milliseconds(from: startedAt.duration(to: clock.now))
-            try catalogStore.upsertSyncState(
-                SyncStateRecord(
-                    source: source,
-                    endpointURL: endpointString,
-                    etag: priorETag,
-                    lastOKAt: now,
-                    lastError: nil,
-                    durationMS: durationMS,
-                    recordCount: existingCount,
-                    schemaFallbackUsed: false
+            let currentSync = try catalogStore.syncState(for: source)
+            let currentCount = try catalogStore.catalogCount(kind: kind)
+            let preservedETag = notModifiedETag ?? priorETag
+            if currentSync?.endpointURL == endpointString {
+                try catalogStore.upsertSyncState(
+                    SyncStateRecord(
+                        source: source,
+                        endpointURL: endpointString,
+                        etag: preservedETag,
+                        lastOKAt: now,
+                        lastError: nil,
+                        durationMS: durationMS,
+                        recordCount: currentCount,
+                        schemaFallbackUsed: false
+                    )
                 )
-            )
+            }
             return BrewCatalogSourceSyncResult(
                 source: source,
                 endpointURL: endpointString,
                 outcome: .notModified,
-                recordCount: existingCount,
-                etag: priorETag,
+                recordCount: currentCount,
+                etag: preservedETag,
                 durationMS: durationMS
             )
         }
@@ -1506,7 +1664,8 @@ public struct BrewService: Sendable {
         }
 
         let durationMS = Self.milliseconds(from: startedAt.duration(to: clock.now))
-        let resolvedETag = downloadResult.etag ?? priorETag
+        // Clear stored ETag when a 200 replacement omits ETag (never carry stale ETag onto a new payload).
+        let resolvedETag = Self.nonEmptyTrimmed(downloadResult.etag)
         try catalogStore.upsertSyncState(
             SyncStateRecord(
                 source: source,
@@ -1538,8 +1697,24 @@ public struct BrewService: Sendable {
         error: RackError,
         durationMS: Int
     ) {
-        let sameEndpoint = priorSync?.endpointURL == endpointURL
         let message = CredentialRedactor.redact(error.errorDescription ?? error.code)
+        if let priorSync, priorSync.endpointURL != endpointURL, priorSync.lastOKAt != nil {
+            // Preserve the last healthy mirror's endpoint/ETag when a failing override is attempted.
+            try? catalogStore.upsertSyncState(
+                SyncStateRecord(
+                    source: source,
+                    endpointURL: priorSync.endpointURL,
+                    etag: priorSync.etag,
+                    lastOKAt: priorSync.lastOKAt,
+                    lastError: message,
+                    durationMS: durationMS,
+                    recordCount: priorSync.recordCount,
+                    schemaFallbackUsed: priorSync.schemaFallbackUsed
+                )
+            )
+            return
+        }
+        let sameEndpoint = priorSync?.endpointURL == endpointURL
         try? catalogStore.upsertSyncState(
             SyncStateRecord(
                 source: source,
@@ -1602,7 +1777,7 @@ public struct BrewService: Sendable {
         return proxySyncService.runtimeEnvironment(for: config)
     }
 
-    private func detectCaskElevationReasons(token: String) async -> [String] {
+    private func detectCaskElevationReasons(token: String, action: BrewMutationAction) async -> [String] {
         if let output = try? await runBrewCommand(arguments: ["info", "--cask", token, "--json=v2"]),
             let payload = try? Self.decodeBrewInfoPayload(from: output.stdout, source: "brew info --cask --json=v2"),
             let cask = payload.casks.first
@@ -1610,10 +1785,16 @@ public struct BrewService: Sendable {
             return Self.elevationReasons(forCaskArtifacts: cask.artifacts ?? [])
         }
 
+        var reasons: [String] = []
         if let record = try? catalogStore.catalogRecord(kind: .cask, token: token), record.hasPkgArtifact {
-            return ["cask_pkg_artifact"]
+            reasons.append("cask_pkg_artifact")
         }
-        return []
+        // Catalog records do not store `uninstall.sudo` metadata; conservatively require elevation on uninstall
+        // whenever live cask metadata cannot be verified.
+        if action == .uninstall {
+            reasons.append("cask_uninstall_elevation_unverified")
+        }
+        return reasons
     }
 
     internal static func elevationReasons(forCaskArtifacts artifacts: [JSONValue]) -> [String] {
@@ -1819,7 +2000,6 @@ public struct BrewService: Sendable {
     }
 
     private static func buildCaskInventoryEvent(
-        plan: BrewMutationPlan,
         before: [String: String],
         after: [String: String],
         timestamp: Date
@@ -1827,22 +2007,11 @@ public struct BrewService: Sendable {
         let beforeKeys = Set(before.keys)
         let afterKeys = Set(after.keys)
 
-        var installed = Array(afterKeys.subtracting(beforeKeys)).sorted()
-        var uninstalled = Array(beforeKeys.subtracting(afterKeys)).sorted()
-        var upgraded = afterKeys.intersection(beforeKeys)
+        let installed = Array(afterKeys.subtracting(beforeKeys)).sorted()
+        let uninstalled = Array(beforeKeys.subtracting(afterKeys)).sorted()
+        let upgraded = afterKeys.intersection(beforeKeys)
             .filter { before[$0] != after[$0] }
             .sorted()
-
-        if installed.isEmpty && uninstalled.isEmpty && upgraded.isEmpty {
-            switch plan.action {
-            case .install:
-                installed = [plan.target]
-            case .uninstall:
-                uninstalled = [plan.target]
-            case .upgrade:
-                upgraded = [plan.target]
-            }
-        }
 
         return CaskInventoryChanged(
             installedTokens: installed,
@@ -1980,9 +2149,11 @@ public struct BrewService: Sendable {
         return true
     }
 
+    /// Matches Homebrew 7.0.21 `env_config.rb` presence-flag semantics: any non-empty value (including `"0"`
+    /// or `"false"`) enables the flag; disabling removes the key cleanly in `applyBrewEnvSettings`.
     private static func isTruthyBrewFlag(_ value: String?) -> Bool {
-        guard let trimmed = nonEmptyTrimmed(value)?.lowercased() else { return false }
-        return trimmed != "0" && trimmed != "false"
+        guard let value else { return false }
+        return !value.isEmpty
     }
 
     private static func nonEmptyTrimmed(_ raw: String?) -> String? {
@@ -2292,6 +2463,7 @@ private struct BrewVulnsWireDTO: Decodable, Sendable {
     let outdatedWithoutSBOM: [String]
     let skippedFormulae: [String]
     let unscannedFormulae: [String]
+    let unscannedFormulaeReasons: [String: String]
 
     enum CodingKeys: String, CodingKey {
         case findings
@@ -2310,12 +2482,18 @@ private struct BrewVulnsWireDTO: Decodable, Sendable {
         self.outdatedWithoutSBOM =
             try container.decodeIfPresent([String].self, forKey: .outdatedWithoutSBOM) ?? []
         self.skippedFormulae = try container.decodeIfPresent([String].self, forKey: .skippedFormulae) ?? []
-        self.unscannedFormulae = try container.decodeIfPresent([String].self, forKey: .unscannedFormulae) ?? []
+        if let reasonMap = try? container.decode([String: String].self, forKey: .unscannedFormulae) {
+            self.unscannedFormulaeReasons = reasonMap
+            self.unscannedFormulae = reasonMap.keys.sorted()
+        } else {
+            self.unscannedFormulae = try container.decodeIfPresent([String].self, forKey: .unscannedFormulae) ?? []
+            self.unscannedFormulaeReasons = [:]
+        }
     }
 }
 
 private struct BrewDoctorWireDTO: Decodable, Sendable {
-    let tier: Int
+    let tier: BrewDoctorTier
     let findings: [BrewDoctorFinding]
 
     enum CodingKeys: String, CodingKey {
@@ -2325,7 +2503,66 @@ private struct BrewDoctorWireDTO: Decodable, Sendable {
 
     init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        self.tier = try container.decodeIfPresent(Int.self, forKey: .tier) ?? 1
+        self.tier = try container.decodeIfPresent(BrewDoctorTier.self, forKey: .tier) ?? 1
         self.findings = try container.decodeIfPresent([BrewDoctorFinding].self, forKey: .findings) ?? []
+    }
+}
+
+// MARK: - Shared FIFO Async Serializer
+
+internal actor CatalogSyncFIFOSerializer {
+    private var isLocked = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    nonisolated func withLock<T: Sendable>(
+        _ operation: @Sendable () async throws(RackError) -> T
+    ) async throws(RackError) -> T {
+        await acquire()
+        do throws(RackError) {
+            let value = try await operation()
+            await release()
+            return value
+        } catch {
+            await release()
+            throw error
+        }
+    }
+
+    private func acquire() async {
+        if !isLocked {
+            isLocked = true
+            return
+        }
+        await withCheckedContinuation { continuation in
+            waiters.append(continuation)
+        }
+    }
+
+    private func release() {
+        if waiters.isEmpty {
+            isLocked = false
+        } else {
+            let next = waiters.removeFirst()
+            next.resume()
+        }
+    }
+}
+
+private final class BrewCatalogSyncSerializerRegistry: Sendable {
+    static let shared = BrewCatalogSyncSerializerRegistry()
+
+    private let table = OSAllocatedUnfairLock<[String: CatalogSyncFIFOSerializer]>(initialState: [:])
+
+    func serializer(for catalogDBURL: URL) -> CatalogSyncFIFOSerializer {
+        let parent = catalogDBURL.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL
+        let key = parent.appendingPathComponent(catalogDBURL.lastPathComponent, isDirectory: false).path
+        return table.withLock { map in
+            if let existing = map[key] {
+                return existing
+            }
+            let created = CatalogSyncFIFOSerializer()
+            map[key] = created
+            return created
+        }
     }
 }

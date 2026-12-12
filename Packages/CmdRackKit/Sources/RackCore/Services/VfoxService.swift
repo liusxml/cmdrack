@@ -1,4 +1,5 @@
 public import Foundation
+import os
 
 // MARK: - VfoxService Models
 
@@ -153,12 +154,96 @@ public struct VfoxDoctorFinding: Codable, Sendable, Equatable {
     public let severity: String
     public let message: String
     public let detail: String?
+    public let detailFields: [String: String]?
 
-    public init(id: String, severity: String, message: String, detail: String? = nil) {
+    public enum CodingKeys: String, CodingKey {
+        case id
+        case severity
+        case message
+        case detail
+        case detailFields = "detail_fields"
+    }
+
+    public init(
+        id: String,
+        severity: String,
+        message: String,
+        detail: String? = nil,
+        detailFields: [String: String]? = nil
+    ) {
         self.id = id
         self.severity = severity
         self.message = message
-        self.detail = detail
+        self.detailFields = detailFields
+        if let detail {
+            self.detail = detail
+        } else if let detailFields, !detailFields.isEmpty {
+            self.detail = Self.formatDetailFields(detailFields)
+        } else {
+            self.detail = nil
+        }
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try container.decode(String.self, forKey: .id)
+        self.severity = try container.decode(String.self, forKey: .severity)
+        self.message = try container.decode(String.self, forKey: .message)
+        let explicitFields = try container.decodeIfPresent([String: String].self, forKey: .detailFields)
+
+        if let rawDetailValue = try container.decodeIfPresent(JSONValue.self, forKey: .detail) {
+            switch rawDetailValue {
+            case .null:
+                self.detailFields = explicitFields
+                self.detail = explicitFields.flatMap { $0.isEmpty ? nil : Self.formatDetailFields($0) }
+            case let .string(text):
+                self.detail = text
+                self.detailFields = explicitFields
+            case let .object(dict):
+                var flattened: [String: String] = [:]
+                for (key, value) in dict {
+                    flattened[key] = Self.stringifyJSONValue(value)
+                }
+                self.detailFields = flattened
+                self.detail = flattened.isEmpty ? nil : Self.formatDetailFields(flattened)
+            default:
+                self.detail = Self.stringifyJSONValue(rawDetailValue)
+                self.detailFields = explicitFields
+            }
+        } else {
+            self.detailFields = explicitFields
+            self.detail = explicitFields.flatMap { $0.isEmpty ? nil : Self.formatDetailFields($0) }
+        }
+    }
+
+    private static func formatDetailFields(_ fields: [String: String]) -> String {
+        fields.keys.sorted().map { key in
+            "\(key)=\(fields[key] ?? "")"
+        }.joined(separator: ", ")
+    }
+
+    private static func stringifyJSONValue(_ value: JSONValue) -> String {
+        switch value {
+        case let .string(str):
+            str
+        case let .bool(flag):
+            flag ? "true" : "false"
+        case let .number(num):
+            if num.isFinite, num.rounded(.towardZero) == num,
+                num >= Double(Int64.min), num < Double(Int64.max)
+            {
+                String(Int64(num))
+            } else {
+                String(num)
+            }
+        case .null:
+            "null"
+        case let .array(items):
+            "[" + items.map(stringifyJSONValue).joined(separator: ", ") + "]"
+        case let .object(dict):
+            "{" + dict.keys.sorted().map { "\($0): \(stringifyJSONValue(dict[$0] ?? .null))" }.joined(separator: ", ")
+                + "}"
+        }
     }
 }
 
@@ -238,14 +323,21 @@ public struct VfoxInstallChainResult: Sendable, Equatable {
 
 private actor VfoxAvailableSingleFlight {
     private var inFlight: [String: Task<Result<[VfoxAvailableVersionDTO], RackError>, Never>] = [:]
+    private let onJoin: (@Sendable (_ key: String, _ joinedExisting: Bool) async -> Void)?
+
+    init(onJoin: (@Sendable (_ key: String, _ joinedExisting: Bool) async -> Void)? = nil) {
+        self.onJoin = onJoin
+    }
 
     func run(
         key: String,
         operation: @escaping @Sendable () async throws(RackError) -> [VfoxAvailableVersionDTO]
     ) async throws(RackError) -> [VfoxAvailableVersionDTO] {
         let task: Task<Result<[VfoxAvailableVersionDTO], RackError>, Never>
+        let joinedExisting: Bool
         if let existing = inFlight[key] {
             task = existing
+            joinedExisting = true
         } else {
             let created = Task<Result<[VfoxAvailableVersionDTO], RackError>, Never> {
                 do throws(RackError) {
@@ -256,6 +348,11 @@ private actor VfoxAvailableSingleFlight {
             }
             inFlight[key] = created
             task = created
+            joinedExisting = false
+        }
+
+        if let onJoin {
+            await onJoin(key, joinedExisting)
         }
 
         let outcome = await task.value
@@ -272,56 +369,200 @@ private actor VfoxAvailableSingleFlight {
     }
 }
 
-private actor VfoxCustomSourceRegistry {
-    private let storageURL: URL
-    private var cachedPlugins: Set<String>?
+private enum VfoxCustomSourceLookup: Sendable, Equatable {
+    case known(Bool)
+    case unknown
+}
 
-    init(storageURL: URL) {
-        self.storageURL = storageURL
+/// Process-wide per-canonical-path lock table synchronizing small CmdRack metadata files
+/// (`vfox_custom_plugins.json`, `vfox_pending_global.json`) across distinct `VfoxService` instances.
+private final class VfoxPathLockTable: Sendable {
+    static let shared = VfoxPathLockTable()
+
+    private let locks = OSAllocatedUnfairLock<[String: NSLock]>(initialState: [:])
+
+    func withLock<T>(
+        for fileURL: URL,
+        body: () throws(RackError) -> T
+    ) throws(RackError) -> T {
+        let parent = fileURL.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL
+        let key = parent.appendingPathComponent(fileURL.lastPathComponent, isDirectory: false).path
+        let pathLock = locks.withLock { table -> NSLock in
+            if let existing = table[key] {
+                return existing
+            }
+            let created = NSLock()
+            table[key] = created
+            return created
+        }
+        pathLock.lock()
+        defer { pathLock.unlock() }
+        return try body()
     }
+}
 
-    func markCustomSource(plugin: String) {
+private struct VfoxCustomSourceRegistry: Sendable {
+    let storageURL: URL
+
+    func markCustomSource(plugin: String) throws(RackError) {
         let normalized = plugin.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !normalized.isEmpty else { return }
-        var current = loadIfNeeded()
-        current.insert(normalized)
-        cachedPlugins = current
-        persist(current)
+
+        try VfoxPathLockTable.shared.withLock(for: storageURL) { () throws(RackError) in
+            var current = try loadStrictUnlocked()
+            current.insert(normalized)
+            try persistUnlocked(current)
+        }
     }
 
-    func contains(plugin: String) -> Bool {
+    func lookup(plugin: String) -> VfoxCustomSourceLookup {
         let normalized = plugin.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return loadIfNeeded().contains(normalized)
+        guard !normalized.isEmpty else { return .known(false) }
+        do throws(RackError) {
+            let current = try VfoxPathLockTable.shared.withLock(for: storageURL) { () throws(RackError) in
+                try loadStrictUnlocked()
+            }
+            return .known(current.contains(normalized))
+        } catch {
+            return .unknown
+        }
     }
 
     func allCustomPlugins() -> Set<String> {
-        loadIfNeeded()
+        (try? VfoxPathLockTable.shared.withLock(for: storageURL) { () throws(RackError) in
+            try loadStrictUnlocked()
+        }) ?? []
     }
 
-    private func loadIfNeeded() -> Set<String> {
-        if let cachedPlugins {
-            return cachedPlugins
-        }
-        guard let data = try? Data(contentsOf: storageURL),
-            let decoded = try? JSONDecoder().decode([String].self, from: data)
-        else {
-            cachedPlugins = []
+    private func loadStrictUnlocked() throws(RackError) -> Set<String> {
+        let status = try UnsafeDarwinBridge.inspectPathStrict(storageURL.path)
+        guard status.exists else {
             return []
         }
-        let set = Set(decoded.map { $0.lowercased() })
-        cachedPlugins = set
-        return set
+        if status.isSymlink {
+            let target = (try? UnsafeDarwinBridge.readSymlinkDestination(atPath: storageURL.path)) ?? ""
+            throw .configSymlinkDetected(path: storageURL.path, target: target)
+        }
+        let data: Data
+        do {
+            data = try Data(contentsOf: storageURL)
+        } catch {
+            throw .ioError(path: storageURL.path, detail: error.localizedDescription)
+        }
+        do {
+            let decoded = try JSONDecoder().decode([String].self, from: data)
+            return Set(decoded.map { $0.lowercased() })
+        } catch {
+            throw .jsonDecodeFailed(source: storageURL.lastPathComponent, detail: error.localizedDescription)
+        }
     }
 
-    private func persist(_ plugins: Set<String>) {
+    private func persistUnlocked(_ plugins: Set<String>) throws(RackError) {
         let parentDir = storageURL.deletingLastPathComponent()
-        try? FileManager.default.createDirectory(at: parentDir, withIntermediateDirectories: true)
-        if let encoded = try? JSONEncoder().encode(plugins.sorted()) {
-            try? UnsafeDarwinBridge.createSecureFileAtomically(
-                atPath: storageURL.path,
-                permissions: 0o600,
-                contents: encoded
-            )
+        let parentStatus = try UnsafeDarwinBridge.inspectPathStrict(parentDir.path)
+        if parentStatus.exists && parentStatus.isSymlink {
+            let target = (try? UnsafeDarwinBridge.readSymlinkDestination(atPath: parentDir.path)) ?? ""
+            throw .configSymlinkDetected(path: parentDir.path, target: target)
+        }
+        do {
+            try FileManager.default.createDirectory(at: parentDir, withIntermediateDirectories: true)
+        } catch {
+            throw .ioError(path: parentDir.path, detail: error.localizedDescription)
+        }
+        let encoded: Data
+        do {
+            encoded = try JSONEncoder().encode(plugins.sorted())
+        } catch {
+            throw .jsonDecodeFailed(source: storageURL.lastPathComponent, detail: error.localizedDescription)
+        }
+        try UnsafeDarwinBridge.createSecureFileAtomically(
+            atPath: storageURL.path,
+            permissions: 0o600,
+            contents: encoded,
+            fsyncBeforeRename: true
+        )
+    }
+}
+
+private struct VfoxPendingGlobalRegistry: Sendable {
+    let storageURL: URL
+
+    func pendingVersion(for plugin: String) -> String? {
+        let key = plugin.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !key.isEmpty else { return nil }
+        return try? VfoxPathLockTable.shared.withLock(for: storageURL) { () throws(RackError) in
+            try loadUnlocked()[key]
+        }
+    }
+
+    func setPending(plugin: String, version: String) {
+        let key = plugin.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !key.isEmpty else { return }
+        try? VfoxPathLockTable.shared.withLock(for: storageURL) { () throws(RackError) in
+            var map = try loadUnlocked()
+            map[key] = version
+            try persistUnlocked(map)
+        }
+    }
+
+    func clearPending(plugin: String) {
+        let key = plugin.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !key.isEmpty else { return }
+        try? VfoxPathLockTable.shared.withLock(for: storageURL) { () throws(RackError) in
+            var map = try loadUnlocked()
+            guard map.removeValue(forKey: key) != nil else { return }
+            try persistUnlocked(map)
+        }
+    }
+
+    private func loadUnlocked() throws(RackError) -> [String: String] {
+        let status = try UnsafeDarwinBridge.inspectPathStrict(storageURL.path)
+        guard status.exists, !status.isSymlink else { return [:] }
+        guard let data = try? Data(contentsOf: storageURL),
+            let decoded = try? JSONDecoder().decode([String: String].self, from: data)
+        else {
+            return [:]
+        }
+        return decoded
+    }
+
+    private func persistUnlocked(_ map: [String: String]) throws(RackError) {
+        let parentDir = storageURL.deletingLastPathComponent()
+        do {
+            try FileManager.default.createDirectory(at: parentDir, withIntermediateDirectories: true)
+        } catch {
+            throw .ioError(path: parentDir.path, detail: error.localizedDescription)
+        }
+        let encoded: Data
+        do {
+            encoded = try JSONEncoder().encode(map)
+        } catch {
+            throw .jsonDecodeFailed(source: storageURL.lastPathComponent, detail: error.localizedDescription)
+        }
+        try UnsafeDarwinBridge.createSecureFileAtomically(
+            atPath: storageURL.path,
+            permissions: 0o600,
+            contents: encoded,
+            fsyncBeforeRename: true
+        )
+    }
+}
+
+private final class VfoxCatalogSyncSerializerRegistry: Sendable {
+    static let shared = VfoxCatalogSyncSerializerRegistry()
+
+    private let table = OSAllocatedUnfairLock<[String: CatalogSyncFIFOSerializer]>(initialState: [:])
+
+    func serializer(for catalogDBURL: URL) -> CatalogSyncFIFOSerializer {
+        let parent = catalogDBURL.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL
+        let key = parent.appendingPathComponent(catalogDBURL.lastPathComponent, isDirectory: false).path
+        return table.withLock { map in
+            if let existing = map[key] {
+                return existing
+            }
+            let created = CatalogSyncFIFOSerializer()
+            map[key] = created
+            return created
         }
     }
 }
@@ -355,6 +596,7 @@ public struct VfoxService: Sendable {
     private let nowProvider: @Sendable () -> Date
     private let singleFlight: VfoxAvailableSingleFlight
     private let customSourceRegistry: VfoxCustomSourceRegistry
+    private let pendingGlobalRegistry: VfoxPendingGlobalRegistry
 
     public init(
         paths: AppPaths,
@@ -367,6 +609,32 @@ public struct VfoxService: Sendable {
         eventBus: RackEventBus? = nil,
         nowProvider: @escaping @Sendable () -> Date = Date.init
     ) {
+        self.init(
+            paths: paths,
+            commandRunner: commandRunner,
+            httpFetcher: httpFetcher,
+            catalogStore: catalogStore,
+            stateStore: stateStore,
+            proxySyncService: proxySyncService,
+            engineCoordinator: engineCoordinator,
+            eventBus: eventBus,
+            nowProvider: nowProvider,
+            onSingleFlightJoin: nil
+        )
+    }
+
+    internal init(
+        paths: AppPaths,
+        commandRunner: any CommandRunning,
+        httpFetcher: any HTTPFetching,
+        catalogStore: CatalogStore,
+        stateStore: StateStore? = nil,
+        proxySyncService: ProxySyncService? = nil,
+        engineCoordinator: EngineCoordinator = EngineCoordinator(),
+        eventBus: RackEventBus? = nil,
+        nowProvider: @escaping @Sendable () -> Date = Date.init,
+        onSingleFlightJoin: (@Sendable (_ key: String, _ joinedExisting: Bool) async -> Void)?
+    ) {
         self.paths = paths
         self.commandRunner = commandRunner
         self.httpFetcher = httpFetcher
@@ -376,9 +644,12 @@ public struct VfoxService: Sendable {
         self.engineCoordinator = engineCoordinator
         self.eventBus = eventBus ?? engineCoordinator.eventBus
         self.nowProvider = nowProvider
-        self.singleFlight = VfoxAvailableSingleFlight()
+        self.singleFlight = VfoxAvailableSingleFlight(onJoin: onSingleFlightJoin)
         self.customSourceRegistry = VfoxCustomSourceRegistry(
             storageURL: paths.cachesDirURL.appendingPathComponent("vfox_custom_plugins.json", isDirectory: false)
+        )
+        self.pendingGlobalRegistry = VfoxPendingGlobalRegistry(
+            storageURL: paths.cachesDirURL.appendingPathComponent("vfox_pending_global.json", isDirectory: false)
         )
     }
 
@@ -440,17 +711,34 @@ public struct VfoxService: Sendable {
         registryAddressOverride: String? = nil,
         proxyConfig: ProxyConfig? = nil
     ) async throws(RackError) -> VfoxPluginCatalogSyncResult {
+        let serializer = VfoxCatalogSyncSerializerRegistry.shared.serializer(for: paths.catalogDBURL)
+        return try await serializer.withLock { () async throws(RackError) in
+            try await self.syncPluginCatalogSerialized(
+                registryAddressOverride: registryAddressOverride,
+                proxyConfig: proxyConfig
+            )
+        }
+    }
+
+    private func syncPluginCatalogSerialized(
+        registryAddressOverride: String? = nil,
+        proxyConfig: ProxyConfig? = nil
+    ) async throws(RackError) -> VfoxPluginCatalogSyncResult {
         let clock = ContinuousClock()
         let startedAt = clock.now
         let now = nowProvider()
 
+        let configRegistryAddress = (try? await readConfig())?.registryAddress
+        let configuredRegistryAddress = configRegistryAddress ?? Self.defaultRegistryAddress
+
         let registryAddress: String
+        let allowCLIFallback: Bool
         if let override = Self.normalizedRegistryAddress(registryAddressOverride) {
             registryAddress = override
-        } else if let config = try? await readConfig() {
-            registryAddress = config.registryAddress
+            allowCLIFallback = (configRegistryAddress != nil && override == configRegistryAddress)
         } else {
-            registryAddress = Self.defaultRegistryAddress
+            registryAddress = configuredRegistryAddress
+            allowCLIFallback = true
         }
 
         let indexEndpoint = "\(registryAddress)/index.json"
@@ -460,7 +748,11 @@ public struct VfoxService: Sendable {
         let priorETag: String? = (sameEndpoint && existingCount > 0) ? priorSync?.etag : nil
         let resolvedProxy = try resolveProxyConfig(explicit: proxyConfig)
 
-        if let indexURL = URL(string: indexEndpoint) {
+        if let indexURL = URL(string: indexEndpoint, encodingInvalidCharacters: false),
+            let scheme = indexURL.scheme?.lowercased(),
+            scheme == "http" || scheme == "https",
+            indexURL.host != nil
+        {
             do {
                 let response = try await httpFetcher.fetch(
                     url: indexURL,
@@ -473,23 +765,27 @@ public struct VfoxService: Sendable {
 
                 if response.isNotModified {
                     let durationMS = Self.milliseconds(from: startedAt.duration(to: clock.now))
-                    let effectiveETag = response.etag ?? priorETag
-                    try catalogStore.upsertSyncState(
-                        SyncStateRecord(
-                            source: .vfoxRegistry,
-                            endpointURL: indexEndpoint,
-                            etag: effectiveETag,
-                            lastOKAt: now,
-                            lastError: nil,
-                            durationMS: durationMS,
-                            recordCount: existingCount,
-                            schemaFallbackUsed: false
+                    let effectiveETag = Self.nonEmptyTrimmed(response.etag) ?? priorETag
+                    let currentSync = try catalogStore.syncState(for: .vfoxRegistry)
+                    let currentCount = try catalogStore.listVfoxPlugins().count
+                    if currentSync?.endpointURL == indexEndpoint {
+                        try catalogStore.upsertSyncState(
+                            SyncStateRecord(
+                                source: .vfoxRegistry,
+                                endpointURL: indexEndpoint,
+                                etag: effectiveETag,
+                                lastOKAt: now,
+                                lastError: nil,
+                                durationMS: durationMS,
+                                recordCount: currentCount,
+                                schemaFallbackUsed: false
+                            )
                         )
-                    )
+                    }
                     return VfoxPluginCatalogSyncResult(
                         endpointURL: indexEndpoint,
                         outcome: .notModified,
-                        recordCount: existingCount,
+                        recordCount: currentCount,
                         etag: effectiveETag,
                         usedCLIFallback: false,
                         durationMS: durationMS
@@ -509,11 +805,12 @@ public struct VfoxService: Sendable {
                 }
                 try catalogStore.replaceVfoxPlugins(records)
                 let durationMS = Self.milliseconds(from: startedAt.duration(to: clock.now))
+                let responseETag = Self.nonEmptyTrimmed(response.etag)
                 try catalogStore.upsertSyncState(
                     SyncStateRecord(
                         source: .vfoxRegistry,
                         endpointURL: indexEndpoint,
-                        etag: response.etag,
+                        etag: responseETag,
                         lastOKAt: now,
                         lastError: nil,
                         durationMS: durationMS,
@@ -528,12 +825,22 @@ public struct VfoxService: Sendable {
                     endpointURL: indexEndpoint,
                     outcome: .updated,
                     recordCount: records.count,
-                    etag: response.etag,
+                    etag: responseETag,
                     usedCLIFallback: false,
                     durationMS: durationMS
                 )
             } catch {
-                // Fall back to `vfox available` CLI when `index.json` is unavailable or unparseable.
+                guard allowCLIFallback else {
+                    recordPluginSyncFailure(
+                        indexEndpoint: indexEndpoint,
+                        priorSync: priorSync,
+                        error: error,
+                        durationMS: Self.milliseconds(from: startedAt.duration(to: clock.now)),
+                        schemaFallbackUsed: false
+                    )
+                    throw error
+                }
+                // Fall back to `vfox available` CLI only when syncing the configured vfox registry.
                 return try await syncPluginCatalogViaCLI(
                     registryAddress: registryAddress,
                     indexEndpoint: indexEndpoint,
@@ -546,6 +853,18 @@ public struct VfoxService: Sendable {
             }
         }
 
+        let invalidURLError = RackError.networkError(detail: "Invalid vfox registry URL.")
+        guard allowCLIFallback else {
+            recordPluginSyncFailure(
+                indexEndpoint: indexEndpoint,
+                priorSync: priorSync,
+                error: invalidURLError,
+                durationMS: Self.milliseconds(from: startedAt.duration(to: clock.now)),
+                schemaFallbackUsed: false
+            )
+            throw invalidURLError
+        }
+
         return try await syncPluginCatalogViaCLI(
             registryAddress: registryAddress,
             indexEndpoint: indexEndpoint,
@@ -553,7 +872,7 @@ public struct VfoxService: Sendable {
             startedAt: startedAt,
             clock: clock,
             now: now,
-            initialError: .networkError(detail: "Invalid vfox registry URL.")
+            initialError: invalidURLError
         )
     }
 
@@ -578,7 +897,12 @@ public struct VfoxService: Sendable {
 
     /// Returns whether `plugin` was added via a custom third-party `--source` URL (disabling background auto-refresh).
     public func isCustomSourcePlugin(_ plugin: String) async -> Bool {
-        await customSourceRegistry.contains(plugin: plugin)
+        customSourceRegistry.lookup(plugin: plugin) == .known(true)
+    }
+
+    /// Returns any pending first-install global version awaiting retry after a prior `vfox use -g` failure.
+    public func pendingFirstInstallGlobalVersion(for plugin: String) -> String? {
+        pendingGlobalRegistry.pendingVersion(for: plugin)
     }
 
     /// Explicitly adds a `vfox` plugin (`vfox add <name>` or `vfox add --source <url> --alias <alias>`)
@@ -645,15 +969,18 @@ public struct VfoxService: Sendable {
             )
         }
 
-        if isBackgroundAutoRefresh, await customSourceRegistry.contains(plugin: plugin) {
-            return VfoxAvailableVersionsResult(
-                plugin: plugin,
-                versions: cachedRecord?.versions ?? [],
-                fromCache: cachedRecord != nil,
-                isStale: cachedRecord.map { !$0.isFresh(at: now) } ?? false,
-                skippedBackgroundAutoRefresh: true,
-                fetchedAt: cachedRecord?.fetchedAt
-            )
+        if isBackgroundAutoRefresh {
+            let provenance = customSourceRegistry.lookup(plugin: plugin)
+            if provenance != .known(false) {
+                return VfoxAvailableVersionsResult(
+                    plugin: plugin,
+                    versions: cachedRecord?.versions ?? [],
+                    fromCache: cachedRecord != nil,
+                    isStale: cachedRecord.map { !$0.isFresh(at: now) } ?? false,
+                    skippedBackgroundAutoRefresh: true,
+                    fetchedAt: cachedRecord?.fetchedAt
+                )
+            }
         }
 
         let shouldFallbackToStale = allowStaleFallback ?? !forceRefresh
@@ -732,7 +1059,7 @@ public struct VfoxService: Sendable {
         let dto = try Self.decodeJSON(VfoxDoctorWireDTO.self, from: output.stdout, source: "vfox doctor --json")
         let now = nowProvider()
         let report = VfoxDoctorReport(
-            ok: dto.ok && output.exitCode == 0 && dto.findings.isEmpty,
+            ok: output.exitCode == 0 && dto.ok,
             findings: dto.findings,
             updatedAt: now
         )
@@ -784,7 +1111,7 @@ public struct VfoxService: Sendable {
             }
         }
 
-        let customPlugins = await customSourceRegistry.allCustomPlugins()
+        let customPlugins = customSourceRegistry.allCustomPlugins()
         var allPlugins = Set(installedDirs.keys)
         allPlugins.formUnion(currentByPlugin.keys)
         allPlugins.formUnion(versionsByPlugin.keys)
@@ -795,13 +1122,18 @@ public struct VfoxService: Sendable {
             if let active = current?.active, !active.isEmpty, !versions.contains(active) {
                 versions.append(active)
             }
+            let resolvedScope = resolveActiveScope(
+                for: plugin,
+                current: current,
+                configuredSDKPath: resolvedSDKPath
+            )
             return VfoxLocalSDKEntry(
                 plugin: plugin,
                 pluginDirectoryPath: installedDirs[plugin]?.path,
                 installedVersions: versions,
                 activeVersion: current?.active,
                 requiredVersion: current?.required,
-                activeScope: current?.scope,
+                activeScope: resolvedScope,
                 isCustomSource: customPlugins.contains(plugin.lowercased())
             )
         }
@@ -832,77 +1164,107 @@ public struct VfoxService: Sendable {
         ) { _ throws(RackError) in
             var completedSteps: [VfoxInstallChainStep] = []
             var didAddPlugin = false
+            var didInstallVersion = false
+            var didPublishInventoryChange = false
 
-            // Step 1: Ensure plugin is installed before attempting version install.
-            if self.installedPluginDirectory(for: plugin) == nil {
-                try await self.performAddPluginLocked(name: plugin, sourceURL: sourceURL, alias: nil)
-                didAddPlugin = true
-                completedSteps.append(.addPlugin)
+            func publishInventoryChangeIfNeeded() async {
+                guard !didPublishInventoryChange, didAddPlugin || didInstallVersion else {
+                    return
+                }
+                didPublishInventoryChange = true
+                await self.eventBus.publish(.vfoxInventoryChanged(plugin: plugin, timestamp: self.nowProvider()))
             }
 
-            // Detect whether this will be the plugin's first installed version before installing.
-            let wasFirstVersion = await self.hasNoInstalledVersions(for: plugin)
+            do throws(RackError) {
+                // Step 1: Ensure plugin is installed before attempting version install.
+                if self.installedPluginDirectory(for: plugin) == nil {
+                    try await self.performAddPluginLocked(name: plugin, sourceURL: sourceURL, alias: nil)
+                    didAddPlugin = true
+                    completedSteps.append(.addPlugin)
+                }
 
-            // Step 2: Install target SDK version (via interactive PTY runner when supplied).
-            let env = try self.runtimeSubprocessEnvironment()
-            if let interactiveRunner {
-                let interactiveSpec = InteractiveCommandSpec(
-                    engine: .vfox,
-                    taskTitle: "vfox install \(sdkSpec)",
-                    executablePath: self.paths.vfoxExecutableURL.path,
-                    arguments: ["install", sdkSpec],
-                    environmentAdditions: env,
-                    environmentRemovals: self.proxyEnvironmentRemovals,
-                    workingDirectory: self.paths.homeDirectoryURL.path,
-                    requiresElevationHint: false
-                )
-                let result = try await interactiveRunner.run(interactiveSpec, onEvent: onInteractiveEvent)
-                if result.wasCancelled {
-                    return VfoxInstallChainResult(
-                        plugin: plugin,
-                        version: version,
-                        completedSteps: completedSteps,
-                        didAddPlugin: didAddPlugin,
-                        didSetGlobalDefault: false,
-                        wasCancelled: true
+                // Detect whether this will be the plugin's first installed version (or a pending retry of `use -g`).
+                let matchesPendingFirstGlobal =
+                    self.pendingGlobalRegistry.pendingVersion(for: plugin) == version
+                let shouldAutoSelectGlobal: Bool
+                if setGlobalIfFirst {
+                    if matchesPendingFirstGlobal {
+                        shouldAutoSelectGlobal = true
+                    } else {
+                        shouldAutoSelectGlobal = await self.hasConfirmedZeroInstalledVersions(for: plugin)
+                    }
+                } else {
+                    shouldAutoSelectGlobal = false
+                }
+
+                // Step 2: Install target SDK version (via interactive PTY runner when supplied).
+                let env = try self.runtimeSubprocessEnvironment()
+                if let interactiveRunner {
+                    let interactiveSpec = InteractiveCommandSpec(
+                        engine: .vfox,
+                        taskTitle: "vfox install \(sdkSpec)",
+                        executablePath: self.paths.vfoxExecutableURL.path,
+                        arguments: ["install", sdkSpec],
+                        environmentAdditions: env,
+                        environmentRemovals: self.proxyEnvironmentRemovals,
+                        workingDirectory: self.paths.homeDirectoryURL.path,
+                        requiresElevationHint: false
+                    )
+                    let result = try await interactiveRunner.run(interactiveSpec, onEvent: onInteractiveEvent)
+                    if result.wasCancelled {
+                        await publishInventoryChangeIfNeeded()
+                        return VfoxInstallChainResult(
+                            plugin: plugin,
+                            version: version,
+                            completedSteps: completedSteps,
+                            didAddPlugin: didAddPlugin,
+                            didSetGlobalDefault: false,
+                            wasCancelled: true
+                        )
+                    }
+                    if result.exitCode != 0 {
+                        throw .commandFailed(
+                            command: "vfox install \(sdkSpec)",
+                            exitCode: result.exitCode,
+                            stderrSummary: "Interactive vfox install exited with status \(result.exitCode)."
+                        )
+                    }
+                } else {
+                    _ = try await self.runVfoxCommand(
+                        arguments: ["install", sdkSpec],
+                        extraEnvironment: env,
+                        timeout: Self.installCommandTimeout
                     )
                 }
-                if result.exitCode != 0 {
-                    throw .commandFailed(
-                        command: "vfox install \(sdkSpec)",
-                        exitCode: result.exitCode,
-                        stderrSummary: "Interactive vfox install exited with status \(result.exitCode)."
+                didInstallVersion = true
+                completedSteps.append(.installVersion)
+
+                // Step 3: Automatically set global default on first install (persisting pending marker on retryable failure).
+                var didSetGlobalDefault = false
+                if shouldAutoSelectGlobal {
+                    self.pendingGlobalRegistry.setPending(plugin: plugin, version: version)
+                    _ = try await self.runVfoxCommand(
+                        arguments: ["use", "-g", sdkSpec],
+                        extraEnvironment: env
                     )
+                    self.pendingGlobalRegistry.clearPending(plugin: plugin)
+                    didSetGlobalDefault = true
+                    completedSteps.append(.setGlobalDefault)
                 }
-            } else {
-                _ = try await self.runVfoxCommand(
-                    arguments: ["install", sdkSpec],
-                    extraEnvironment: env,
-                    timeout: Self.installCommandTimeout
-                )
-            }
-            completedSteps.append(.installVersion)
 
-            // Step 3: Automatically set global default when installing the first version of an SDK.
-            var didSetGlobalDefault = false
-            if setGlobalIfFirst && wasFirstVersion {
-                _ = try await self.runVfoxCommand(
-                    arguments: ["use", "-g", sdkSpec],
-                    extraEnvironment: env
+                await publishInventoryChangeIfNeeded()
+                return VfoxInstallChainResult(
+                    plugin: plugin,
+                    version: version,
+                    completedSteps: completedSteps,
+                    didAddPlugin: didAddPlugin,
+                    didSetGlobalDefault: didSetGlobalDefault,
+                    wasCancelled: false
                 )
-                didSetGlobalDefault = true
-                completedSteps.append(.setGlobalDefault)
+            } catch {
+                await publishInventoryChangeIfNeeded()
+                throw error
             }
-
-            await self.eventBus.publish(.vfoxInventoryChanged(plugin: plugin, timestamp: self.nowProvider()))
-            return VfoxInstallChainResult(
-                plugin: plugin,
-                version: version,
-                completedSteps: completedSteps,
-                didAddPlugin: didAddPlugin,
-                didSetGlobalDefault: didSetGlobalDefault,
-                wasCancelled: false
-            )
         }
     }
 
@@ -919,6 +1281,7 @@ public struct VfoxService: Sendable {
         ) { _ throws(RackError) in
             _ = try await self.runVfoxCommand(arguments: ["use", "-g", sdkSpec])
         }
+        pendingGlobalRegistry.clearPending(plugin: plugin)
         await eventBus.publish(.vfoxInventoryChanged(plugin: plugin, timestamp: nowProvider()))
     }
 
@@ -952,8 +1315,8 @@ public struct VfoxService: Sendable {
         }
 
         let now = nowProvider()
-        try stateStore?.recordRecentProject(path: normalizedProject.path, openedAt: now)
         await eventBus.publish(.vfoxInventoryChanged(plugin: plugin, timestamp: now))
+        try stateStore?.recordRecentProject(path: normalizedProject.path, openedAt: now)
     }
 
     /// Generates an executable `0o700` Zsh verification script via `UnsafeDarwinBridge.createSecureFileAtomically`
@@ -967,18 +1330,25 @@ public struct VfoxService: Sendable {
     ) throws(RackError) -> URL {
         try Self.validateIdentifier(plugin, label: "plugin")
 
+        let usesManagedVerifyDir = (destinationDirectory == nil)
         let targetDir = destinationDirectory ?? paths.cachesDirURL.appendingPathComponent("verify", isDirectory: true)
         let dirStatus = UnsafeDarwinBridge.inspectPath(targetDir.path)
         if dirStatus.exists && dirStatus.isSymlink {
             let linkTarget = (try? UnsafeDarwinBridge.readSymlinkDestination(atPath: targetDir.path)) ?? ""
             throw .configSymlinkDetected(path: targetDir.path, target: linkTarget)
         }
-        do {
-            try FileManager.default.createDirectory(at: targetDir, withIntermediateDirectories: true)
-        } catch {
-            throw .ioError(path: targetDir.path, detail: error.localizedDescription)
+        if !dirStatus.exists {
+            do {
+                try FileManager.default.createDirectory(at: targetDir, withIntermediateDirectories: true)
+            } catch {
+                throw .ioError(path: targetDir.path, detail: error.localizedDescription)
+            }
         }
-        try UnsafeDarwinBridge.setPermissionsOrThrow(0o700, atPath: targetDir.path)
+        // Only tighten directory permissions on CmdRack's own managed verify directory;
+        // never mutate permissions on a caller-supplied shared destination directory.
+        if usesManagedVerifyDir {
+            try UnsafeDarwinBridge.setPermissionsOrThrow(0o700, atPath: targetDir.path)
+        }
 
         let scriptName = "verify-\(plugin.lowercased())-\(UUID().uuidString.prefix(8).lowercased()).command"
         let scriptURL = targetDir.appendingPathComponent(scriptName, isDirectory: false)
@@ -994,7 +1364,10 @@ public struct VfoxService: Sendable {
         ]
         if let projectDirectory {
             let normalizedProject = projectDirectory.standardizedFileURL.path
-            lines.append("cd -- \(Self.posixSingleQuote(normalizedProject))")
+            let quotedDir = Self.posixSingleQuote(normalizedProject)
+            lines.append(
+                "cd -- \(quotedDir) || { echo 'Failed to enter project directory.' >&2; exit 1; }"
+            )
         }
         if let expectedVersion, let trimmedExpected = Self.nonEmptyTrimmed(expectedVersion) {
             lines.append("echo \(Self.posixSingleQuote("Verifying \(plugin) (expected \(trimmedExpected))..."))")
@@ -1114,12 +1487,13 @@ public struct VfoxService: Sendable {
             guard let name = tokens.first, PlanOperation.isValidTarget(name) else {
                 continue
             }
-            guard seen.insert(name).inserted else { continue }
 
+            var hasStatusMarker = false
             var homepage = ""
             var descriptionParts: [String] = []
             for token in tokens.dropFirst() {
                 if token == "✓" || token == "✗" || token == "✔" || token == "✖" || token == "YES" || token == "NO" {
+                    hasStatusMarker = true
                     continue
                 }
                 if homepage.isEmpty && (token.hasPrefix("http://") || token.hasPrefix("https://")) {
@@ -1129,7 +1503,14 @@ public struct VfoxService: Sendable {
                 }
             }
 
-            let manifestURL = "\(registryURL)/plugins/\(name).json"
+            // Require a plugin-table status column or homepage URL so CLI footers like
+            // `Use 'vfox add <plugin>' to install` are never parsed as plugins.
+            guard hasStatusMarker || !homepage.isEmpty else {
+                continue
+            }
+            guard seen.insert(name).inserted else { continue }
+
+            let manifestURL = "\(registryURL)/\(name).json"
             records.append(
                 VfoxPluginRecord(
                     name: name,
@@ -1161,6 +1542,11 @@ public struct VfoxService: Sendable {
         }
 
         let lowered = text.lowercased()
+        let hasHTTP429Status =
+            text.firstMatch(
+                of:
+                    #/(?i)(?:\bhttp(?:/\d(?:\.\d)?)?\s+429\b|\bstatus(?:\s+code)?[:\s]+429\b|\b429\s+too\s+many\s+requests\b)/#
+            ) != nil
         let isRateLimited =
             lowered.contains("rate limit")
             || lowered.contains("ratelimit")
@@ -1169,7 +1555,7 @@ public struct VfoxService: Sendable {
             || lowered.contains("status 403")
             || lowered.contains("403 forbidden")
             || lowered.contains("status code: 403")
-            || lowered.contains("429")
+            || hasHTTP429Status
 
         guard isRateLimited else {
             return error
@@ -1279,22 +1665,54 @@ public struct VfoxService: Sendable {
                 durationMS: durationMS
             )
         } catch {
-            let durationMS = Self.milliseconds(from: startedAt.duration(to: clock.now))
-            let message = CredentialRedactor.redact(initialError.errorDescription ?? initialError.code)
-            try? catalogStore.upsertSyncState(
-                SyncStateRecord(
-                    source: .vfoxRegistry,
-                    endpointURL: indexEndpoint,
-                    etag: priorSync?.etag,
-                    lastOKAt: priorSync?.lastOKAt,
-                    lastError: message,
-                    durationMS: durationMS,
-                    recordCount: priorSync?.recordCount ?? 0,
-                    schemaFallbackUsed: true
-                )
+            recordPluginSyncFailure(
+                indexEndpoint: indexEndpoint,
+                priorSync: priorSync,
+                error: initialError,
+                durationMS: Self.milliseconds(from: startedAt.duration(to: clock.now)),
+                schemaFallbackUsed: true
             )
             throw error
         }
+    }
+
+    private func recordPluginSyncFailure(
+        indexEndpoint: String,
+        priorSync: SyncStateRecord?,
+        error: RackError,
+        durationMS: Int,
+        schemaFallbackUsed: Bool
+    ) {
+        let message = CredentialRedactor.redact(error.errorDescription ?? error.code)
+        if let priorSync, priorSync.endpointURL != indexEndpoint, priorSync.lastOKAt != nil {
+            // Do not overwrite a previously healthy registry's endpoint/ETag when switching to a failing override.
+            try? catalogStore.upsertSyncState(
+                SyncStateRecord(
+                    source: .vfoxRegistry,
+                    endpointURL: priorSync.endpointURL,
+                    etag: priorSync.etag,
+                    lastOKAt: priorSync.lastOKAt,
+                    lastError: message,
+                    durationMS: durationMS,
+                    recordCount: priorSync.recordCount,
+                    schemaFallbackUsed: priorSync.schemaFallbackUsed
+                )
+            )
+            return
+        }
+        let sameEndpoint = priorSync?.endpointURL == indexEndpoint
+        try? catalogStore.upsertSyncState(
+            SyncStateRecord(
+                source: .vfoxRegistry,
+                endpointURL: indexEndpoint,
+                etag: sameEndpoint ? priorSync?.etag : nil,
+                lastOKAt: sameEndpoint ? priorSync?.lastOKAt : nil,
+                lastError: message,
+                durationMS: durationMS,
+                recordCount: sameEndpoint ? (priorSync?.recordCount ?? 0) : 0,
+                schemaFallbackUsed: schemaFallbackUsed
+            )
+        )
     }
 
     private func performAddPluginLocked(name: String, sourceURL: URL?, alias: String?) async throws(RackError) {
@@ -1304,13 +1722,15 @@ public struct VfoxService: Sendable {
 
         if let sourceURL {
             arguments = ["add", "--source", sourceURL.absoluteString, "--alias", effectiveName]
+        } else if let alias, !alias.isEmpty {
+            arguments = ["add", "--alias", alias, name]
         } else {
             arguments = ["add", name]
         }
 
         _ = try await runVfoxCommand(arguments: arguments, extraEnvironment: env)
         if sourceURL != nil {
-            await customSourceRegistry.markCustomSource(plugin: effectiveName)
+            try customSourceRegistry.markCustomSource(plugin: effectiveName)
         }
     }
 
@@ -1353,9 +1773,74 @@ public struct VfoxService: Sendable {
         }
     }
 
-    private func hasNoInstalledVersions(for plugin: String) async -> Bool {
-        let onDisk = scanInstalledSDKVersionsOnDisk(configuredSDKPath: nil)[plugin] ?? []
+    private func resolveActiveScope(
+        for plugin: String,
+        current: VfoxCurrentSDK?,
+        configuredSDKPath: String?
+    ) -> String? {
+        guard let current, let active = current.active, !active.isEmpty else {
+            return nil
+        }
+        guard current.scope == "project" else {
+            return current.scope
+        }
+        // When a project requires an uninstalled (or different) version and vfox falls back to a global version,
+        // never mislabel the active fallback version as `"project"`.
+        let matchesRequiredProject =
+            current.installed && (current.required == nil || current.required == active)
+        if matchesRequiredProject {
+            return "project"
+        }
+        let candidateRoots = [
+            paths.vfoxSDKsDirURL(configuredSDKPath: configuredSDKPath),
+            paths.vfoxSDKsDirURL(configuredSDKPath: nil),
+        ]
+        for root in candidateRoots {
+            let globalSymlink = root.appendingPathComponent(plugin, isDirectory: false)
+            if let linkTarget = try? UnsafeDarwinBridge.readSymlinkDestination(atPath: globalSymlink.path) {
+                let targetComponent = URL(fileURLWithPath: linkTarget).lastPathComponent
+                if targetComponent == "v-\(active)" || targetComponent == active {
+                    return "global"
+                }
+            }
+        }
+        return nil
+    }
+
+    /// Authoritatively determines whether `plugin` has zero installed versions using `vfox config --list`
+    /// (`storage.sdkPath` / `$VFOX_HOME/cache` / `$HOME/.vfox/cache` / `$HOME/.version-fox/cache`) and
+    /// `vfox list <plugin>`. Returns `false` conservatively if discovery fails so existing installs are never
+    /// overwritten with an unintended global default.
+    private func hasConfirmedZeroInstalledVersions(for plugin: String) async -> Bool {
+        let config = try? await readConfig()
+        let onDisk = scanInstalledSDKVersionsOnDisk(configuredSDKPath: config?.sdkPath)[plugin] ?? []
         if !onDisk.isEmpty {
+            return false
+        }
+
+        if let listOutput = try? await runVfoxCommand(arguments: ["list", plugin], acceptedExitCodes: [0, 1]) {
+            let cleaned = Self.stripANSI(listOutput.stdoutString + "\n" + listOutput.stderrString)
+            let lowered = cleaned.lowercased()
+            if listOutput.exitCode == 1 {
+                if lowered.contains("no available version")
+                    || lowered.contains("don't have any")
+                    || lowered.contains("not installed")
+                {
+                    return true
+                }
+                return false
+            }
+            let versionLines =
+                cleaned
+                .split(whereSeparator: \.isNewline)
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            return versionLines.isEmpty
+        }
+
+        // `vfox list <plugin>` unavailable: allow authoritative disk-root result only if `readConfig()` succeeded
+        // and `currentSDKs()` (when reachable) does not report an installed version.
+        guard config != nil else {
             return false
         }
         if let currentList = try? await currentSDKs(),
@@ -1401,6 +1886,13 @@ public struct VfoxService: Sendable {
         let defaultCache = paths.vfoxConfigRootDirURL.appendingPathComponent("cache", isDirectory: true)
         if defaultCache.standardizedFileURL.path != vfoxHomeCache.standardizedFileURL.path {
             roots.append(defaultCache)
+        }
+        // Legacy `$HOME/.version-fox/cache`
+        let legacyCache = paths.vfoxLegacyPluginsDirURL
+            .deletingLastPathComponent()
+            .appendingPathComponent("cache", isDirectory: true)
+        if !roots.contains(where: { $0.standardizedFileURL.path == legacyCache.standardizedFileURL.path }) {
+            roots.append(legacyCache)
         }
         // Default `$HOME/.vfox/sdks` (only non-symlink plugin directories, since vfox puts symlinks for active SDKs)
         let defaultSDKs = paths.vfoxSDKsDirURL(configuredSDKPath: nil)
@@ -1693,7 +2185,7 @@ private struct VfoxRegistryIndexEntryDTO: Decodable, Sendable {
         if let url = manifestURLSnake, !url.isEmpty {
             return url
         }
-        return "\(registryAddress)/plugins/\(name).json"
+        return "\(registryAddress)/\(name).json"
     }
 }
 

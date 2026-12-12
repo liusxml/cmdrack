@@ -78,7 +78,7 @@ private final class VfoxStubHTTPFetcher: HTTPFetching, Sendable {
         let timeoutTier: HTTPTimeoutTier
     }
 
-    typealias Handler = @Sendable (FetchCall) throws(RackError) -> HTTPResponse
+    typealias Handler = @Sendable (FetchCall) async throws(RackError) -> HTTPResponse
 
     private let callsLock = OSAllocatedUnfairLock(initialState: [FetchCall]())
     private let handler: Handler
@@ -101,7 +101,7 @@ private final class VfoxStubHTTPFetcher: HTTPFetching, Sendable {
     ) async throws(RackError) -> HTTPResponse {
         let call = FetchCall(url: url, etag: etag, timeoutTier: timeoutTier)
         callsLock.withLock { $0.append(call) }
-        return try handler(call)
+        return try await handler(call)
     }
 
     func download(
@@ -115,6 +115,18 @@ private final class VfoxStubHTTPFetcher: HTTPFetching, Sendable {
     ) async throws(RackError) -> HTTPDownloadResult {
         throw .networkError(detail: "unused")
     }
+}
+
+private func drainVfoxEvents(
+    from stream: AsyncStream<RackDomainEvent>,
+    finishing eventBus: RackEventBus
+) async -> [RackDomainEvent] {
+    await eventBus.finishAll()
+    var collected: [RackDomainEvent] = []
+    for await event in stream {
+        collected.append(event)
+    }
+    return collected
 }
 
 private func createFakeInstalledPlugin(named name: String, under pluginsDir: URL) throws -> URL {
@@ -226,6 +238,8 @@ struct VfoxServiceTests {
               nodejs                   ✓  https://github.com/version-fox/vfox-nodejs
               python                   ✓  https://github.com/version-fox/vfox-python
               crystal                  ✗  https://github.com/yanecc/vfox-crystal
+
+            Use 'vfox add <plugin>' to install
             """
 
         let httpModeLock = OSAllocatedUnfairLock(initialState: "ok")
@@ -272,6 +286,10 @@ struct VfoxServiceTests {
         #expect(sync1.recordCount == 3)
         #expect(!sync1.usedCLIFallback)
         #expect(try service.listPlugins(query: "node").first?.name == "nodejs")
+        #expect(
+            try catalogStore.vfoxPlugin(named: "nodejs")?.manifestURL
+                == "\(VfoxService.defaultRegistryAddress)/nodejs.json"
+        )
         #expect(try catalogStore.vfoxPlugin(named: "python")?.manifestURL == "https://custom/python.json")
         #expect(try catalogStore.vfoxPlugin(named: "java")?.manifestURL == "https://custom/java.json")
 
@@ -289,6 +307,11 @@ struct VfoxServiceTests {
         #expect(sync3.recordCount == 3)
         #expect(try catalogStore.syncState(for: .vfoxRegistry)?.schemaFallbackUsed == true)
         #expect(try service.listPlugins(query: "crystal").first?.homepage == "https://github.com/yanecc/vfox-crystal")
+        #expect(try catalogStore.vfoxPlugin(named: "Use") == nil)
+        #expect(
+            try catalogStore.vfoxPlugin(named: "nodejs")?.manifestURL
+                == "\(VfoxService.defaultRegistryAddress)/nodejs.json"
+        )
 
         // 4. Both index.json and CLI fail -> records lastError and rethrows.
         cliFailLock.withLock { $0 = true }
@@ -297,9 +320,13 @@ struct VfoxServiceTests {
         }
         #expect(try catalogStore.syncState(for: .vfoxRegistry)?.lastError != nil)
 
-        var iterator = stream.makeAsyncIterator()
-        #expect(await iterator.next() == .catalogUpdated(source: .vfoxRegistry, recordCount: 3, timestamp: fixedNow))
-        #expect(await iterator.next() == .catalogUpdated(source: .vfoxRegistry, recordCount: 3, timestamp: fixedNow))
+        let events = await drainVfoxEvents(from: stream, finishing: eventBus)
+        #expect(
+            events == [
+                .catalogUpdated(source: .vfoxRegistry, recordCount: 3, timestamp: fixedNow),
+                .catalogUpdated(source: .vfoxRegistry, recordCount: 3, timestamp: fixedNow),
+            ]
+        )
     }
 
     // MARK: - Uninstalled Lua Guard, Single-Flight (5 Callers -> 1 Subprocess), 12h Cache + SWR & Rate Limit
@@ -340,6 +367,46 @@ struct VfoxServiceTests {
         let hookBehaviorLock = OSAllocatedUnfairLock(initialState: "ok")
         let availableCallCount = OSAllocatedUnfairLock(initialState: 0)
 
+        // Deterministic Single-Flight synchronization gate (#30): holds the first in-flight `nodejs`
+        // subprocess open until all 4 secondary callers have actually joined the shared Task.
+        actor SingleFlightGate {
+            private let targetJoinedWaiters: Int
+            private var active = true
+            private var joinedCount = 0
+            private var stubContinuation: CheckedContinuation<Void, Never>?
+
+            init(targetJoinedWaiters: Int) {
+                self.targetJoinedWaiters = targetJoinedWaiters
+            }
+
+            func recordJoin(joinedExisting: Bool) {
+                guard active, joinedExisting else { return }
+                joinedCount += 1
+                if joinedCount >= targetJoinedWaiters {
+                    active = false
+                    stubContinuation?.resume()
+                    stubContinuation = nil
+                }
+            }
+
+            func waitForWaitersIfActive() async {
+                guard active else { return }
+                if joinedCount >= targetJoinedWaiters {
+                    active = false
+                    return
+                }
+                await withCheckedContinuation { continuation in
+                    stubContinuation = continuation
+                }
+            }
+
+            func joinedWaiterCount() -> Int {
+                joinedCount
+            }
+        }
+
+        let singleFlightGate = SingleFlightGate(targetJoinedWaiters: 4)
+
         let runner = VfoxStubCommandRunner { spec throws(RackError) in
             if spec.arguments.count == 7 && spec.arguments[0] == "plugin" && spec.arguments[1] == "run" {
                 // Verify Phase 0 locked option-first argument order and limits.
@@ -355,8 +422,10 @@ struct VfoxServiceTests {
                 #expect(spec.environmentRemovals == ProxySyncService.managedProxyEnvironmentKeys)
 
                 availableCallCount.withLock { $0 += 1 }
-                // Brief sleep so all 5 concurrent callers overlap in flight.
-                try? await Task.sleep(for: .milliseconds(80))
+                let pluginDirPath = spec.arguments[5]
+                if pluginDirPath.hasSuffix("/nodejs") {
+                    await singleFlightGate.waitForWaitersIfActive()
+                }
 
                 let behavior = hookBehaviorLock.withLock { $0 }
                 if behavior == "rateLimit" {
@@ -370,7 +439,6 @@ struct VfoxServiceTests {
                     throw .networkError(detail: "Network unreachable")
                 }
 
-                let pluginDirPath = spec.arguments[5]
                 if pluginDirPath.hasSuffix("/python") {
                     return CommandOutput(exitCode: 0, stdout: pythonFixture, stderr: Data(), durationMS: 50)
                 }
@@ -390,7 +458,10 @@ struct VfoxServiceTests {
             catalogStore: catalogStore,
             stateStore: stateStore,
             proxySyncService: proxyService,
-            nowProvider: { clockLock.withLock { $0 } }
+            nowProvider: { clockLock.withLock { $0 } },
+            onSingleFlightJoin: { _, joinedExisting in
+                await singleFlightGate.recordJoin(joinedExisting: joinedExisting)
+            }
         )
 
         // 1. Uninstalled plugin MUST throw vfoxPluginNotInstalled with ZERO subprocess calls!
@@ -419,6 +490,7 @@ struct VfoxServiceTests {
         }
         #expect(concurrentResults.count == 5)
         #expect(availableCallCount.withLock { $0 } == 1)
+        #expect(await singleFlightGate.joinedWaiterCount() == 4)
         for item in concurrentResults {
             #expect(item.versions.count == 3)
             #expect(item.versions[0].version == "22.14.0")
@@ -572,8 +644,8 @@ struct VfoxServiceTests {
         let snap = try #require(try catalogStore.diagnosticSnapshot(for: .vfoxDoctor))
         #expect(!snap.ok)
 
-        var iterator = stream.makeAsyncIterator()
-        #expect(await iterator.next() == .diagnosticsUpdated(source: .vfoxDoctor, ok: false, timestamp: fixedNow))
+        let events = await drainVfoxEvents(from: stream, finishing: eventBus)
+        #expect(events == [.diagnosticsUpdated(source: .vfoxDoctor, ok: false, timestamp: fixedNow)])
     }
 
     // MARK: - Write Flows: add -> install -> use -g, use -p + recent_projects, 0o700 Verification Script
@@ -594,6 +666,14 @@ struct VfoxServiceTests {
 
         let failOnInstallLock = OSAllocatedUnfairLock(initialState: false)
         let runner = VfoxStubCommandRunner { spec throws(RackError) in
+            if spec.arguments == ["config", "--list"] {
+                return CommandOutput(
+                    exitCode: 0, stdout: Data("storage.sdkPath = \n".utf8), stderr: Data(), durationMS: 5)
+            }
+            if spec.arguments.first == "list" {
+                return CommandOutput(
+                    exitCode: 1, stdout: Data("no available version\n".utf8), stderr: Data(), durationMS: 5)
+            }
             if spec.arguments == ["current", "--json"] {
                 return CommandOutput(exitCode: 0, stdout: Data("{\"sdks\":[]}".utf8), stderr: Data(), durationMS: 5)
             }
@@ -684,6 +764,8 @@ struct VfoxServiceTests {
         #expect(scriptBody.contains("node -v\n"))
         #expect(scriptBody.contains("rm -f -- "))
         #expect(scriptBody.contains("project'\\''s dir"))
+        #expect(scriptBody.contains("cd -- "))
+        #expect(scriptBody.contains("|| { echo 'Failed to enter project directory.' >&2; exit 1; }"))
         #expect(scriptBody.contains("exec \"${SHELL:-/bin/zsh}\" -l\n"))
 
         // Verification command mapping coverage.
@@ -701,15 +783,22 @@ struct VfoxServiceTests {
         #expect(VfoxService.verificationCommand(for: "dotnet") == "dotnet --version")
         #expect(VfoxService.verificationCommand(for: "unknown-sdk") == "vfox current")
 
-        await eventBus.finishAll()
-        var inventoryEvents: [RackDomainEvent] = []
-        for await event in stream {
-            if case .vfoxInventoryChanged = event {
-                inventoryEvents.append(event)
-            }
+        let allEvents = await drainVfoxEvents(from: stream, finishing: eventBus)
+        let inventoryEvents = allEvents.filter { event in
+            if case .vfoxInventoryChanged = event { return true }
+            return false
         }
-        #expect(inventoryEvents.count == 3)
-        #expect(inventoryEvents.allSatisfy { $0 == .vfoxInventoryChanged(plugin: "nodejs", timestamp: fixedNow) })
+        // Step 1 (nodejs install), step 2 (python add before install error), step 3 (golang add before cancel),
+        // step 4 (nodejs use -g + nodejs use -p) all emit vfoxInventoryChanged (#34).
+        #expect(
+            inventoryEvents == [
+                .vfoxInventoryChanged(plugin: "nodejs", timestamp: fixedNow),
+                .vfoxInventoryChanged(plugin: "python", timestamp: fixedNow),
+                .vfoxInventoryChanged(plugin: "golang", timestamp: fixedNow),
+                .vfoxInventoryChanged(plugin: "nodejs", timestamp: fixedNow),
+                .vfoxInventoryChanged(plugin: "nodejs", timestamp: fixedNow),
+            ]
+        )
     }
 
     // MARK: - Edge Cases, Persistence, Disk Scans, Rate Limits & DTO Round-Trips
@@ -842,23 +931,28 @@ struct VfoxServiceTests {
         // 1. installedPluginDirectory rejects invalid plugin names.
         #expect(service1.installedPluginDirectory(for: "../evil") == nil)
 
-        // 2. syncPluginCatalog with override, explicit proxy, invalid index.json -> CLI fallback, and invalid URL -> CLI fallback.
-        let fallbackFromBadJSON = try await service1.syncPluginCatalog(
-            registryAddressOverride: "https://custom.example.com/plugins/",
-            proxyConfig: ProxyConfig(mode: .disabled)
-        )
-        #expect(fallbackFromBadJSON.usedCLIFallback)
-        #expect(fallbackFromBadJSON.recordCount == 1)
-        #expect(try service1.listPlugins().first?.description == "Node runtime")
+        // 2. Non-configured registry overrides MUST NOT fall back to `vfox available` CLI (#25).
+        await #expect(throws: RackError.self) {
+            _ = try await service1.syncPluginCatalog(
+                registryAddressOverride: "https://custom.example.com/plugins/",
+                proxyConfig: ProxyConfig(mode: .disabled)
+            )
+        }
+        await #expect(throws: RackError.self) {
+            _ = try await service1.syncPluginCatalog(
+                registryAddressOverride: "http://bad host with spaces"
+            )
+        }
 
-        let fallbackFromBadURL = try await service1.syncPluginCatalog(
-            registryAddressOverride: "http://bad host with spaces"
-        )
-        #expect(fallbackFromBadURL.usedCLIFallback)
-
-        // Also test default fallback when readConfig() fails.
+        // Default sync (no override) falls back to `vfox available` CLI when index.json fails.
         let fallbackDefaultReg = try await service1.syncPluginCatalog()
+        #expect(fallbackDefaultReg.usedCLIFallback)
+        #expect(fallbackDefaultReg.recordCount == 1)
         #expect(fallbackDefaultReg.endpointURL == "\(VfoxService.defaultRegistryAddress)/index.json")
+        #expect(try service1.listPlugins().first?.description == "Node runtime")
+        #expect(
+            try service1.listPlugins().first?.manifestURL == "\(VfoxService.defaultRegistryAddress)/nodejs.json"
+        )
 
         // 3. availableVersions with `null` stdout -> [], invalid JSON -> jsonDecodeFailed.
         let nullRes = try await service1.availableVersions(for: "nonlua")
@@ -959,5 +1053,589 @@ struct VfoxServiceTests {
 
         let localDTO = VfoxLocalSDKEntry(plugin: "nodejs", installedVersions: ["22.14.0"], activeVersion: "22.14.0")
         #expect(try decoder.decode(VfoxLocalSDKEntry.self, from: encoder.encode(localDTO)) == localDTO)
+    }
+
+    // MARK: - CodeRabbit Hardening Regressions (#16-#27, #31-#36)
+
+    @Test(
+        "Custom source provenance shares across live VfoxService instances, propagates persistence errors, and fails closed"
+    )
+    func customSourceProvenanceSharingAndFailClosed() async throws {
+        let tempDir = try makeVfoxTempDir(prefix: "vfox-provenance")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let paths = AppPaths.isolated(root: tempDir)
+        let dbManager = try DatabaseManager(paths: paths, readonly: false)
+        defer { try? dbManager.closeAll() }
+        let catalogStore = CatalogStore(databaseManager: dbManager)
+        let hookCalls = OSAllocatedUnfairLock(initialState: 0)
+
+        let runner = VfoxStubCommandRunner { spec throws(RackError) in
+            if spec.arguments.count >= 2 && spec.arguments[0] == "plugin" && spec.arguments[1] == "run" {
+                hookCalls.withLock { $0 += 1 }
+                return CommandOutput(exitCode: 0, stdout: Data("[]".utf8), stderr: Data(), durationMS: 5)
+            }
+            return CommandOutput(exitCode: 0, stdout: Data("ok\n".utf8), stderr: Data(), durationMS: 5)
+        }
+
+        // Instantiate BOTH services before any mutation so cross-instance visibility without reload is tested (#16).
+        let serviceA = VfoxService(
+            paths: paths,
+            commandRunner: runner,
+            httpFetcher: VfoxStubHTTPFetcher(),
+            catalogStore: catalogStore
+        )
+        let serviceB = VfoxService(
+            paths: paths,
+            commandRunner: runner,
+            httpFetcher: VfoxStubHTTPFetcher(),
+            catalogStore: catalogStore
+        )
+
+        let customSourceURL = try #require(URL(string: "https://example.com/thirdparty.zip"))
+        try await serviceA.addPlugin(name: "thirdparty", sourceURL: customSourceURL)
+        #expect(await serviceB.isCustomSourcePlugin("thirdparty"))
+
+        // Corrupt the provenance file -> background auto-refresh MUST fail closed and skip Lua (#17).
+        _ = try createFakeInstalledPlugin(named: "nodejs", under: paths.vfoxPluginsDirURL)
+        let provenanceURL = paths.cachesDirURL.appendingPathComponent("vfox_custom_plugins.json")
+        try Data("{not-json".utf8).write(to: provenanceURL)
+        let bgCorruptResult = try await serviceB.availableVersions(for: "nodejs", isBackgroundAutoRefresh: true)
+        #expect(bgCorruptResult.skippedBackgroundAutoRefresh)
+        #expect(hookCalls.withLock { $0 } == 0)
+
+        // Replace provenance file with symlink -> persistence error MUST propagate in both addPlugin and installVersion (#17).
+        try FileManager.default.removeItem(at: provenanceURL)
+        let targetFile = tempDir.appendingPathComponent("external.json")
+        try Data("[]".utf8).write(to: targetFile)
+        try FileManager.default.createSymbolicLink(at: provenanceURL, withDestinationURL: targetFile)
+
+        await #expect(throws: RackError.self) {
+            try await serviceA.addPlugin(name: "evilplug", sourceURL: customSourceURL)
+        }
+        await #expect(throws: RackError.self) {
+            _ = try await serviceA.installVersion(plugin: "evilplug2", version: "1.0.0", sourceURL: customSourceURL)
+        }
+    }
+
+    @Test("vfox doctor preserves healthy ok=true with warnings and decodes object-valued detail maps")
+    func vfoxDoctorHealthyWarningsAndObjectDetail() async throws {
+        let tempDir = try makeVfoxTempDir(prefix: "vfox-doc-detail")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let paths = AppPaths.isolated(root: tempDir)
+        let dbManager = try DatabaseManager(paths: paths, readonly: false)
+        defer { try? dbManager.closeAll() }
+        let catalogStore = CatalogStore(databaseManager: dbManager)
+        let eventBus = RackEventBus()
+        let stream = await eventBus.subscribe()
+        let fixedNow = Date(timeIntervalSince1970: 1_765_665_000)
+
+        let doctorJSON = Data(
+            """
+            {
+              "ok": true,
+              "findings": [
+                {
+                  "id": "warn-object",
+                  "severity": "warning",
+                  "message": "Shell hook notice",
+                  "detail": {
+                    "path": "/opt/vfox",
+                    "count": 2,
+                    "ratio": 1.5,
+                    "enabled": true,
+                    "disabled": false,
+                    "tags": ["a", "b"],
+                    "nested": {"k": "v"},
+                    "empty": null
+                  }
+                },
+                {
+                  "id": "warn-null",
+                  "severity": "info",
+                  "message": "Null detail",
+                  "detail": null
+                },
+                {
+                  "id": "warn-number",
+                  "severity": "info",
+                  "message": "Scalar detail",
+                  "detail": 42
+                }
+              ]
+            }
+            """.utf8
+        )
+        let runner = VfoxStubCommandRunner { _ in
+            CommandOutput(exitCode: 0, stdout: doctorJSON, stderr: Data(), durationMS: 12)
+        }
+        let service = VfoxService(
+            paths: paths,
+            commandRunner: runner,
+            httpFetcher: VfoxStubHTTPFetcher(),
+            catalogStore: catalogStore,
+            engineCoordinator: EngineCoordinator(eventBus: eventBus),
+            nowProvider: { fixedNow }
+        )
+
+        // Exit 0 + ok=true with warnings stays ok==true while preserving findings (#18, #31).
+        let report = try await service.doctorReport()
+        #expect(report.ok)
+        #expect(report.findings.count == 3)
+
+        let objFinding = report.findings[0]
+        #expect(objFinding.detailFields?["path"] == "/opt/vfox")
+        #expect(objFinding.detailFields?["count"] == "2")
+        #expect(objFinding.detailFields?["ratio"] == "1.5")
+        #expect(objFinding.detailFields?["enabled"] == "true")
+        #expect(objFinding.detailFields?["disabled"] == "false")
+        #expect(objFinding.detailFields?["tags"] == "[a, b]")
+        #expect(objFinding.detailFields?["nested"] == "{k: v}")
+        #expect(objFinding.detailFields?["empty"] == "null")
+        #expect(objFinding.detail?.contains("path=/opt/vfox") == true)
+
+        #expect(report.findings[1].detail == nil)
+        #expect(report.findings[2].detail == "42")
+
+        // Round-trip cached DiagnosticSnapshot preserving detailFields.
+        let cached = try #require(try catalogStore.diagnosticSnapshot(for: .vfoxDoctor))
+        #expect(cached.ok)
+        let decoded = try ActionPlan.makeJSONDecoder().decode(
+            VfoxDoctorReport.self, from: Data(cached.payloadJSON.utf8))
+        #expect(decoded.findings[0].detailFields == objFinding.detailFields)
+
+        // Direct init with detailFields formats deterministic detail string.
+        let directFinding = VfoxDoctorFinding(
+            id: "f",
+            severity: "warning",
+            message: "m",
+            detailFields: ["b": "2", "a": "1"]
+        )
+        #expect(directFinding.detail == "a=1, b=2")
+
+        let events = await drainVfoxEvents(from: stream, finishing: eventBus)
+        #expect(events == [.diagnosticsUpdated(source: .vfoxDoctor, ok: true, timestamp: fixedNow)])
+    }
+
+    @Test("installVersion tracks pending first-install global retry and emits partial inventory events")
+    func pendingFirstInstallGlobalRetryAndPartialEvents() async throws {
+        let tempDir = try makeVfoxTempDir(prefix: "vfox-pending-global")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let paths = AppPaths.isolated(root: tempDir)
+        let dbManager = try DatabaseManager(paths: paths, readonly: false)
+        defer { try? dbManager.closeAll() }
+        let catalogStore = CatalogStore(databaseManager: dbManager)
+        let eventBus = RackEventBus()
+        let stream = await eventBus.subscribe()
+        let fixedNow = Date(timeIntervalSince1970: 1_765_675_000)
+
+        _ = try createFakeInstalledPlugin(named: "nodejs", under: paths.vfoxPluginsDirURL)
+
+        let failUseGlobalLock = OSAllocatedUnfairLock(initialState: true)
+        let installedOnDiskLock = OSAllocatedUnfairLock(initialState: false)
+        let runner = VfoxStubCommandRunner { spec throws(RackError) in
+            if spec.arguments == ["config", "--list"] {
+                return CommandOutput(
+                    exitCode: 0, stdout: Data("storage.sdkPath = \n".utf8), stderr: Data(), durationMS: 5)
+            }
+            if spec.arguments == ["list", "nodejs"] {
+                if installedOnDiskLock.withLock({ $0 }) {
+                    return CommandOutput(
+                        exitCode: 0, stdout: Data("-> 22.14.0\n".utf8), stderr: Data(), durationMS: 5)
+                }
+                return CommandOutput(
+                    exitCode: 1, stdout: Data("no available version\n".utf8), stderr: Data(), durationMS: 5)
+            }
+            if spec.arguments.first == "install" {
+                installedOnDiskLock.withLock { $0 = true }
+                return CommandOutput(exitCode: 0, stdout: Data("installed\n".utf8), stderr: Data(), durationMS: 10)
+            }
+            if spec.arguments == ["use", "-g", "nodejs@22.14.0"], failUseGlobalLock.withLock({ $0 }) {
+                throw .commandFailed(command: "vfox use -g", exitCode: 1, stderrSummary: "transient lock")
+            }
+            return CommandOutput(exitCode: 0, stdout: Data("ok\n".utf8), stderr: Data(), durationMS: 5)
+        }
+
+        let service = VfoxService(
+            paths: paths,
+            commandRunner: runner,
+            httpFetcher: VfoxStubHTTPFetcher(),
+            catalogStore: catalogStore,
+            engineCoordinator: EngineCoordinator(eventBus: eventBus),
+            nowProvider: { fixedNow }
+        )
+
+        // 1. First install where `use -g` fails persists pending marker and still emits .vfoxInventoryChanged (#19, #34).
+        await #expect(throws: RackError.self) {
+            _ = try await service.installVersion(plugin: "nodejs", version: "22.14.0")
+        }
+        #expect(service.pendingFirstInstallGlobalVersion(for: "nodejs") == "22.14.0")
+
+        // 2. Installing a DIFFERENT version (20.19.0) must NOT auto-select global.
+        let otherResult = try await service.installVersion(plugin: "nodejs", version: "20.19.0")
+        #expect(!otherResult.didSetGlobalDefault)
+        #expect(service.pendingFirstInstallGlobalVersion(for: "nodejs") == "22.14.0")
+
+        // 3. Retrying the pending version (22.14.0) completes `use -g` and clears the marker!
+        failUseGlobalLock.withLock { $0 = false }
+        let retryResult = try await service.installVersion(plugin: "nodejs", version: "22.14.0")
+        #expect(retryResult.didSetGlobalDefault)
+        #expect(retryResult.completedSteps == [.installVersion, .setGlobalDefault])
+        #expect(service.pendingFirstInstallGlobalVersion(for: "nodejs") == nil)
+
+        let events = await drainVfoxEvents(from: stream, finishing: eventBus)
+        let inventoryEvents = events.filter { event in
+            if case .vfoxInventoryChanged = event { return true }
+            return false
+        }
+        #expect(
+            inventoryEvents == [
+                .vfoxInventoryChanged(plugin: "nodejs", timestamp: fixedNow),
+                .vfoxInventoryChanged(plugin: "nodejs", timestamp: fixedNow),
+                .vfoxInventoryChanged(plugin: "nodejs", timestamp: fixedNow),
+            ]
+        )
+    }
+
+    @Test("useProjectVersion publishes vfoxInventoryChanged even when StateStore fails")
+    func useProjectVersionPublishesEventBeforeStateStoreFailure() async throws {
+        let tempDir = try makeVfoxTempDir(prefix: "vfox-usep-fail")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let paths = AppPaths.isolated(root: tempDir)
+        let rwDB = try DatabaseManager(paths: paths, readonly: false)
+        try rwDB.closeAll()
+        let roDB = try DatabaseManager(paths: paths, readonly: true)
+        defer { try? roDB.closeAll() }
+
+        let catalogStore = CatalogStore(databaseManager: roDB)
+        let readOnlyStateStore = StateStore(databaseManager: roDB)
+        let eventBus = RackEventBus()
+        let stream = await eventBus.subscribe()
+        let fixedNow = Date(timeIntervalSince1970: 1_765_680_000)
+
+        let runner = VfoxStubCommandRunner { _ in
+            CommandOutput(exitCode: 0, stdout: Data("ok\n".utf8), stderr: Data(), durationMS: 5)
+        }
+        let service = VfoxService(
+            paths: paths,
+            commandRunner: runner,
+            httpFetcher: VfoxStubHTTPFetcher(),
+            catalogStore: catalogStore,
+            stateStore: readOnlyStateStore,
+            engineCoordinator: EngineCoordinator(eventBus: eventBus),
+            nowProvider: { fixedNow }
+        )
+
+        let projectDir = tempDir.appendingPathComponent("proj", isDirectory: true)
+        try FileManager.default.createDirectory(at: projectDir, withIntermediateDirectories: true)
+
+        await #expect(throws: RackError.self) {
+            try await service.useProjectVersion(plugin: "nodejs", version: "22.14.0", projectDirectory: projectDir)
+        }
+
+        let events = await drainVfoxEvents(from: stream, finishing: eventBus)
+        let inventoryEvents = events.filter { event in
+            if case .vfoxInventoryChanged = event { return true }
+            return false
+        }
+        #expect(inventoryEvents == [.vfoxInventoryChanged(plugin: "nodejs", timestamp: fixedNow)])
+    }
+
+    @Test("generateVerificationScript preserves caller destination directory permissions and guards cd failure")
+    func verificationScriptPreservesCallerDirModeAndGuardsCD() throws {
+        let tempDir = try makeVfoxTempDir(prefix: "vfox-verify-mode")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let paths = AppPaths.isolated(root: tempDir)
+        let dbManager = try DatabaseManager(paths: paths, readonly: false)
+        defer { try? dbManager.closeAll() }
+        let catalogStore = CatalogStore(databaseManager: dbManager)
+
+        let sharedDir = tempDir.appendingPathComponent("shared-0755", isDirectory: true)
+        try FileManager.default.createDirectory(at: sharedDir, withIntermediateDirectories: true)
+        try UnsafeDarwinBridge.setPermissionsOrThrow(0o755, atPath: sharedDir.path)
+
+        let projectDir = tempDir.appendingPathComponent("my-project", isDirectory: true)
+        try FileManager.default.createDirectory(at: projectDir, withIntermediateDirectories: true)
+
+        let service = VfoxService(
+            paths: paths,
+            commandRunner: VfoxStubCommandRunner { _ in
+                CommandOutput(exitCode: 0, stdout: Data(), stderr: Data(), durationMS: 1)
+            },
+            httpFetcher: VfoxStubHTTPFetcher(),
+            catalogStore: catalogStore
+        )
+
+        let scriptURL = try service.generateVerificationScript(
+            for: "nodejs",
+            expectedVersion: "22.14.0",
+            projectDirectory: projectDir,
+            destinationDirectory: sharedDir
+        )
+
+        // Caller-supplied directory mode MUST remain 0o755 while script file is 0o700 (#21).
+        #expect(UnsafeDarwinBridge.inspectPath(sharedDir.path).permissions == 0o755)
+        #expect(UnsafeDarwinBridge.inspectPath(scriptURL.path).permissions == 0o700)
+
+        let script = try String(contentsOf: scriptURL, encoding: .utf8)
+        #expect(script.contains("cd -- "))
+        #expect(script.contains("|| { echo 'Failed to enter project directory.' >&2; exit 1; }"))
+    }
+
+    @Test(
+        "syncPluginCatalog serializes concurrent calls, clears omitted ETag, preserves healthy state on override failure, and addPlugin passes --alias"
+    )
+    func registrySyncSerializationOverrideIsolationAndAliasAdd() async throws {
+        let tempDir = try makeVfoxTempDir(prefix: "vfox-sync-serial")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let paths = AppPaths.isolated(root: tempDir)
+        let dbManager = try DatabaseManager(paths: paths, readonly: false)
+        defer { try? dbManager.closeAll() }
+        let catalogStore = CatalogStore(databaseManager: dbManager)
+
+        let regAJSON = Data(
+            #"[{"name":"nodejs","desc":"Node A","homepage":"https://example.com/a"}]"#.utf8
+        )
+        let regBJSON = Data(
+            #"[{"name":"python","desc":"Python B","homepage":"https://example.com/b"}]"#.utf8
+        )
+
+        actor RegGate {
+            private var regAEntered = false
+            private var enterCont: CheckedContinuation<Void, Never>?
+            private var releaseCont: CheckedContinuation<Void, Never>?
+            private var released = false
+
+            func enterRegA() async {
+                regAEntered = true
+                enterCont?.resume()
+                enterCont = nil
+                if !released {
+                    await withCheckedContinuation { cont in
+                        releaseCont = cont
+                    }
+                }
+            }
+
+            func waitForRegA() async {
+                if regAEntered { return }
+                await withCheckedContinuation { cont in
+                    enterCont = cont
+                }
+            }
+
+            func releaseRegA() {
+                released = true
+                releaseCont?.resume()
+                releaseCont = nil
+            }
+        }
+
+        let gate = RegGate()
+        let fetcher = VfoxStubHTTPFetcher { call async throws(RackError) in
+            if call.url.absoluteString == "https://reg-a.example/index.json" {
+                await gate.enterRegA()
+                return HTTPResponse(statusCode: 200, etag: "\"etag-a\"", body: regAJSON)
+            }
+            if call.url.absoluteString == "https://reg-b.example/index.json" {
+                // Omit ETag on 200 to verify prior ETag is cleared (#26).
+                return HTTPResponse(statusCode: 200, etag: nil, body: regBJSON)
+            }
+            throw .networkError(detail: "Registry C unreachable")
+        }
+
+        let runner = VfoxStubCommandRunner { spec throws(RackError) in
+            if spec.arguments == ["config", "--list"] {
+                return CommandOutput(
+                    exitCode: 0,
+                    stdout: Data("registry.address = https://reg-a.example\n".utf8),
+                    stderr: Data(),
+                    durationMS: 5
+                )
+            }
+            if spec.arguments == ["available"] {
+                throw .commandFailed(
+                    command: "vfox available", exitCode: 1, stderrSummary: "must not be called for override")
+            }
+            return CommandOutput(exitCode: 0, stdout: Data("ok\n".utf8), stderr: Data(), durationMS: 5)
+        }
+
+        let service = VfoxService(
+            paths: paths,
+            commandRunner: runner,
+            httpFetcher: fetcher,
+            catalogStore: catalogStore
+        )
+
+        // 1. Concurrent syncPluginCatalog serializes cleanly (#32).
+        let taskA = Task {
+            try await service.syncPluginCatalog(registryAddressOverride: "https://reg-a.example")
+        }
+        await gate.waitForRegA()
+        let taskB = Task {
+            try await service.syncPluginCatalog(registryAddressOverride: "https://reg-b.example")
+        }
+        await Task.yield()
+        await gate.releaseRegA()
+
+        let resA = try await taskA.value
+        let resB = try await taskB.value
+        #expect(resA.recordCount == 1)
+        #expect(resB.recordCount == 1)
+        #expect(resB.etag == nil)
+        #expect(
+            fetcher.fetchCalls.map(\.url.absoluteString) == [
+                "https://reg-a.example/index.json",
+                "https://reg-b.example/index.json",
+            ])
+
+        // 200 without ETag clears stored ETag.
+        let stateB = try #require(try catalogStore.syncState(for: .vfoxRegistry))
+        #expect(stateB.endpointURL == "https://reg-b.example/index.json")
+        #expect(stateB.etag == nil)
+
+        // 2. Failing different override does NOT call CLI fallback, retains reg-b catalog & healthy sync_state (#25, #26).
+        await #expect(throws: RackError.self) {
+            _ = try await service.syncPluginCatalog(registryAddressOverride: "https://reg-c.example")
+        }
+        #expect(!runner.recordedSpecs.contains { $0.arguments == ["available"] })
+        #expect(try service.listPlugins().map(\.name) == ["python"])
+        let stateAfterFail = try #require(try catalogStore.syncState(for: .vfoxRegistry))
+        #expect(stateAfterFail.endpointURL == "https://reg-b.example/index.json")
+        #expect(stateAfterFail.lastOKAt != nil)
+        #expect(stateAfterFail.lastError != nil)
+
+        // 3. Registry add with `--alias` without `--source` passes option-first `["add", "--alias", alias, name]` (#27).
+        try await service.addPlugin(name: "nodejs", alias: "node-alt")
+        #expect(runner.recordedSpecs.contains { $0.arguments == ["add", "--alias", "node-alt", "nodejs"] })
+    }
+
+    @Test("Rate limit matcher requires HTTP status context for 429 and ignores arbitrary filenames")
+    func rateLimitHTTP429ContextMatching() {
+        let nonRateLimitErrors: [RackError] = [
+            .commandFailed(command: "vfox", exitCode: 1, stderrSummary: "failed to extract sdk-4290.zip"),
+            .networkError(detail: "checksum mismatch for artifact-429.tar.gz"),
+            .commandFailed(command: "vfox", exitCode: 1, stderrSummary: "listening on port 4291"),
+        ]
+        for err in nonRateLimitErrors {
+            #expect(VfoxService.mapRateLimitIfApplicable(err, plugin: "nodejs") == err)
+        }
+
+        let rateLimitErrors: [RackError] = [
+            .networkError(detail: "HTTP 429 from upstream"),
+            .networkError(detail: "HTTP/2 429"),
+            .commandFailed(command: "vfox", exitCode: 1, stderrSummary: "status code: 429"),
+            .commandFailed(command: "vfox", exitCode: 1, stderrSummary: "429 Too Many Requests"),
+        ]
+        for err in rateLimitErrors {
+            let mapped = VfoxService.mapRateLimitIfApplicable(err, plugin: "nodejs")
+            if case .rateLimited(let source, _) = mapped {
+                #expect(source == "vfox:nodejs")
+            } else {
+                Issue.record("Expected rateLimited for \(err)")
+            }
+        }
+    }
+
+    @Test(
+        "localSDKMatrix derives activeScope accurately on project fallback and installVersion uses authoritative SDK root"
+    )
+    func projectFallbackScopeAndAuthoritativeFirstInstallDetection() async throws {
+        let tempDir = try makeVfoxTempDir(prefix: "vfox-scope-root")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let paths = AppPaths.isolated(root: tempDir)
+        let dbManager = try DatabaseManager(paths: paths, readonly: false)
+        defer { try? dbManager.closeAll() }
+        let catalogStore = CatalogStore(databaseManager: dbManager)
+
+        let customSDKRoot = tempDir.appendingPathComponent("custom-sdk-root", isDirectory: true)
+        let nodeCustomVer = customSDKRoot.appendingPathComponent("nodejs/v-22.14.0", isDirectory: true)
+        try FileManager.default.createDirectory(at: nodeCustomVer, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(
+            at: paths.vfoxSDKsDirURL(configuredSDKPath: nil), withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(
+            at: paths.vfoxSDKsDirURL(configuredSDKPath: nil).appendingPathComponent("nodejs"),
+            withDestinationURL: nodeCustomVer
+        )
+        _ = try createFakeInstalledPlugin(named: "nodejs", under: paths.vfoxPluginsDirURL)
+        _ = try createFakeInstalledPlugin(named: "rust", under: paths.vfoxPluginsDirURL)
+
+        let discoveryModeLock = OSAllocatedUnfairLock(initialState: "customRoot")
+        let currentJSON = Data(
+            """
+            {
+              "sdks": [
+                {"sdk":"nodejs","required":"24.0.0","scope":"project","installed":false,"active":"22.14.0"},
+                {"sdk":"python","required":"3.14.0","scope":"project","installed":false,"active":"3.13.2"},
+                {"sdk":"java","required":"21.0.6","scope":"project","installed":true,"active":"21.0.6"}
+              ]
+            }
+            """.utf8
+        )
+
+        let runner = VfoxStubCommandRunner { spec throws(RackError) in
+            let mode = discoveryModeLock.withLock { $0 }
+            if spec.arguments == ["current", "--json"] {
+                return CommandOutput(exitCode: 0, stdout: currentJSON, stderr: Data(), durationMS: 5)
+            }
+            if spec.arguments == ["config", "--list"] {
+                if mode == "failDiscovery" {
+                    throw .commandFailed(command: "vfox config --list", exitCode: 1, stderrSummary: "unavailable")
+                }
+                return CommandOutput(
+                    exitCode: 0,
+                    stdout: Data("storage.sdkPath = \(customSDKRoot.path)\n".utf8),
+                    stderr: Data(),
+                    durationMS: 5
+                )
+            }
+            if spec.arguments.first == "list" {
+                if mode == "failDiscovery" {
+                    throw .commandFailed(command: "vfox list", exitCode: 1, stderrSummary: "broken")
+                }
+                if spec.arguments == ["list", "rust"] {
+                    return CommandOutput(exitCode: 0, stdout: Data("-> 1.85.0\n".utf8), stderr: Data(), durationMS: 5)
+                }
+                return CommandOutput(
+                    exitCode: 1, stdout: Data("no available version\n".utf8), stderr: Data(), durationMS: 5)
+            }
+            return CommandOutput(exitCode: 0, stdout: Data("ok\n".utf8), stderr: Data(), durationMS: 5)
+        }
+
+        let service = VfoxService(
+            paths: paths,
+            commandRunner: runner,
+            httpFetcher: VfoxStubHTTPFetcher(),
+            catalogStore: catalogStore
+        )
+
+        // 1. Project fallback scope resolution (#33).
+        let matrix = try await service.localSDKMatrix()
+        let nodeEntry = try #require(matrix.first { $0.plugin == "nodejs" })
+        #expect(nodeEntry.activeScope == "global")
+        let pythonEntry = try #require(matrix.first { $0.plugin == "python" })
+        #expect(pythonEntry.activeScope == nil)
+        let javaEntry = try #require(matrix.first { $0.plugin == "java" })
+        #expect(javaEntry.activeScope == "project")
+
+        // 2. Authoritative custom `storage.sdkPath` detects installed `nodejs` -> skips `use -g` (#36).
+        let nodeInstall = try await service.installVersion(plugin: "nodejs", version: "24.0.0")
+        #expect(!nodeInstall.didSetGlobalDefault)
+        #expect(!runner.recordedSpecs.contains { $0.arguments == ["use", "-g", "nodejs@24.0.0"] })
+
+        // 3. `vfox list rust` returning an existing version -> skips `use -g` (#36).
+        let rustInstall = try await service.installVersion(plugin: "rust", version: "1.86.0")
+        #expect(!rustInstall.didSetGlobalDefault)
+
+        // 4. When both `config --list` and `vfox list` fail -> conservatively skips `use -g` (#36).
+        discoveryModeLock.withLock { $0 = "failDiscovery" }
+        let unknownInstall = try await service.installVersion(plugin: "rust", version: "1.87.0")
+        #expect(!unknownInstall.didSetGlobalDefault)
     }
 }

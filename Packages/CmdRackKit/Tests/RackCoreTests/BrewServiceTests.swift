@@ -77,7 +77,7 @@ private final class BrewStubHTTPFetcher: HTTPFetching, Sendable {
         let proxyConfig: ProxyConfig?
     }
 
-    typealias DownloadHandler = @Sendable (DownloadCall, URL) throws(RackError) -> HTTPDownloadResult
+    typealias DownloadHandler = @Sendable (DownloadCall, URL) async throws(RackError) -> HTTPDownloadResult
 
     private let callsLock = OSAllocatedUnfairLock(initialState: [DownloadCall]())
     private let downloadHandler: DownloadHandler
@@ -112,8 +112,20 @@ private final class BrewStubHTTPFetcher: HTTPFetching, Sendable {
     ) async throws(RackError) -> HTTPDownloadResult {
         let call = DownloadCall(url: url, headers: headers, timeoutTier: timeoutTier, proxyConfig: proxyConfig)
         callsLock.withLock { $0.append(call) }
-        return try downloadHandler(call, destinationURL)
+        return try await downloadHandler(call, destinationURL)
     }
+}
+
+private func drainBrewEvents(
+    from stream: AsyncStream<RackDomainEvent>,
+    finishing eventBus: RackEventBus
+) async -> [RackDomainEvent] {
+    await eventBus.finishAll()
+    var collected: [RackDomainEvent] = []
+    for await event in stream {
+        collected.append(event)
+    }
+    return collected
 }
 
 private func writeDownloadPayload(_ data: Data, to destinationURL: URL) throws(RackError) {
@@ -220,11 +232,13 @@ struct BrewServiceTests {
         #expect(formulaSyncState.etag == "\"formula-v1\"")
         #expect(formulaSyncState.recordCount == 10)
 
-        var iterator = eventStream.makeAsyncIterator()
-        let ev1 = await iterator.next()
-        let ev2 = await iterator.next()
-        #expect(ev1 == .catalogUpdated(source: .brewCask, recordCount: 6, timestamp: fixedNow))
-        #expect(ev2 == .catalogUpdated(source: .brewFormula, recordCount: 10, timestamp: fixedNow))
+        let events = await drainBrewEvents(from: eventStream, finishing: eventBus)
+        #expect(
+            events == [
+                .catalogUpdated(source: .brewCask, recordCount: 6, timestamp: fixedNow),
+                .catalogUpdated(source: .brewFormula, recordCount: 10, timestamp: fixedNow),
+            ]
+        )
 
         // Local FTS5 search must NEVER invoke `brew`.
         let vscodeResults = try service.search(query: "visual-studio-code")
@@ -522,9 +536,8 @@ struct BrewServiceTests {
         #expect(syncState.recordCount == 5)
         #expect(syncState.durationMS == 120)
 
-        var iterator = stream.makeAsyncIterator()
-        let event = await iterator.next()
-        #expect(event == .brewInventoryChanged(timestamp: fixedNow))
+        let events = await drainBrewEvents(from: stream, finishing: eventBus)
+        #expect(events == [.brewInventoryChanged(timestamp: fixedNow)])
 
         // Detail query for formula, cask, auto-kind, and invalid target rejection.
         let formulaDetail = try await service.detail(token: "jq", kind: .formula)
@@ -632,14 +645,23 @@ struct BrewServiceTests {
         #expect(outdated.formulae.first?.name == "uv")
         #expect(outdated.casks.first?.installedVersions == ["1.104.2"])
 
-        // 2. Vulns exit 1 JSON parsed, SWR snapshot stored, diagnosticsUpdated published.
-        let vulns = try await service.vulnsSummary(severity: "high", fixAvailableOnly: true)
+        // 2. Unfiltered vulns exit 1 JSON parsed (including patched advisory objects & empty unscanned map),
+        //    SWR snapshot stored, diagnosticsUpdated published.
+        let vulns = try await service.vulnsSummary()
         #expect(!vulns.ok)
         #expect(vulns.checked == 48)
         #expect(vulns.highSeverityFixableCount == 2)
         #expect(vulns.findings.count == 2)
+        #expect(vulns.findings[0].patched == ["CVE-2026-09999"])
+        #expect(vulns.findings[0].patchedAdvisories.first?.id == "CVE-2026-09999")
+        #expect(vulns.unscannedFormulae.isEmpty)
+        #expect(vulns.unscannedFormulaeReasons.isEmpty)
         let vulnsSnap = try #require(try service.cachedDiagnosticSnapshot(for: .brewVulns))
         #expect(!vulnsSnap.ok)
+
+        // Filtered vulnsSummary returns results without overwriting global snapshot or publishing extra event.
+        let filteredVulns = try await service.vulnsSummary(severity: "high", fixAvailableOnly: true)
+        #expect(filteredVulns.findings.count == 2)
 
         // 3. Doctor exit 1 JSON parsed with ANSI stripped, SWR snapshot stored.
         let doctorJSON = try await service.doctorReport()
@@ -662,11 +684,15 @@ struct BrewServiceTests {
         #expect(doctorPlainOK.usedPlainTextFallback)
         #expect(doctorPlainOK.findings.isEmpty)
 
-        var iterator = stream.makeAsyncIterator()
-        #expect(await iterator.next() == .diagnosticsUpdated(source: .brewVulns, ok: false, timestamp: fixedNow))
-        #expect(await iterator.next() == .diagnosticsUpdated(source: .brewDoctor, ok: false, timestamp: fixedNow))
-        #expect(await iterator.next() == .diagnosticsUpdated(source: .brewDoctor, ok: false, timestamp: fixedNow))
-        #expect(await iterator.next() == .diagnosticsUpdated(source: .brewDoctor, ok: true, timestamp: fixedNow))
+        let events = await drainBrewEvents(from: stream, finishing: eventBus)
+        #expect(
+            events == [
+                .diagnosticsUpdated(source: .brewVulns, ok: false, timestamp: fixedNow),
+                .diagnosticsUpdated(source: .brewDoctor, ok: false, timestamp: fixedNow),
+                .diagnosticsUpdated(source: .brewDoctor, ok: false, timestamp: fixedNow),
+                .diagnosticsUpdated(source: .brewDoctor, ok: true, timestamp: fixedNow),
+            ]
+        )
     }
 
     // MARK: - Two-Stage Plan & Execute (Guardrail Redirect, Elevation, Proxy, CaskInventoryChanged)
@@ -855,15 +881,11 @@ struct BrewServiceTests {
         #expect(roPlan.requiresElevation)
         #expect(roPlan.elevationReasons.contains("brew_prefix_not_writable"))
 
-        // Drain event stream to confirm CaskInventoryChanged arrived.
-        var sawCaskChanged = false
-        var iterator = stream.makeAsyncIterator()
-        for _ in 0..<12 {
-            guard let event = await iterator.next() else { break }
-            if case .caskInventoryChanged = event {
-                sawCaskChanged = true
-                break
-            }
+        // Finish bus and drain event stream cleanly to confirm CaskInventoryChanged arrived.
+        let allEvents = await drainBrewEvents(from: stream, finishing: eventBus)
+        let sawCaskChanged = allEvents.contains { event in
+            if case .caskInventoryChanged = event { return true }
+            return false
         }
         #expect(sawCaskChanged)
     }
@@ -981,7 +1003,7 @@ struct BrewServiceTests {
                 case "caskOnly":
                     let caskJSON = Data(
                         """
-                        {"formulae":[],"casks":[{"token":"coteditor","name":["CotEditor"],"artifacts":[{"app":["CotEditor.app"]}]}]}
+                        {"formulae":[],"casks":[{"token":"coteditor","name":["CotEditor"],"version":"5.1.0","installed":"5.1.0","artifacts":[{"app":["CotEditor.app"]}]}]}
                         """.utf8
                     )
                     return CommandOutput(exitCode: 0, stdout: caskJSON, stderr: Data(), durationMS: 5)
@@ -1092,11 +1114,20 @@ struct BrewServiceTests {
         #expect(pkgFallbackPlan.elevationReasons == ["cask_pkg_artifact"])
         #expect(pkgFallbackPlan.affectedPackages == ["offline-pkg"])
 
+        // When `brew info --cask` fails during uninstall, conservatively require elevation because uninstall sudo cannot be verified.
         let appFallbackPlan = try await service.plan(action: .uninstall, kind: .cask, target: "offline-app")
-        #expect(!appFallbackPlan.requiresElevation)
+        #expect(appFallbackPlan.requiresElevation)
+        #expect(appFallbackPlan.elevationReasons == ["cask_uninstall_elevation_unverified"])
         #expect(appFallbackPlan.affectedPackages == ["offline-app"])
 
-        // 6. Cask execution fallback event branches (install, upgrade, uninstall when inventory diff is identical).
+        // When live `brew info --cask` succeeds with no sudo/pkg/installer artifacts, uninstall does not require elevation.
+        modeLock.withLock { $0 = "caskOnly" }
+        let liveCaskUninstallPlan = try await service.plan(action: .uninstall, kind: .cask, target: "coteditor")
+        #expect(!liveCaskUninstallPlan.requiresElevation)
+        #expect(liveCaskUninstallPlan.elevationReasons.isEmpty)
+
+        // 6. Cask execution suppresses fabricated diff events when before/after cask inventories are identical,
+        //    and emits `upgradedTokens` when an actual version bump is observed.
         modeLock.withLock { $0 = "emptyInfo" }
         for action in [BrewMutationAction.install, .upgrade, .uninstall] {
             let plan = BrewMutationPlan(
@@ -1106,16 +1137,27 @@ struct BrewServiceTests {
                 arguments: [action.rawValue, "--cask", "same-cask"]
             )
             let result = try await service.execute(plan: plan)
-            let ev = try #require(result.caskInventoryEvent)
-            switch action {
-            case .install:
-                #expect(ev.installedTokens == ["same-cask"])
-            case .upgrade:
-                #expect(ev.upgradedTokens == ["same-cask"])
-            case .uninstall:
-                #expect(ev.uninstalledTokens == ["same-cask"])
-            }
+            #expect(result.inventoryRefreshSucceeded)
+            #expect(result.inventoryRefreshError == nil)
+            #expect(result.caskInventoryEvent == nil)
         }
+        try catalogStore.replaceInstalledInventory([
+            InstalledInventoryRecord(
+                kind: .cask,
+                token: "coteditor",
+                tap: "homebrew/cask",
+                installedVersion: "5.0.0"
+            )
+        ])
+        modeLock.withLock { $0 = "caskOnly" }
+        let upgradePlan = BrewMutationPlan(
+            action: .upgrade,
+            kind: .cask,
+            target: "coteditor",
+            arguments: ["upgrade", "--cask", "coteditor"]
+        )
+        let upgradeResult = try await service.execute(plan: upgradePlan)
+        #expect(upgradeResult.caskInventoryEvent?.upgradedTokens == ["coteditor"])
 
         // 7. Artifact extraction & JSONValue variants (string, number, bool, null, tilde/absolute/relative targets).
         let artifactsData = Data(
@@ -1184,9 +1226,481 @@ struct BrewServiceTests {
             kind: .formula, token: "jq", fullName: "jq", displayName: "jq", tap: "homebrew/core")
         #expect(try decoder.decode(BrewPackageDetail.self, from: encoder.encode(detailDTO)) == detailDTO)
 
+        // Seed an unmanaged entry, then verify `applyBrewEnvSettings` leaves unmanaged keys untouched (#7).
+        _ = try service.updateBrewEnvSettings(["PREEXISTING_KEY": "keep"])
         let settingsDTO = BrewEnvironmentSettings(noEnvHints: true, additionalNonProxyEntries: ["EXTRA_KEY": "val"])
         #expect(try decoder.decode(BrewEnvironmentSettings.self, from: encoder.encode(settingsDTO)) == settingsDTO)
         let settingsPatch = try service.applyBrewEnvSettings(settingsDTO)
-        #expect(settingsPatch.updatedContent.contains("EXTRA_KEY=val"))
+        #expect(!settingsPatch.updatedContent.contains("EXTRA_KEY=val"))
+        #expect(settingsPatch.updatedContent.contains("PREEXISTING_KEY=keep"))
+    }
+
+    // MARK: - CodeRabbit Hardening Regressions (#1-#15)
+
+    @Test(
+        "vulnsSummary decodes patched advisory objects, unscanned map, incomplete ok=false, and isolates filtered runs")
+    func vulnsSchemaAndFilteredCacheIsolation() async throws {
+        let tempDir = try makeBrewTempDir(prefix: "brew-vulns-hardening")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let paths = AppPaths.isolated(root: tempDir)
+        let dbManager = try DatabaseManager(paths: paths, readonly: false)
+        defer { try? dbManager.closeAll() }
+        let catalogStore = CatalogStore(databaseManager: dbManager)
+        let eventBus = RackEventBus()
+        let stream = await eventBus.subscribe()
+        let fixedNow = Date(timeIntervalSince1970: 1_765_625_000)
+
+        let incompleteJSON = Data(
+            """
+            {
+              "findings": [],
+              "checked": 10,
+              "complete": false,
+              "outdated_without_sbom": [],
+              "skipped_formulae": [],
+              "unscanned_formulae": {
+                "zeta-tool": "missing sbom",
+                "alpha-tool": "head build"
+              }
+            }
+            """.utf8
+        )
+        let filteredCleanJSON = Data(
+            """
+            {
+              "findings": [],
+              "checked": 1,
+              "complete": true,
+              "unscanned_formulae": {}
+            }
+            """.utf8
+        )
+        let legacyShapesJSON = Data(
+            """
+            {
+              "findings": [
+                {
+                  "formula": "legacy-lib",
+                  "version": "1.0.0",
+                  "vulnerabilities": [],
+                  "patched": ["CVE-2025-00001"]
+                }
+              ],
+              "checked": 1,
+              "complete": true,
+              "unscanned_formulae": ["legacy-unscanned"]
+            }
+            """.utf8
+        )
+
+        let modeLock = OSAllocatedUnfairLock(initialState: "incomplete")
+        let runner = BrewStubCommandRunner { spec throws(RackError) in
+            let mode = modeLock.withLock { $0 }
+            if spec.arguments.contains("--severity") || spec.arguments.contains("--fix-available") {
+                return CommandOutput(exitCode: 0, stdout: filteredCleanJSON, stderr: Data(), durationMS: 10)
+            }
+            switch mode {
+            case "incomplete":
+                return CommandOutput(exitCode: 0, stdout: incompleteJSON, stderr: Data(), durationMS: 20)
+            case "legacy":
+                return CommandOutput(exitCode: 1, stdout: legacyShapesJSON, stderr: Data(), durationMS: 20)
+            default:
+                return CommandOutput(exitCode: 0, stdout: filteredCleanJSON, stderr: Data(), durationMS: 20)
+            }
+        }
+
+        let service = BrewService(
+            paths: paths,
+            commandRunner: runner,
+            httpFetcher: BrewStubHTTPFetcher { _, _ throws(RackError) in throw .networkError(detail: "unused") },
+            catalogStore: catalogStore,
+            engineCoordinator: EngineCoordinator(eventBus: eventBus),
+            nowProvider: { fixedNow }
+        )
+
+        // 1. Incomplete scan with 0 findings MUST have ok == false (#2) and decode unscanned_formulae map (#15).
+        let incomplete = try await service.vulnsSummary()
+        #expect(!incomplete.complete)
+        #expect(!incomplete.ok)
+        #expect(incomplete.unscannedFormulae == ["alpha-tool", "zeta-tool"])
+        #expect(incomplete.unscannedFormulaeReasons == ["alpha-tool": "head build", "zeta-tool": "missing sbom"])
+        let cachedAfterIncomplete = try #require(try service.cachedDiagnosticSnapshot(for: .brewVulns))
+        #expect(!cachedAfterIncomplete.ok)
+
+        // 2. Filtered call must NOT overwrite global snapshot or publish .diagnosticsUpdated (#5).
+        let filtered = try await service.vulnsSummary(severity: "critical", fixAvailableOnly: true)
+        #expect(filtered.ok)
+        #expect(filtered.checked == 1)
+        let cachedStillIncomplete = try #require(try service.cachedDiagnosticSnapshot(for: .brewVulns))
+        #expect(!cachedStillIncomplete.ok)
+        let decodedCached = try ActionPlan.makeJSONDecoder().decode(
+            BrewVulnsReport.self,
+            from: Data(cachedStillIncomplete.payloadJSON.utf8)
+        )
+        #expect(decodedCached.checked == 10)
+        #expect(decodedCached.unscannedFormulaeReasons["alpha-tool"] == "head build")
+
+        // 3. Legacy array shapes for patched & unscanned_formulae still decode cleanly (#1, #15).
+        modeLock.withLock { $0 = "legacy" }
+        let legacy = try await service.vulnsSummary()
+        #expect(legacy.findings.first?.patched == ["CVE-2025-00001"])
+        #expect(legacy.unscannedFormulae == ["legacy-unscanned"])
+
+        // 4. Complete scan with 0 findings reports ok == true.
+        modeLock.withLock { $0 = "clean" }
+        let clean = try await service.vulnsSummary()
+        #expect(clean.ok)
+
+        let events = await drainBrewEvents(from: stream, finishing: eventBus)
+        #expect(
+            events == [
+                .diagnosticsUpdated(source: .brewVulns, ok: false, timestamp: fixedNow),
+                .diagnosticsUpdated(source: .brewVulns, ok: false, timestamp: fixedNow),
+                .diagnosticsUpdated(source: .brewVulns, ok: true, timestamp: fixedNow),
+            ]
+        )
+    }
+
+    @Test("BrewDoctorTier decodes numeric tiers, numeric strings, and unsupported string")
+    func brewDoctorUnsupportedTierDecoding() async throws {
+        let tempDir = try makeBrewTempDir(prefix: "brew-doctor-tier")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let paths = AppPaths.isolated(root: tempDir)
+        let dbManager = try DatabaseManager(paths: paths, readonly: false)
+        defer { try? dbManager.closeAll() }
+        let catalogStore = CatalogStore(databaseManager: dbManager)
+
+        let doctorJSON = Data(
+            """
+            {
+              "tier": "unsupported",
+              "findings": [
+                {"check": "check_os", "tier": "unsupported", "text": "Unsupported macOS version"},
+                {"check": "check_clt", "tier": "2", "text": "CLT needs update"}
+              ]
+            }
+            """.utf8
+        )
+        let runner = BrewStubCommandRunner { _ in
+            CommandOutput(exitCode: 1, stdout: doctorJSON, stderr: Data(), durationMS: 25)
+        }
+        let service = BrewService(
+            paths: paths,
+            commandRunner: runner,
+            httpFetcher: BrewStubHTTPFetcher { _, _ throws(RackError) in throw .networkError(detail: "unused") },
+            catalogStore: catalogStore
+        )
+
+        let report = try await service.doctorReport()
+        #expect(!report.ok)
+        #expect(report.tier == .unsupported)
+        #expect(report.findings.count == 2)
+        #expect(report.findings[0].tier == .unsupported)
+        #expect(report.findings[1].tier == .numeric(2))
+
+        // ExpressibleByIntegerLiteral & Codable round-trip + invalid string rejection.
+        let literalTier: BrewDoctorTier = 1
+        #expect(literalTier == .numeric(1))
+        let encoder = ActionPlan.makeJSONEncoder()
+        let decoder = ActionPlan.makeJSONDecoder()
+        #expect(
+            try decoder.decode(BrewDoctorTier.self, from: encoder.encode(BrewDoctorTier.unsupported)) == .unsupported)
+        #expect(try decoder.decode(BrewDoctorTier.self, from: encoder.encode(literalTier)) == .numeric(1))
+        #expect(throws: (any Error).self) {
+            _ = try decoder.decode(BrewDoctorTier.self, from: Data("\"bogus\"".utf8))
+        }
+    }
+
+    @Test(
+        "syncCatalog serializes concurrent mirror switches, clears omitted 200 ETag, and preserves healthy mirror on override error"
+    )
+    func syncCatalogSerializationETagClearAndFailurePreservation() async throws {
+        let tempDir = try makeBrewTempDir(prefix: "brew-sync-serial")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let paths = AppPaths.isolated(root: tempDir)
+        let dbManager = try DatabaseManager(paths: paths, readonly: false)
+        defer { try? dbManager.closeAll() }
+        let catalogStore = CatalogStore(databaseManager: dbManager)
+        let stateStore = StateStore(databaseManager: dbManager)
+
+        let caskFixture = try loadBrewFixtureData(named: "cask.json")
+        let formulaFixture = try loadBrewFixtureData(named: "formula.json")
+
+        actor MirrorGate {
+            private var mirrorACaskEntered = false
+            private var enterWaiter: CheckedContinuation<Void, Never>?
+            private var releaseWaiter: CheckedContinuation<Void, Never>?
+            private var released = false
+
+            func markMirrorACaskStarted() async {
+                mirrorACaskEntered = true
+                enterWaiter?.resume()
+                enterWaiter = nil
+                if !released {
+                    await withCheckedContinuation { cont in
+                        releaseWaiter = cont
+                    }
+                }
+            }
+
+            func waitForMirrorACask() async {
+                if mirrorACaskEntered { return }
+                await withCheckedContinuation { cont in
+                    enterWaiter = cont
+                }
+            }
+
+            func releaseMirrorA() {
+                released = true
+                releaseWaiter?.resume()
+                releaseWaiter = nil
+            }
+        }
+
+        let gate = MirrorGate()
+        let fetcher = BrewStubHTTPFetcher { call, destination async throws(RackError) in
+            let urlString = call.url.absoluteString
+            if urlString == "https://mirror-a.example/api/cask.json" {
+                await gate.markMirrorACaskStarted()
+                try writeDownloadPayload(caskFixture, to: destination)
+                return HTTPDownloadResult(
+                    fileURL: destination, statusCode: 200, etag: "\"a-cask\"", bytesWritten: Int64(caskFixture.count))
+            }
+            if urlString == "https://mirror-a.example/api/formula.json" {
+                try writeDownloadPayload(formulaFixture, to: destination)
+                return HTTPDownloadResult(
+                    fileURL: destination,
+                    statusCode: 200,
+                    etag: "\"a-formula\"",
+                    bytesWritten: Int64(formulaFixture.count)
+                )
+            }
+            if urlString == "https://mirror-b.example/api/cask.json" {
+                try writeDownloadPayload(caskFixture, to: destination)
+                return HTTPDownloadResult(
+                    fileURL: destination, statusCode: 200, etag: "\"b-cask\"", bytesWritten: Int64(caskFixture.count))
+            }
+            if urlString == "https://mirror-b.example/api/formula.json" {
+                try writeDownloadPayload(formulaFixture, to: destination)
+                return HTTPDownloadResult(
+                    fileURL: destination,
+                    statusCode: 200,
+                    etag: nil,  // Omit ETag on 200 to verify stale ETag is cleared (#11).
+                    bytesWritten: Int64(formulaFixture.count)
+                )
+            }
+            throw .networkError(detail: "Mirror C unreachable")
+        }
+
+        let service = BrewService(
+            paths: paths,
+            commandRunner: BrewStubCommandRunner { _ in
+                CommandOutput(exitCode: 0, stdout: Data(), stderr: Data(), durationMS: 1)
+            },
+            httpFetcher: fetcher,
+            catalogStore: catalogStore,
+            stateStore: stateStore
+        )
+
+        // Start mirror A sync and hold it mid-flight at cask.json, then launch mirror B concurrently (#4, #10).
+        let taskA = Task {
+            try await service.syncCatalog(force: true, apiDomainOverride: "https://mirror-a.example/api")
+        }
+        await gate.waitForMirrorACask()
+
+        let taskB = Task {
+            try await service.syncCatalog(force: true, apiDomainOverride: "https://mirror-b.example/api")
+        }
+        // Yield briefly so taskB queues on the FIFO serializer, then release mirror A.
+        await Task.yield()
+        await gate.releaseMirrorA()
+
+        let reportA = try await taskA.value
+        let reportB = try await taskB.value
+        #expect(reportA.apiDomain == "https://mirror-a.example/api")
+        #expect(reportB.apiDomain == "https://mirror-b.example/api")
+
+        // Verify zero interleaving: mirror-a finishes both endpoints before mirror-b begins.
+        let orderedURLs = fetcher.downloadCalls.map(\.url.absoluteString)
+        #expect(
+            orderedURLs == [
+                "https://mirror-a.example/api/cask.json",
+                "https://mirror-a.example/api/formula.json",
+                "https://mirror-b.example/api/cask.json",
+                "https://mirror-b.example/api/formula.json",
+            ]
+        )
+
+        // Verify 200 response omitting ETag clears stored ETag (#11).
+        let formulaState = try #require(try catalogStore.syncState(for: .brewFormula))
+        #expect(formulaState.endpointURL == "https://mirror-b.example/api/formula.json")
+        #expect(formulaState.etag == nil)
+
+        // Failing override (mirror-c) must preserve prior healthy mirror-b endpoint & ETag (#10).
+        await #expect(throws: RackError.self) {
+            _ = try await service.syncCatalog(force: true, apiDomainOverride: "https://mirror-c.example/api")
+        }
+        let caskStateAfterFail = try #require(try catalogStore.syncState(for: .brewCask))
+        #expect(caskStateAfterFail.endpointURL == "https://mirror-b.example/api/cask.json")
+        #expect(caskStateAfterFail.etag == "\"b-cask\"")
+        #expect(caskStateAfterFail.lastOKAt != nil)
+        #expect(caskStateAfterFail.lastError != nil)
+    }
+
+    @Test("execute surfaces post-mutation inventory refresh failure without hiding exit-0 mutation")
+    func mutationSuccessWithInventoryRefreshFailure() async throws {
+        let tempDir = try makeBrewTempDir(prefix: "brew-inv-fail")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let paths = AppPaths.isolated(root: tempDir)
+        let dbManager = try DatabaseManager(paths: paths, readonly: false)
+        defer { try? dbManager.closeAll() }
+        let catalogStore = CatalogStore(databaseManager: dbManager)
+        let eventBus = RackEventBus()
+        let stream = await eventBus.subscribe()
+
+        let runner = BrewStubCommandRunner { spec throws(RackError) in
+            if spec.arguments == ["info", "--installed", "--json=v2"] {
+                throw .commandFailed(command: "brew info", exitCode: 1, stderrSummary: "inventory read error")
+            }
+            return CommandOutput(exitCode: 0, stdout: Data("Installed\n".utf8), stderr: Data(), durationMS: 50)
+        }
+        let service = BrewService(
+            paths: paths,
+            commandRunner: runner,
+            httpFetcher: BrewStubHTTPFetcher { _, _ throws(RackError) in throw .networkError(detail: "unused") },
+            catalogStore: catalogStore,
+            engineCoordinator: EngineCoordinator(eventBus: eventBus)
+        )
+
+        let plan = BrewMutationPlan(
+            action: .install,
+            kind: .cask,
+            target: "coteditor",
+            arguments: ["install", "--cask", "coteditor"]
+        )
+        let result = try await service.execute(plan: plan)
+        #expect(result.exitCode == 0)
+        #expect(!result.wasCancelled)
+        #expect(!result.inventoryRefreshSucceeded)
+        #expect(result.inventoryRefreshError != nil)
+        #expect(result.caskInventoryEvent == nil)
+
+        let events = await drainBrewEvents(from: stream, finishing: eventBus)
+        let sawCaskEvent = events.contains { event in
+            if case .caskInventoryChanged = event { return true }
+            return false
+        }
+        #expect(!sawCaskEvent)
+    }
+
+    @Test("Streaming JSON framer handles UTF-8 BOM split across 1-byte and 2-byte chunk boundaries")
+    func streamingUTF8BOMAcrossTinyChunks() throws {
+        let tempDir = try makeBrewTempDir(prefix: "brew-bom")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let bomEmptyURL = tempDir.appendingPathComponent("bom-empty.json")
+        var bomEmpty = Data([0xEF, 0xBB, 0xBF])
+        bomEmpty.append(Data("[]".utf8))
+        try bomEmpty.write(to: bomEmptyURL)
+
+        let bomOneURL = tempDir.appendingPathComponent("bom-one.json")
+        var bomOne = Data([0xEF, 0xBB, 0xBF])
+        bomOne.append(Data(#"[{"name":"jq"}]"#.utf8))
+        try bomOne.write(to: bomOneURL)
+
+        let plainEmptyURL = tempDir.appendingPathComponent("plain-empty.json")
+        try Data("[]".utf8).write(to: plainEmptyURL)
+
+        for chunkSize in [1, 2] {
+            var emptyCount = 0
+            try BrewService.streamTopLevelJSONObjects(from: bomEmptyURL, source: "bom-empty", chunkSize: chunkSize) {
+                _ in emptyCount += 1
+            }
+            #expect(emptyCount == 0)
+
+            var oneCount = 0
+            try BrewService.streamTopLevelJSONObjects(from: bomOneURL, source: "bom-one", chunkSize: chunkSize) { _ in
+                oneCount += 1
+            }
+            #expect(oneCount == 1)
+
+            var plainCount = 0
+            try BrewService.streamTopLevelJSONObjects(
+                from: plainEmptyURL, source: "plain-empty", chunkSize: chunkSize
+            ) { _ in plainCount += 1 }
+            #expect(plainCount == 0)
+        }
+    }
+
+    @Test(
+        "brew.env follows Homebrew presence-flag semantics and serializes concurrent BrewService and ProxySyncService writes"
+    )
+    func brewEnvPresenceSemanticsAndConcurrentWriters() async throws {
+        let tempDir = try makeBrewTempDir(prefix: "brew-env-race")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let paths = AppPaths.isolated(root: tempDir)
+        let dbManager = try DatabaseManager(paths: paths, readonly: false)
+        defer { try? dbManager.closeAll() }
+        let catalogStore = CatalogStore(databaseManager: dbManager)
+        let stateStore = StateStore(databaseManager: dbManager)
+
+        // 1. Presence semantics (#14): "0" and "false" are non-empty so Homebrew treats them as enabled.
+        try BrewEnvPatcher.apply(
+            updates: [
+                "HOMEBREW_NO_ENV_HINTS": "0",
+                "HOMEBREW_NO_ASK": "false",
+                "HOMEBREW_NO_AUTO_UPDATE": "0",
+            ],
+            to: paths.authoritativeBrewEnvURL
+        )
+        let runner = BrewStubCommandRunner { _ in
+            CommandOutput(exitCode: 0, stdout: Data(), stderr: Data(), durationMS: 1)
+        }
+        let brewService = BrewService(
+            paths: paths,
+            commandRunner: runner,
+            httpFetcher: BrewStubHTTPFetcher { _, _ throws(RackError) in throw .networkError(detail: "unused") },
+            catalogStore: catalogStore,
+            stateStore: stateStore
+        )
+        let readFlags = try brewService.readBrewEnvSettings()
+        #expect(readFlags.noEnvHints)
+        #expect(readFlags.noAsk)
+        #expect(readFlags.noAutoUpdate)
+
+        // 2. Concurrent BrewService + ProxySyncService patches on the same brew.env never lose updates (#8).
+        let proxyService = ProxySyncService(
+            paths: paths,
+            commandRunner: runner,
+            stateStore: stateStore
+        )
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for idx in 0..<12 {
+                group.addTask {
+                    _ = try brewService.updateBrewEnvSettings(["CUSTOM_CONCURRENT_\(idx)": "v\(idx)"])
+                }
+                group.addTask {
+                    let config = ProxyConfig(
+                        mode: .manual,
+                        httpProxy: "http://127.0.0.1:\(7800 + idx)",
+                        httpsProxy: "http://127.0.0.1:\(7800 + idx)"
+                    )
+                    _ = try await proxyService.apply(config)
+                }
+            }
+            try await group.waitForAll()
+        }
+
+        let finalEntries = try BrewEnvPatcher.readEntries(from: paths.authoritativeBrewEnvURL)
+        for idx in 0..<12 {
+            #expect(finalEntries["CUSTOM_CONCURRENT_\(idx)"] == "v\(idx)")
+        }
+        #expect(finalEntries["http_proxy"]?.hasPrefix("http://127.0.0.1:78") == true)
+        #expect(finalEntries["https_proxy"]?.hasPrefix("http://127.0.0.1:78") == true)
     }
 }
