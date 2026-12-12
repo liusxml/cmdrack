@@ -620,9 +620,11 @@ public struct CatalogStore: Sendable {
                     sql: """
                         SELECT name, description, homepage, manifest_url, registry_url, updated_at
                         FROM vfox_plugins_catalog
-                        WHERE name = ?
+                        WHERE LOWER(name) = LOWER(?)
+                        ORDER BY CASE WHEN name = ? THEN 0 ELSE 1 END, name ASC
+                        LIMIT 1
                         """,
-                    arguments: [name]
+                    arguments: [name, name]
                 )
             else {
                 return nil
@@ -640,9 +642,11 @@ public struct CatalogStore: Sendable {
                 sql: """
                     SELECT name, description, homepage, manifest_url, registry_url, updated_at
                     FROM vfox_plugins_catalog
-                    WHERE name = ?
+                    WHERE LOWER(name) = LOWER(?)
+                    ORDER BY CASE WHEN name = ? THEN 0 ELSE 1 END, name ASC
+                    LIMIT 1
                     """,
-                arguments: [name]
+                arguments: [name, name]
             ) {
                 return VfoxPluginLookupSnapshot(plugin: Self.decodeVfoxPlugin(from: row), isCatalogEmpty: false)
             }

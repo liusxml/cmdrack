@@ -203,6 +203,17 @@ struct RuntimeGuardrailTests {
         #expect(hitSnapshot.plugin?.name == "nodejs")
         #expect(!hitSnapshot.isCatalogEmpty)
 
+        // Case-insensitive plugin lookup matches mixed-case catalog entries (e.g. "NodeJS" -> "node").
+        try catalogStore.replaceVfoxPlugins([
+            VfoxPluginRecord(name: "NodeJS", description: "Node.js", registryURL: "https://example.test/index.json")
+        ])
+        let mixedCaseResult = try guardrail.classify(formulaToken: "node")
+        #expect(mixedCaseResult.owner == .vfox)
+        #expect(mixedCaseResult.shouldRedirectToVfox)
+        #expect(mixedCaseResult.vfoxPlugin == "NodeJS")
+        #expect(mixedCaseResult.isCatalogVerified)
+        #expect(try catalogStore.vfoxPlugin(named: "nodejs")?.name == "NodeJS")
+
         let missSnapshot = try catalogStore.vfoxPluginLookupSnapshot(named: "elixir")
         #expect(missSnapshot.plugin == nil)
         #expect(!missSnapshot.isCatalogEmpty)
