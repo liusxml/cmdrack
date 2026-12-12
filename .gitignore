@@ -1,0 +1,24 @@
+# Xcode & SwiftPM
+*.xcodeproj
+*.xcworkspace/xcuserdata/
+xcuserdata/
+DerivedData/
+.build/
+.swiftpm/
+build/
+
+# macOS
+.DS_Store
+*.swp
+*.swo
+*~
+
+# Test & coverage artifacts
+*.xcresult
+*.profdata
+*.lcov
+
+# Local docs and agent rules/skills (kept local, not committed)
+docs/
+.agents/
+AGENTS.md

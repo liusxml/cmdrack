@@ -1,0 +1,126 @@
+name: CmdRack
+options:
+  bundleIdPrefix: com.chonkybird
+  deploymentTarget:
+    macOS: "26.0"
+  xcodeVersion: "27.2"
+  developmentLanguage: en
+  createIntermediateGroups: true
+  defaultConfig: Debug
+
+settings:
+  base:
+    ARCHS: arm64
+    ONLY_ACTIVE_ARCH: YES
+    SWIFT_VERSION: "6.0"
+    SWIFT_STRICT_CONCURRENCY: complete
+    SWIFT_TREAT_WARNINGS_AS_ERRORS: YES
+    ENABLE_HARDENED_RUNTIME: YES
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    DEVELOPMENT_LANGUAGE: en
+    LOCALIZATION_PREFERS_STRING_CATALOGS: YES
+
+packages:
+  CmdRackKit:
+    path: Packages/CmdRackKit
+  SwiftTerm:
+    url: https://github.com/migueldeicaza/SwiftTerm.git
+    from: "1.99.6"
+  KeyboardShortcuts:
+    url: https://github.com/sindresorhus/KeyboardShortcuts.git
+    from: "3.1.0"
+  swift-argument-parser:
+    url: https://github.com/apple/swift-argument-parser.git
+    from: "1.8.2"
+  swift-sdk:
+    url: https://github.com/modelcontextprotocol/swift-sdk.git
+    from: "1.0.0-rc.1"
+
+targets:
+  CmdRackCLI:
+    type: tool
+    platform: macOS
+    sources:
+      - path: Packages/CmdRackKit/Sources/cmdrack
+    dependencies:
+      - package: CmdRackKit
+        product: RackCore
+      - package: swift-argument-parser
+        product: ArgumentParser
+      - package: swift-sdk
+        product: MCP
+    settings:
+      base:
+        PRODUCT_NAME: cmdrack
+        CODE_SIGN_STYLE: Automatic
+        CODE_SIGN_IDENTITY: "-"
+
+  CmdRack:
+    type: application
+    platform: macOS
+    sources:
+      - path: App
+        excludes:
+          - UITests
+          - Info.plist
+          - CmdRack.entitlements
+    info:
+      path: App/Info.plist
+    entitlements:
+      path: App/CmdRack.entitlements
+    dependencies:
+      - package: CmdRackKit
+        product: RackCore
+      - package: SwiftTerm
+        product: SwiftTerm
+      - package: KeyboardShortcuts
+        product: KeyboardShortcuts
+      - target: CmdRackCLI
+        embed: true
+        link: false
+        copy:
+          destination: executables
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.chonkybird.cmdrack
+        PRODUCT_NAME: CmdRack
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        COMBINE_HIDPI_IMAGES: YES
+        CODE_SIGN_STYLE: Automatic
+        CODE_SIGN_IDENTITY: "-"
+        LD_RUNPATH_SEARCH_PATHS:
+          - "$(inherited)"
+          - "@executable_path/../Frameworks"
+
+  CmdRackUITests:
+    type: bundle.ui-testing
+    platform: macOS
+    sources:
+      - path: App/UITests
+    dependencies:
+      - target: CmdRack
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.chonkybird.cmdrack.uitests
+        TEST_TARGET_NAME: CmdRack
+        CODE_SIGN_STYLE: Automatic
+        CODE_SIGN_IDENTITY: "-"
+
+schemes:
+  CmdRack:
+    build:
+      targets:
+        CmdRack: all
+        CmdRackCLI: all
+        CmdRackUITests: [test]
+    run:
+      config: Debug
+      executable: CmdRack
+    test:
+      config: Debug
+      targets:
+        - CmdRackUITests
+    archive:
+      config: Release

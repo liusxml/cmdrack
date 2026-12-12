@@ -1,0 +1,76 @@
+name: CI & SonarQube Cloud
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions: {}
+
+jobs:
+  build-and-test:
+    name: Build & Test (Xcode 27 / Swift 6.4 ARM64)
+    runs-on: xcode-27
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Show Xcode and Swift toolchain
+        run: |
+          xcodebuild -version
+          swift --version
+
+      - name: Check Swift format
+        run: swift format lint --strict --recursive Packages App
+
+      - name: Run static security guardrails
+        run: ./scripts/static_guardrails.sh
+
+      - name: Build CmdRackKit
+        run: swift build --package-path Packages/CmdRackKit
+
+      - name: Run unit tests (parallel)
+        run: swift test --package-path Packages/CmdRackKit --parallel
+
+      - name: Run unit tests (TSan)
+        run: swift test --package-path Packages/CmdRackKit --sanitize=thread
+
+      - name: Generate Xcode project and build CmdRack.app
+        run: |
+          brew install xcodegen
+          xcodegen generate
+          xcodebuild \
+            -project CmdRack.xcodeproj \
+            -scheme CmdRack \
+            -configuration Debug \
+            -destination 'platform=macOS,arch=arm64' \
+            -skipPackagePluginValidation \
+            build
+
+  sonarqube:
+    name: SonarQube Cloud Scan (Secretless OIDC)
+    runs-on: ubuntu-latest
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.fork == false
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout repository (full history)
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Authenticate to SonarQube Cloud via OIDC
+        uses: SonarSource/sonarqube-auth-action@v1
+        id: auth
+
+      - name: SonarQube Cloud Scan
+        uses: SonarSource/sonarqube-scan-action@v8
+        with:
+          args: >
+            -Dsonar.organization=${{ steps.auth.outputs.organization }}
+            -Dsonar.projectKey=${{ steps.auth.outputs.project-key }}
