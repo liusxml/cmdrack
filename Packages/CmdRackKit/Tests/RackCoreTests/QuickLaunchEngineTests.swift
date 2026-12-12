@@ -1,3 +1,4 @@
+import Dispatch
 import Foundation
 import Testing
 
@@ -5,6 +6,11 @@ import Testing
 
 @Suite("QuickLaunchEngine")
 struct QuickLaunchEngineTests {
+    private static func isRunningUnderThreadSanitizer() -> Bool {
+        DispatchQueue.global(qos: .userInitiated).sync {
+            Thread.callStackSymbols.contains { $0.localizedCaseInsensitiveContains("tsan") }
+        }
+    }
     private func makeIsolatedWorkspace(
         prefix: String,
         environment: [String: String] = [:]
@@ -525,10 +531,13 @@ struct QuickLaunchEngineTests {
         let formattedP50 = p50MS.formatted(.number.precision(.fractionLength(3)))
         let formattedP95 = p95MS.formatted(.number.precision(.fractionLength(3)))
         let formattedMax = maxMS.formatted(.number.precision(.fractionLength(3)))
+        let isTSan = Self.isRunningUnderThreadSanitizer()
+        let maxP95MS = isTSan ? 50.0 : 5.0
         let summary =
             "[Benchmark] QuickLaunchEngine 150 apps + 60 aliases x 200 queries: "
-            + "P50=\(formattedP50) ms, P95=\(formattedP95) ms, max=\(formattedMax) ms\n"
+            + "P50=\(formattedP50) ms, P95=\(formattedP95) ms, max=\(formattedMax) ms "
+            + "(bound=\(maxP95MS) ms, tsan=\(isTSan))\n"
         FileHandle.standardError.write(Data(summary.utf8))
-        #expect(p95MS < 5.0, "QuickLaunchEngine search P95 was \(formattedP95) ms (limit < 5.0 ms)")
+        #expect(p95MS < maxP95MS, "QuickLaunchEngine search P95 was \(formattedP95) ms (limit < \(maxP95MS) ms)")
     }
 }
