@@ -66,6 +66,18 @@ struct VfoxRateLimitNotice: Sendable, Equatable {
     let hasCachedFallback: Bool
 }
 
+struct VfoxPendingVersionUninstall: Identifiable, Sendable, Equatable {
+    var id: String { "\(plugin)@\(version)" }
+    let plugin: String
+    let version: String
+}
+
+struct VfoxPendingPluginRemoval: Identifiable, Sendable, Equatable {
+    var id: String { plugin }
+    let plugin: String
+    let installedVersionCount: Int
+}
+
 /// Per-module `@Observable @MainActor` store for `SDKs · vfox`.
 ///
 /// Manages cached registry plugins, strict two-stage plugin addition (never executing Lua
@@ -147,14 +159,33 @@ final class VfoxStore {
     private(set) var rateLimitNotice: VfoxRateLimitNotice?
     private(set) var versionsErrorMessage: String?
 
-    // MARK: - Mutation & Verification State
+    // MARK: - Mutation, Confirmation & Verification State
 
+    var pendingVersionUninstall: VfoxPendingVersionUninstall?
+    var pendingPluginRemoval: VfoxPendingPluginRemoval?
     private(set) var isAddingPlugin = false
     private(set) var isInstallingVersion = false
+    private(set) var isReinstallingVersion = false
+    private(set) var isUninstallingVersion = false
     private(set) var isSwitchingVersion = false
+    private(set) var isUpdatingPlugins = false
+    private(set) var isRemovingPlugin = false
+    private(set) var isSyncingProjectSDKs = false
+    private(set) var missingProjectSDKCount = 0
     private(set) var showNewTerminalReminder = false
     private(set) var lastChangedSummary: String?
     private(set) var lastVerificationMessage: String?
+
+    var isMutating: Bool {
+        isAddingPlugin
+            || isInstallingVersion
+            || isReinstallingVersion
+            || isUninstallingVersion
+            || isSwitchingVersion
+            || isUpdatingPlugins
+            || isRemovingPlugin
+            || isSyncingProjectSDKs
+    }
 
     // MARK: - Project `.vfox.toml` Binding State
 
@@ -198,6 +229,7 @@ final class VfoxStore {
     // MARK: - Derived Property Caching
 
     private func recomputeSelectedPluginState() {
+        recomputeMissingProjectSDKCount()
         guard let selectedPluginName else {
             selectedPluginRow = nil
             selectedLocalEntry = nil
@@ -210,6 +242,24 @@ final class VfoxStore {
             row?.localEntry
             ?? localMatrix.first { $0.plugin.caseInsensitiveCompare(selectedPluginName) == .orderedSame }
         isSelectedPluginInstalled = row?.isInstalled ?? false
+    }
+
+    private func recomputeMissingProjectSDKCount() {
+        guard selectedProjectURL != nil else {
+            missingProjectSDKCount = 0
+            return
+        }
+        missingProjectSDKCount =
+            localMatrix.filter { entry in
+                guard let required = entry.requiredVersion?.trimmingCharacters(in: .whitespacesAndNewlines),
+                    !required.isEmpty
+                else {
+                    return false
+                }
+                return !entry.installedVersions.contains { candidate in
+                    candidate == required || candidate == "v\(required)" || "v\(candidate)" == required
+                }
+            }.count
     }
 
     private func recomputeFilteredRemoteVersions() {
@@ -328,6 +378,14 @@ final class VfoxStore {
         versionsErrorMessage = nil
         recoverableErrorMessage = nil
         statusMessage = nil
+        pendingVersionUninstall = nil
+        pendingPluginRemoval = nil
+        isReinstallingVersion = false
+        isUninstallingVersion = false
+        isUpdatingPlugins = false
+        isRemovingPlugin = false
+        isSyncingProjectSDKs = false
+        missingProjectSDKCount = 0
         showNewTerminalReminder = false
         lastChangedSummary = nil
         lastVerificationMessage = nil
@@ -1050,6 +1108,439 @@ final class VfoxStore {
             )
         } catch {
             appState.errorCenter.present(error, context: "vfox use -p \(plugin)@\(version)")
+        }
+    }
+
+    // MARK: - Phase 6 Lifecycle Symmetry (Uninstall, Unset, Reinstall, Update/Remove Plugin, Install Project SDKs)
+
+    func requestUninstallVersion(plugin: String, version: String) {
+        pendingVersionUninstall = VfoxPendingVersionUninstall(plugin: plugin, version: version)
+    }
+
+    func uninstallVersion(plugin: String, version: String) async {
+        pendingVersionUninstall = nil
+        guard let appState, !isUninstallingVersion else { return }
+        guard !appState.hasActiveWriteTask else {
+            let busyTask =
+                appState.activeTask?.title ?? appState.activePlanExecution?.currentStepDescription ?? "Active task"
+            appState.errorCenter.present(
+                .engineBusy(engine: EngineKind.vfox.rawValue, activeTask: busyTask),
+                context: "Uninstall vfox SDK (\(plugin)@\(version))"
+            )
+            return
+        }
+
+        isUninstallingVersion = true
+        statusMessage = nil
+        defer { isUninstallingVersion = false }
+
+        let sdkSpec = "\(plugin)@\(version)"
+        if appState.isUITestMode || appState.isPreviewMode {
+            localMatrix = localMatrix.map { entry in
+                guard entry.plugin.caseInsensitiveCompare(plugin) == .orderedSame else { return entry }
+                let remaining = entry.installedVersions.filter { $0 != version }
+                return VfoxLocalSDKEntry(
+                    plugin: entry.plugin,
+                    pluginDirectoryPath: entry.pluginDirectoryPath,
+                    installedVersions: remaining,
+                    activeVersion: entry.activeVersion == version ? remaining.first : entry.activeVersion,
+                    requiredVersion: entry.requiredVersion,
+                    activeScope: entry.activeScope,
+                    isCustomSource: entry.isCustomSource
+                )
+            }
+            rebuildPluginRows()
+            showNewTerminalReminder = true
+            lastChangedSummary = String(
+                localized: "vfox.uninstall.completed",
+                defaultValue: "Uninstalled \(sdkSpec).",
+                table: "CoreViews"
+            )
+            return
+        }
+
+        do {
+            try await appState.vfoxService.uninstallVersion(plugin: plugin, version: version)
+            let generation = projectContextGeneration
+            let workingDirectory = selectedProjectURL?.path
+            try await refreshLocalMatrix(
+                workingDirectory: workingDirectory,
+                expectedGeneration: generation,
+                using: appState
+            )
+            showNewTerminalReminder = true
+            lastChangedSummary = String(
+                localized: "vfox.uninstall.completed",
+                defaultValue: "Uninstalled \(sdkSpec).",
+                table: "CoreViews"
+            )
+        } catch {
+            appState.errorCenter.present(error, context: "Uninstall vfox SDK (\(sdkSpec))")
+        }
+    }
+
+    func reinstallVersion(plugin: String, version: String) async {
+        guard let appState, !isReinstallingVersion else { return }
+        guard !appState.hasActiveWriteTask else {
+            let busyTask =
+                appState.activeTask?.title ?? appState.activePlanExecution?.currentStepDescription ?? "Active task"
+            appState.errorCenter.present(
+                .engineBusy(engine: EngineKind.vfox.rawValue, activeTask: busyTask),
+                context: "Reinstall vfox SDK (\(plugin)@\(version))"
+            )
+            return
+        }
+
+        isReinstallingVersion = true
+        statusMessage = nil
+        defer { isReinstallingVersion = false }
+
+        let sdkSpec = "\(plugin)@\(version)"
+        if appState.isUITestMode || appState.isPreviewMode {
+            statusMessage = String(
+                localized: "vfox.reinstall.completed",
+                defaultValue: "Reinstalled \(sdkSpec).",
+                table: "CoreViews"
+            )
+            return
+        }
+
+        appState.expandAndFocusTerminalDrawer()
+
+        do {
+            let result = try await appState.vfoxService.reinstallVersion(
+                plugin: plugin,
+                version: version,
+                interactiveRunner: appState.terminalRunner
+            )
+            if result.wasCancelled {
+                statusMessage = String(
+                    localized: "vfox.reinstall.cancelled",
+                    defaultValue: "Reinstallation of \(sdkSpec) was cancelled.",
+                    table: "CoreViews"
+                )
+                return
+            }
+
+            let generation = projectContextGeneration
+            let workingDirectory = selectedProjectURL?.path
+            try await refreshLocalMatrix(
+                workingDirectory: workingDirectory,
+                expectedGeneration: generation,
+                using: appState
+            )
+            statusMessage = String(
+                localized: "vfox.reinstall.completed",
+                defaultValue: "Reinstalled \(sdkSpec).",
+                table: "CoreViews"
+            )
+        } catch {
+            appState.errorCenter.present(error, context: "Reinstall vfox SDK (\(sdkSpec))")
+        }
+    }
+
+    func unuseGlobalVersion(plugin: String) async {
+        guard let appState, !isSwitchingVersion else { return }
+        guard !appState.hasActiveWriteTask else {
+            let busyTask =
+                appState.activeTask?.title ?? appState.activePlanExecution?.currentStepDescription ?? "Active task"
+            appState.errorCenter.present(
+                .engineBusy(engine: EngineKind.vfox.rawValue, activeTask: busyTask),
+                context: "Unset Global vfox Version (\(plugin))"
+            )
+            return
+        }
+
+        isSwitchingVersion = true
+        defer { isSwitchingVersion = false }
+
+        if appState.isUITestMode || appState.isPreviewMode {
+            showNewTerminalReminder = true
+            lastChangedSummary = String(
+                localized: "vfox.unuse.global_done",
+                defaultValue: "Unset global default for \(plugin).",
+                table: "CoreViews"
+            )
+            return
+        }
+
+        do {
+            try await appState.vfoxService.unuseGlobalVersion(plugin: plugin)
+            let generation = projectContextGeneration
+            let workingDirectory = selectedProjectURL?.path
+            try await refreshLocalMatrix(
+                workingDirectory: workingDirectory,
+                expectedGeneration: generation,
+                using: appState
+            )
+            showNewTerminalReminder = true
+            lastChangedSummary = String(
+                localized: "vfox.unuse.global_done",
+                defaultValue: "Unset global default for \(plugin).",
+                table: "CoreViews"
+            )
+        } catch {
+            appState.errorCenter.present(error, context: "vfox unuse -g \(plugin)")
+        }
+    }
+
+    func unuseProjectVersion(plugin: String) async {
+        guard let appState, let projectURL = selectedProjectURL, !isSwitchingVersion else { return }
+        guard !appState.hasActiveWriteTask else {
+            let busyTask =
+                appState.activeTask?.title ?? appState.activePlanExecution?.currentStepDescription ?? "Active task"
+            appState.errorCenter.present(
+                .engineBusy(engine: EngineKind.vfox.rawValue, activeTask: busyTask),
+                context: "Unset Project vfox Version (\(plugin))"
+            )
+            return
+        }
+
+        isSwitchingVersion = true
+        defer { isSwitchingVersion = false }
+
+        let projectName = projectURL.lastPathComponent
+        if appState.isUITestMode || appState.isPreviewMode {
+            showNewTerminalReminder = true
+            lastChangedSummary = String(
+                localized: "vfox.unuse.project_done",
+                defaultValue: "Removed \(plugin) binding from \(projectName)/.vfox.toml.",
+                table: "CoreViews"
+            )
+            return
+        }
+
+        do {
+            try await appState.vfoxService.unuseProjectVersion(plugin: plugin, projectDirectory: projectURL)
+            let generation = projectContextGeneration
+            let workingDirectory = selectedProjectURL?.path
+            try await refreshLocalMatrix(
+                workingDirectory: workingDirectory,
+                expectedGeneration: generation,
+                using: appState
+            )
+            showNewTerminalReminder = true
+            lastChangedSummary = String(
+                localized: "vfox.unuse.project_done",
+                defaultValue: "Removed \(plugin) binding from \(projectName)/.vfox.toml.",
+                table: "CoreViews"
+            )
+        } catch {
+            appState.errorCenter.present(error, context: "vfox unuse -p \(plugin)")
+        }
+    }
+
+    func updatePlugin(_ plugin: String) async {
+        guard let appState, !isUpdatingPlugins else { return }
+        guard !appState.hasActiveWriteTask else {
+            let busyTask =
+                appState.activeTask?.title ?? appState.activePlanExecution?.currentStepDescription ?? "Active task"
+            appState.errorCenter.present(
+                .engineBusy(engine: EngineKind.vfox.rawValue, activeTask: busyTask),
+                context: "Update vfox Plugin (\(plugin))"
+            )
+            return
+        }
+
+        isUpdatingPlugins = true
+        statusMessage = nil
+        defer { isUpdatingPlugins = false }
+
+        if appState.isUITestMode || appState.isPreviewMode {
+            statusMessage = String(
+                localized: "vfox.plugin.updated",
+                defaultValue: "Updated vfox plugin '\(plugin)'.",
+                table: "CoreViews"
+            )
+            return
+        }
+
+        do {
+            try await appState.vfoxService.updatePlugin(plugin)
+            let generation = projectContextGeneration
+            let workingDirectory = selectedProjectURL?.path
+            try await refreshLocalMatrix(
+                workingDirectory: workingDirectory,
+                expectedGeneration: generation,
+                using: appState
+            )
+            if selectedPluginName?.caseInsensitiveCompare(plugin) == .orderedSame {
+                loadVersionsIfInstalled(forceRefresh: true)
+            }
+            statusMessage = String(
+                localized: "vfox.plugin.updated",
+                defaultValue: "Updated vfox plugin '\(plugin)'.",
+                table: "CoreViews"
+            )
+        } catch {
+            appState.errorCenter.present(error, context: "Update vfox Plugin (\(plugin))")
+        }
+    }
+
+    func updateAllPlugins() async {
+        guard let appState, !isUpdatingPlugins else { return }
+        guard !appState.hasActiveWriteTask else {
+            let busyTask =
+                appState.activeTask?.title ?? appState.activePlanExecution?.currentStepDescription ?? "Active task"
+            appState.errorCenter.present(
+                .engineBusy(engine: EngineKind.vfox.rawValue, activeTask: busyTask),
+                context: "Update All vfox Plugins"
+            )
+            return
+        }
+
+        isUpdatingPlugins = true
+        statusMessage = nil
+        defer { isUpdatingPlugins = false }
+
+        if appState.isUITestMode || appState.isPreviewMode {
+            statusMessage = String(
+                localized: "vfox.plugin.updated_all",
+                defaultValue: "Updated all installed vfox plugins.",
+                table: "CoreViews"
+            )
+            return
+        }
+
+        do {
+            try await appState.vfoxService.updateAllPlugins()
+            let generation = projectContextGeneration
+            let workingDirectory = selectedProjectURL?.path
+            try await refreshLocalMatrix(
+                workingDirectory: workingDirectory,
+                expectedGeneration: generation,
+                using: appState
+            )
+            statusMessage = String(
+                localized: "vfox.plugin.updated_all",
+                defaultValue: "Updated all installed vfox plugins.",
+                table: "CoreViews"
+            )
+        } catch {
+            appState.errorCenter.present(error, context: "Update All vfox Plugins")
+        }
+    }
+
+    func requestRemovePlugin(_ row: VfoxPluginRowItem) {
+        pendingPluginRemoval = VfoxPendingPluginRemoval(
+            plugin: row.name,
+            installedVersionCount: row.localEntry?.installedVersions.count ?? 0
+        )
+    }
+
+    func removePlugin(_ plugin: String) async {
+        pendingPluginRemoval = nil
+        guard let appState, !isRemovingPlugin else { return }
+        guard !appState.hasActiveWriteTask else {
+            let busyTask =
+                appState.activeTask?.title ?? appState.activePlanExecution?.currentStepDescription ?? "Active task"
+            appState.errorCenter.present(
+                .engineBusy(engine: EngineKind.vfox.rawValue, activeTask: busyTask),
+                context: "Remove vfox Plugin (\(plugin))"
+            )
+            return
+        }
+
+        isRemovingPlugin = true
+        statusMessage = nil
+        defer { isRemovingPlugin = false }
+
+        if appState.isUITestMode || appState.isPreviewMode {
+            fixtureInstalledPlugins.remove(plugin.lowercased())
+            localMatrix = buildOfflineFixtureMatrix()
+            rebuildPluginRows()
+            if selectedPluginName?.caseInsensitiveCompare(plugin) == .orderedSame {
+                availableVersionsResult = nil
+            }
+            statusMessage = String(
+                localized: "vfox.plugin.removed",
+                defaultValue: "Removed vfox plugin '\(plugin)'.",
+                table: "CoreViews"
+            )
+            return
+        }
+
+        do {
+            try await appState.vfoxService.removePlugin(plugin)
+            let generation = projectContextGeneration
+            let workingDirectory = selectedProjectURL?.path
+            try await refreshLocalMatrix(
+                workingDirectory: workingDirectory,
+                expectedGeneration: generation,
+                using: appState
+            )
+            if selectedPluginName?.caseInsensitiveCompare(plugin) == .orderedSame {
+                versionsTask?.cancel()
+                availableVersionsResult = nil
+            }
+            statusMessage = String(
+                localized: "vfox.plugin.removed",
+                defaultValue: "Removed vfox plugin '\(plugin)'.",
+                table: "CoreViews"
+            )
+        } catch {
+            appState.errorCenter.present(error, context: "Remove vfox Plugin (\(plugin))")
+        }
+    }
+
+    func installProjectSDKs() async {
+        guard let appState, let projectURL = selectedProjectURL, !isSyncingProjectSDKs else { return }
+        guard !appState.hasActiveWriteTask else {
+            let busyTask =
+                appState.activeTask?.title ?? appState.activePlanExecution?.currentStepDescription ?? "Active task"
+            appState.errorCenter.present(
+                .engineBusy(engine: EngineKind.vfox.rawValue, activeTask: busyTask),
+                context: "Install Project SDKs"
+            )
+            return
+        }
+
+        isSyncingProjectSDKs = true
+        statusMessage = nil
+        defer { isSyncingProjectSDKs = false }
+
+        let projectName = projectURL.lastPathComponent
+        if appState.isUITestMode || appState.isPreviewMode {
+            showNewTerminalReminder = true
+            lastChangedSummary = String(
+                localized: "vfox.project.install_all_done",
+                defaultValue: "Installed SDKs declared in \(projectName)/.vfox.toml.",
+                table: "CoreViews"
+            )
+            return
+        }
+
+        appState.expandAndFocusTerminalDrawer()
+
+        do {
+            let result = try await appState.vfoxService.installProjectSDKs(
+                projectDirectory: projectURL,
+                interactiveRunner: appState.terminalRunner
+            )
+            if result.wasCancelled {
+                statusMessage = String(
+                    localized: "vfox.project.install_all_cancelled",
+                    defaultValue: "Project SDK installation was cancelled.",
+                    table: "CoreViews"
+                )
+                return
+            }
+
+            let generation = projectContextGeneration
+            let workingDirectory = selectedProjectURL?.path
+            try await refreshLocalMatrix(
+                workingDirectory: workingDirectory,
+                expectedGeneration: generation,
+                using: appState
+            )
+            showNewTerminalReminder = true
+            lastChangedSummary = String(
+                localized: "vfox.project.install_all_done",
+                defaultValue: "Installed SDKs declared in \(projectName)/.vfox.toml.",
+                table: "CoreViews"
+            )
+        } catch {
+            appState.errorCenter.present(error, context: "Install Project SDKs (\(projectName))")
         }
     }
 

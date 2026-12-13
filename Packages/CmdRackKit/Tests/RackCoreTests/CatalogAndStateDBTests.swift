@@ -157,6 +157,11 @@ struct CatalogAndStateDBTests {
         }
         try writerManager.closeAll()
 
+        // Read-only client opening a mismatched catalog.db degrades cleanly with isCatalogReady == false.
+        let mismatchedReadOnly = try DatabaseManager(paths: paths, readonly: true)
+        #expect(!mismatchedReadOnly.isCatalogReady)
+        try mismatchedReadOnly.closeAll()
+
         // 2. Re-opening triggers automatic in-transaction rebuild when user_version != currentCatalogSchemaVersion.
         let upgradedManager = try DatabaseManager(paths: paths, readonly: false)
         defer { try? upgradedManager.closeAll() }

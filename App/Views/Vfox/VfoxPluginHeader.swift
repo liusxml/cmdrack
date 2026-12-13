@@ -8,8 +8,11 @@ struct VfoxPluginHeader: View {
     @Environment(\.openURL) private var openURL
 
     let pluginRow: VfoxPluginRowItem
+    let isBusy: Bool
     let onVerifyInTerminal: () -> Void
     let onRefreshVersions: () -> Void
+    let onUpdatePlugin: () -> Void
+    let onRemovePlugin: () -> Void
     let onCopyPluginName: () -> Void
 
     var body: some View {
@@ -97,8 +100,31 @@ struct VfoxPluginHeader: View {
                             )
                         }
 
-                        // Reserved slot (Phase 6 / v0.1.5): `Update Plugin`, `Remove Plugin…`.
-                        // Reserved slot (v0.2): `Link Local SDK…`.
+                        Button(action: onUpdatePlugin) {
+                            Label(
+                                String(
+                                    localized: "vfox.action.update_plugin",
+                                    defaultValue: "Update Plugin",
+                                    table: "CoreViews"
+                                ),
+                                systemImage: "arrow.triangle.2.circlepath.circle"
+                            )
+                        }
+                        .disabled(isBusy)
+
+                        Divider()
+
+                        Button(role: .destructive, action: onRemovePlugin) {
+                            Label(
+                                String(
+                                    localized: "vfox.action.remove_plugin",
+                                    defaultValue: "Remove Plugin…",
+                                    table: "CoreViews"
+                                ),
+                                systemImage: "trash"
+                            )
+                        }
+                        .disabled(isBusy)
 
                         Divider()
 

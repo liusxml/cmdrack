@@ -142,15 +142,18 @@ final class BrewStore {
     private(set) var sanitizedSelectedDetailHomepage: String?
     private(set) var isLoadingDetail = false
     private(set) var detailErrorMessage: String?
+    private(set) var selectedRequiredBy: [String] = []
+    private(set) var isLoadingRequiredBy = false
     private(set) var queryGuardrail: OwnershipClassification?
     private(set) var selectedGuardrail: OwnershipClassification?
 
-    // MARK: - Catalog Sync & Mutation Sheet State
+    // MARK: - Catalog Sync, Pinning, Maintenance & Mutation Sheet State
 
     private(set) var isSyncingCatalog = false
     private(set) var syncStatusMessage: String?
     private(set) var isPlanningMutation = false
     private(set) var isExecutingMutation = false
+    private(set) var isPinningPackage = false
     var presentedPlan: PresentedBrewMutationPlan? {
         didSet {
             if let dryRunOutput = presentedPlan?.plan.dryRunOutput, !dryRunOutput.isEmpty {
@@ -164,6 +167,18 @@ final class BrewStore {
         }
     }
     private(set) var sanitizedPresentedPlanDryRunOutput = ""
+
+    // MARK: - Maintenance Sheet State (`brew cleanup` / `brew autoremove`)
+
+    var isMaintenanceSheetPresented = false
+    var maintenanceRunAutoremove = true
+    var maintenanceRunCleanup = true
+    var maintenanceScrubCache = false
+    private(set) var maintenancePreview: BrewMaintenancePreview?
+    private(set) var sanitizedMaintenancePreviewOutput = ""
+    private(set) var isLoadingMaintenancePreview = false
+    private(set) var isRunningMaintenance = false
+    private(set) var maintenanceErrorMessage: String?
 
     // MARK: - Non-Proxy brew.env Settings Sheet State
 
@@ -183,11 +198,14 @@ final class BrewStore {
     @ObservationIgnored private var eventTask: Task<Void, Never>?
     @ObservationIgnored private var searchDebounceTask: Task<Void, Never>?
     @ObservationIgnored private var detailLoadTask: Task<Void, Never>?
+    @ObservationIgnored private var requiredByLoadTask: Task<Void, Never>?
+    @ObservationIgnored private var maintenancePreviewTask: Task<Void, Never>?
     @ObservationIgnored private var hasStarted = false
     @ObservationIgnored private var needsRefresh = false
     @ObservationIgnored private var isApplyingNavigationIntent = false
     @ObservationIgnored private var pendingSelectedToken: String?
     @ObservationIgnored private var planGeneration: UInt64 = 0
+    @ObservationIgnored private var maintenancePreviewGeneration: UInt64 = 0
 
     // MARK: - Derived Properties
 
@@ -268,6 +286,12 @@ final class BrewStore {
 
     // MARK: - Lifecycle & Cross-Module Navigation
 
+    func bindAppStateIfNeeded(_ appState: AppState) {
+        if self.appState == nil {
+            self.appState = appState
+        }
+    }
+
     func applyNavigationIntent(
         filter: BrewFilterCategory?,
         query: String?,
@@ -339,6 +363,8 @@ final class BrewStore {
         selectedDetail = nil
         isLoadingDetail = false
         detailErrorMessage = nil
+        selectedRequiredBy = []
+        isLoadingRequiredBy = false
         queryGuardrail = nil
         selectedGuardrail = nil
         isSearching = false
@@ -351,7 +377,17 @@ final class BrewStore {
         lastSearchDurationMS = nil
         recoverableErrorMessage = nil
         syncStatusMessage = nil
+        isPinningPackage = false
         presentedPlan = nil
+        isMaintenanceSheetPresented = false
+        maintenanceRunAutoremove = true
+        maintenanceRunCleanup = true
+        maintenanceScrubCache = false
+        maintenancePreview = nil
+        sanitizedMaintenancePreviewOutput = ""
+        isLoadingMaintenancePreview = false
+        isRunningMaintenance = false
+        maintenanceErrorMessage = nil
         isEnvSettingsPresented = false
         envSettingsStatusMessage = nil
         envSettingsValidationError = nil
@@ -361,13 +397,19 @@ final class BrewStore {
 
     func stop() {
         planGeneration &+= 1
+        maintenancePreviewGeneration &+= 1
         isPlanningMutation = false
+        isLoadingMaintenancePreview = false
         eventTask?.cancel()
         eventTask = nil
         searchDebounceTask?.cancel()
         searchDebounceTask = nil
         detailLoadTask?.cancel()
         detailLoadTask = nil
+        requiredByLoadTask?.cancel()
+        requiredByLoadTask = nil
+        maintenancePreviewTask?.cancel()
+        maintenancePreviewTask = nil
     }
 
     func refreshAll() async {
@@ -507,7 +549,10 @@ final class BrewStore {
 
     private func handleSelectionChanged() {
         detailLoadTask?.cancel()
+        requiredByLoadTask?.cancel()
         detailErrorMessage = nil
+        selectedRequiredBy = []
+        isLoadingRequiredBy = false
 
         guard let result = selectedResult else {
             selectedDetail = nil
@@ -534,6 +579,9 @@ final class BrewStore {
 
     func loadDetail(for result: BrewSearchResult) {
         detailLoadTask?.cancel()
+        requiredByLoadTask?.cancel()
+        selectedRequiredBy = []
+        isLoadingRequiredBy = false
         guard let appState else { return }
 
         let targetID = result.id
@@ -541,6 +589,9 @@ final class BrewStore {
             isLoadingDetail = false
             detailErrorMessage = nil
             selectedDetail = makeOfflineDetail(for: result, appState: appState)
+            if result.record.kind == .formula && result.isInstalled && result.record.token == "jq" {
+                selectedRequiredBy = []
+            }
             return
         }
 
@@ -563,6 +614,23 @@ final class BrewStore {
                 self.isLoadingDetail = false
                 self.detailErrorMessage = CredentialRedactor.redact(error.localizedDescription)
             }
+        }
+
+        if result.record.kind == .formula && result.isInstalled {
+            loadRequiredBy(for: result, targetID: targetID, appState: appState)
+        }
+    }
+
+    private func loadRequiredBy(for result: BrewSearchResult, targetID: String, appState: AppState) {
+        requiredByLoadTask?.cancel()
+        isLoadingRequiredBy = true
+        let token = result.record.token
+        requiredByLoadTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            let dependents = (try? await appState.brewService.usesInstalled(formula: token)) ?? []
+            guard !Task.isCancelled, self.selectedResultID == targetID else { return }
+            self.selectedRequiredBy = dependents
+            self.isLoadingRequiredBy = false
         }
     }
 
@@ -599,6 +667,12 @@ final class BrewStore {
             tap: result.record.tap,
             installedVersions: installedVersions,
             outdated: result.outdated,
+            pinned: result.pinned || installed?.pinned == true,
+            pinnedVersion: result.pinnedVersion ?? installed?.pinnedVersion,
+            installedOnRequest: result.installedOnRequest ?? installed?.installedOnRequest,
+            hasService: result.hasService || installed?.hasService == true,
+            kegOnly: result.kegOnly || installed?.kegOnly == true,
+            autoUpdates: result.autoUpdates || installed?.autoUpdates == true,
             dependencies: [],
             caveats: sampleCaveats,
             appPaths: installed?.appPaths ?? [],
@@ -737,6 +811,289 @@ final class BrewStore {
         }
     }
 
+    func prepareUpgradeAllPlan() async {
+        guard let appState, !isPlanningMutation else { return }
+
+        planGeneration &+= 1
+        let generation = planGeneration
+        isPlanningMutation = true
+        recoverableErrorMessage = nil
+        defer {
+            if generation == planGeneration {
+                isPlanningMutation = false
+            }
+        }
+
+        if appState.isUITestMode || appState.isPreviewMode {
+            let offlinePlan = buildOfflineDryRunPlan(
+                action: .upgradeAll,
+                kind: .formula,
+                target: "all",
+                bypassRuntimeGuardrail: false,
+                appState: appState
+            )
+            guard generation == planGeneration, !Task.isCancelled else { return }
+            presentedPlan = PresentedBrewMutationPlan(plan: offlinePlan)
+            return
+        }
+
+        do {
+            let plan = try await appState.brewService.planUpgradeAll()
+            guard generation == planGeneration, !Task.isCancelled else { return }
+            presentedPlan = PresentedBrewMutationPlan(plan: plan)
+        } catch {
+            guard generation == planGeneration, !Task.isCancelled else { return }
+            appState.errorCenter.present(
+                error,
+                context: "Homebrew Upgrade All Preview",
+                retryAction: { [weak self] in
+                    await self?.prepareUpgradeAllPlan()
+                }
+            )
+        }
+    }
+
+    func prepareUpgradeVulnerablePlan(minSeverity: String? = "high") async {
+        guard let appState, !isPlanningMutation else { return }
+
+        planGeneration &+= 1
+        let generation = planGeneration
+        isPlanningMutation = true
+        recoverableErrorMessage = nil
+        defer {
+            if generation == planGeneration {
+                isPlanningMutation = false
+            }
+        }
+
+        if appState.isUITestMode || appState.isPreviewMode {
+            let offlinePlan = buildOfflineDryRunPlan(
+                action: .upgradeVulnerable,
+                kind: .formula,
+                target: "vulnerable",
+                bypassRuntimeGuardrail: false,
+                appState: appState
+            )
+            guard generation == planGeneration, !Task.isCancelled else { return }
+            presentedPlan = PresentedBrewMutationPlan(plan: offlinePlan)
+            return
+        }
+
+        do {
+            let plan = try await appState.brewService.planUpgradeVulnerable(minSeverity: minSeverity)
+            guard generation == planGeneration, !Task.isCancelled else { return }
+            presentedPlan = PresentedBrewMutationPlan(plan: plan)
+        } catch {
+            guard generation == planGeneration, !Task.isCancelled else { return }
+            appState.errorCenter.present(
+                error,
+                context: "Homebrew Security Upgrade Preview",
+                retryAction: { [weak self] in
+                    await self?.prepareUpgradeVulnerablePlan(minSeverity: minSeverity)
+                }
+            )
+        }
+    }
+
+    func togglePin(kind: PackageKind, target: String, currentlyPinned: Bool) async {
+        guard let appState, !isPinningPackage, !isExecutingMutation else { return }
+
+        guard !appState.hasActiveWriteTask else {
+            let busyTask =
+                appState.activeTask?.title ?? appState.activePlanExecution?.currentStepDescription ?? "Active task"
+            appState.errorCenter.present(
+                .engineBusy(engine: EngineKind.brew.rawValue, activeTask: busyTask),
+                context: currentlyPinned ? "Unpin Homebrew Package" : "Pin Homebrew Package"
+            )
+            return
+        }
+
+        isPinningPackage = true
+        syncStatusMessage = nil
+        defer { isPinningPackage = false }
+
+        if appState.isUITestMode || appState.isPreviewMode {
+            syncStatusMessage =
+                currentlyPinned
+                ? String(
+                    localized: "brew.pin.unpinned_status",
+                    defaultValue: "Unpinned '\(target)'.",
+                    table: "CoreViews"
+                )
+                : String(
+                    localized: "brew.pin.pinned_status",
+                    defaultValue: "Pinned '\(target)'. It will be skipped by brew upgrade.",
+                    table: "CoreViews"
+                )
+            return
+        }
+
+        do {
+            if currentlyPinned {
+                try await appState.brewService.unpin(target: target, kind: kind)
+                syncStatusMessage = String(
+                    localized: "brew.pin.unpinned_status",
+                    defaultValue: "Unpinned '\(target)'.",
+                    table: "CoreViews"
+                )
+            } else {
+                try await appState.brewService.pin(target: target, kind: kind)
+                syncStatusMessage = String(
+                    localized: "brew.pin.pinned_status",
+                    defaultValue: "Pinned '\(target)'. It will be skipped by brew upgrade.",
+                    table: "CoreViews"
+                )
+            }
+            refreshMetadataCounts()
+            executeSearchImmediately()
+            if let current = selectedResult {
+                loadDetail(for: current)
+            }
+        } catch {
+            appState.errorCenter.present(
+                error,
+                context: currentlyPinned ? "Unpin Homebrew Package" : "Pin Homebrew Package"
+            )
+        }
+    }
+
+    // MARK: - Homebrew Maintenance Sheet (`brew autoremove` / `brew cleanup`)
+
+    func openMaintenanceSheet() {
+        maintenanceRunAutoremove = true
+        maintenanceRunCleanup = true
+        maintenanceScrubCache = false
+        maintenanceErrorMessage = nil
+        isMaintenanceSheetPresented = true
+        scheduleMaintenancePreviewReload()
+    }
+
+    func scheduleMaintenancePreviewReload() {
+        maintenancePreviewTask?.cancel()
+        maintenancePreviewTask = Task { @MainActor [weak self] in
+            await self?.loadMaintenancePreview()
+        }
+    }
+
+    func loadMaintenancePreview() async {
+        guard let appState else { return }
+
+        maintenancePreviewGeneration &+= 1
+        let generation = maintenancePreviewGeneration
+        isLoadingMaintenancePreview = true
+        maintenanceErrorMessage = nil
+        let scrub = maintenanceScrubCache
+
+        defer {
+            if generation == maintenancePreviewGeneration {
+                isLoadingMaintenancePreview = false
+            }
+        }
+
+        if appState.isUITestMode || appState.isPreviewMode {
+            let samplePreview = BrewMaintenancePreview(
+                cleanupOutput: scrub
+                    ? "Would remove: ~/Library/Caches/Homebrew/downloads/jq--1.7.1.tar.gz (1.8MB)\nWould remove: /opt/homebrew/Cellar/jq/1.7.0 (1.2MB)"
+                    : "Would remove: /opt/homebrew/Cellar/jq/1.7.0 (1.2MB)",
+                cleanupEntries: scrub
+                    ? [
+                        "~/Library/Caches/Homebrew/downloads/jq--1.7.1.tar.gz (1.8MB)",
+                        "/opt/homebrew/Cellar/jq/1.7.0 (1.2MB)",
+                    ]
+                    : ["/opt/homebrew/Cellar/jq/1.7.0 (1.2MB)"],
+                autoremoveOutput: "Would autoremove 1 unneeded formula:\noniguruma",
+                autoremovePackages: ["oniguruma"],
+                scrubEnabled: scrub
+            )
+            guard generation == maintenancePreviewGeneration, !Task.isCancelled else { return }
+            maintenancePreview = samplePreview
+            sanitizedMaintenancePreviewOutput = Self.formatMaintenancePreviewOutput(samplePreview)
+            return
+        }
+
+        do {
+            let preview = try await appState.brewService.previewMaintenance(scrub: scrub)
+            guard generation == maintenancePreviewGeneration, !Task.isCancelled else { return }
+            maintenancePreview = preview
+            sanitizedMaintenancePreviewOutput = Self.formatMaintenancePreviewOutput(preview)
+        } catch {
+            guard generation == maintenancePreviewGeneration, !Task.isCancelled else { return }
+            maintenanceErrorMessage = CredentialRedactor.redact(error.localizedDescription())
+        }
+    }
+
+    func runSelectedMaintenance() {
+        guard let appState, !isRunningMaintenance, maintenanceRunAutoremove || maintenanceRunCleanup else { return }
+
+        guard !appState.hasActiveWriteTask else {
+            let busyTask =
+                appState.activeTask?.title ?? appState.activePlanExecution?.currentStepDescription ?? "Active task"
+            appState.errorCenter.present(
+                .engineBusy(engine: EngineKind.brew.rawValue, activeTask: busyTask),
+                context: "Run Homebrew Maintenance"
+            )
+            return
+        }
+
+        let shouldAutoremove = maintenanceRunAutoremove
+        let shouldCleanup = maintenanceRunCleanup
+        let shouldScrub = maintenanceScrubCache
+
+        isMaintenanceSheetPresented = false
+
+        if appState.isUITestMode || appState.isPreviewMode {
+            syncStatusMessage = String(
+                localized: "brew.maintenance.completed",
+                defaultValue: "Homebrew maintenance completed.",
+                table: "CoreViews"
+            )
+            return
+        }
+
+        appState.expandAndFocusTerminalDrawer()
+        isRunningMaintenance = true
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.isRunningMaintenance = false }
+
+            do throws(RackError) {
+                let result = try await appState.brewService.runMaintenance(
+                    cleanup: shouldCleanup,
+                    autoremove: shouldAutoremove,
+                    scrub: shouldScrub,
+                    interactiveRunner: appState.terminalRunner
+                )
+                guard !result.wasCancelled else { return }
+                self.refreshMetadataCounts()
+                self.executeSearchImmediately()
+                if let current = self.selectedResult {
+                    self.loadDetail(for: current)
+                }
+                self.syncStatusMessage = String(
+                    localized: "brew.maintenance.completed",
+                    defaultValue: "Homebrew maintenance completed.",
+                    table: "CoreViews"
+                )
+            } catch {
+                appState.errorCenter.present(error, context: "Run Homebrew Maintenance")
+            }
+        }
+    }
+
+    private static func formatMaintenancePreviewOutput(_ preview: BrewMaintenancePreview) -> String {
+        var sections: [String] = []
+        let autoremoveTrimmed = preview.autoremoveOutput.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !autoremoveTrimmed.isEmpty {
+            sections.append("# brew autoremove -n\n\(autoremoveTrimmed)")
+        }
+        let cleanupTrimmed = preview.cleanupOutput.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanupTrimmed.isEmpty {
+            let header = preview.scrubEnabled ? "# brew cleanup -n -s" : "# brew cleanup -n"
+            sections.append("\(header)\n\(cleanupTrimmed)")
+        }
+        return sanitizeMultilineUntrustedText(sections.joined(separator: "\n\n"), maxLength: 4_000)
+    }
+
     func executePresentedPlan() {
         guard let appState, let presented = presentedPlan, !isExecutingMutation else { return }
         let plan = presented.plan
@@ -865,12 +1222,22 @@ final class BrewStore {
     }
 
     func cliCommand(for result: BrewSearchResult, action: BrewMutationAction) -> String {
-        var parts = ["brew", action.rawValue]
-        if result.record.kind == .cask {
-            parts.append("--cask")
+        switch action {
+        case .upgradeAll:
+            return "brew upgrade"
+        case .upgradeVulnerable:
+            return "brew upgrade --vulnerable"
+        case .reinstall:
+            let kindFlag = result.record.kind == .cask ? "--cask" : "--formula"
+            return "brew reinstall \(kindFlag) \(result.record.token)"
+        case .install, .upgrade, .uninstall:
+            var parts = ["brew", action.rawValue]
+            if result.record.kind == .cask {
+                parts.append("--cask")
+            }
+            parts.append(result.record.token)
+            return parts.joined(separator: " ")
         }
-        parts.append(result.record.token)
-        return parts.joined(separator: " ")
     }
 
     func copyPrimaryCLICommand(for result: BrewSearchResult) {
@@ -1031,6 +1398,49 @@ final class BrewStore {
         bypassRuntimeGuardrail: Bool,
         appState: AppState
     ) -> BrewMutationPlan {
+        switch action {
+        case .upgradeAll:
+            return BrewMutationPlan(
+                action: .upgradeAll,
+                kind: .formula,
+                target: "all",
+                arguments: ["upgrade"],
+                dryRunOutput: "Would upgrade all outdated Homebrew Formulae and Casks.",
+                affectedPackages: ["jq"],
+                requiresElevation: false,
+                elevationReasons: []
+            )
+        case .upgradeVulnerable:
+            return BrewMutationPlan(
+                action: .upgradeVulnerable,
+                kind: .formula,
+                target: "vulnerable",
+                arguments: ["upgrade", "--vulnerable", "--severity=high"],
+                dryRunOutput: "Would upgrade vulnerable Formulae with available security fixes.",
+                affectedPackages: ["openssl@3"],
+                requiresElevation: false,
+                elevationReasons: []
+            )
+        case .reinstall:
+            let record = try? appState.catalogStore.catalogRecord(kind: kind, token: target)
+            let hasPkg = record?.hasPkgArtifact ?? false
+            let elevationReasons = hasPkg ? ["cask_pkg_artifact"] : []
+            let kindFlag = kind == .cask ? "--cask" : "--formula"
+            return BrewMutationPlan(
+                action: .reinstall,
+                kind: kind,
+                target: target,
+                arguments: ["reinstall", kindFlag, target],
+                dryRunOutput:
+                    "Note: `brew reinstall` does not provide a `--dry-run` mode.\nCommand: brew reinstall \(kindFlag) \(target)",
+                affectedPackages: [target],
+                requiresElevation: !elevationReasons.isEmpty,
+                elevationReasons: elevationReasons
+            )
+        case .install, .upgrade, .uninstall:
+            break
+        }
+
         var args = [action.rawValue]
         if kind == .cask {
             args.append("--cask")

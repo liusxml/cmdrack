@@ -277,7 +277,9 @@ public struct CatalogStore: Sendable {
                         c.id, c.kind, c.token, c.full_name, c.display_name,
                         c.aliases_text, c.oldnames_text, c.desc, c.version, c.tap,
                         c.runtime_owner, c.has_pkg_artifact, c.deprecated, c.disabled,
-                        i.installed_version, i.outdated
+                        i.installed_version, i.outdated,
+                        i.pinned, i.pinned_version, i.installed_on_request,
+                        i.has_service, i.keg_only, i.auto_updates
                     FROM brew_catalog c
                     \(joinSQL)
                     WHERE (
@@ -394,6 +396,8 @@ public struct CatalogStore: Sendable {
                     c.aliases_text, c.oldnames_text, c.desc, c.version, c.tap,
                     c.runtime_owner, c.has_pkg_artifact, c.deprecated, c.disabled,
                     i.installed_version, i.outdated,
+                    i.pinned, i.pinned_version, i.installed_on_request,
+                    i.has_service, i.keg_only, i.auto_updates,
                     brew_catalog_fts.rank AS rank_score
                 FROM brew_catalog_fts
                 JOIN brew_catalog c ON c.rowid_id = brew_catalog_fts.rowid
@@ -442,6 +446,8 @@ public struct CatalogStore: Sendable {
                         c.aliases_text, c.oldnames_text, c.desc, c.version, c.tap,
                         c.runtime_owner, c.has_pkg_artifact, c.deprecated, c.disabled,
                         i.installed_version, i.outdated,
+                        i.pinned, i.pinned_version, i.installed_on_request,
+                        i.has_service, i.keg_only, i.auto_updates,
                         matched.rank_score
                     FROM matched
                     JOIN brew_catalog c ON c.rowid_id = matched.rowid
@@ -469,6 +475,8 @@ public struct CatalogStore: Sendable {
                         c.aliases_text, c.oldnames_text, c.desc, c.version, c.tap,
                         c.runtime_owner, c.has_pkg_artifact, c.deprecated, c.disabled,
                         i.installed_version, i.outdated,
+                        i.pinned, i.pinned_version, i.installed_on_request,
+                        i.has_service, i.keg_only, i.auto_updates,
                         brew_catalog_fts.rank AS rank_score
                     FROM brew_catalog_fts
                     JOIN brew_catalog c ON c.rowid_id = brew_catalog_fts.rowid
@@ -516,7 +524,10 @@ public struct CatalogStore: Sendable {
         let cursor = try Row.fetchCursor(
             db,
             sql: """
-                SELECT i.kind, i.token, i.tap, i.installed_version, i.outdated
+                SELECT
+                    i.kind, i.token, i.tap, i.installed_version, i.outdated,
+                    i.pinned, i.pinned_version, i.installed_on_request,
+                    i.has_service, i.keg_only, i.auto_updates
                 FROM installed_inventory i
                 LEFT JOIN brew_catalog c ON c.id = i.id
                 WHERE \(whereSQL)
@@ -533,6 +544,13 @@ public struct CatalogStore: Sendable {
             let tap: String = row[2]
             let installedVersion: String = row[3]
             let outdated = (row[4] as Int) != 0
+            let pinned = (row[5] as Int) != 0
+            let pinnedVersion: String? = row[6]
+            let installedOnRequestInt: Int? = row[7]
+            let installedOnRequest: Bool? = installedOnRequestInt.map { $0 != 0 }
+            let hasService = (row[8] as Int) != 0
+            let kegOnly = (row[9] as Int) != 0
+            let autoUpdates = (row[10] as Int) != 0
             let record = BrewCatalogRecord(
                 kind: itemKind,
                 token: token,
@@ -557,6 +575,12 @@ public struct CatalogStore: Sendable {
                 record: record,
                 installedVersion: installedVersion,
                 outdated: outdated,
+                pinned: pinned,
+                pinnedVersion: pinnedVersion,
+                installedOnRequest: installedOnRequest,
+                hasService: hasService,
+                kegOnly: kegOnly,
+                autoUpdates: autoUpdates,
                 rankTier: rankTier,
                 score: score
             )
@@ -604,9 +628,12 @@ public struct CatalogStore: Sendable {
             let statement = try db.makeStatement(
                 sql: """
                     INSERT OR REPLACE INTO installed_inventory (
-                        id, kind, token, tap, installed_version, outdated, app_paths_json, updated_at
+                        id, kind, token, tap, installed_version, outdated,
+                        pinned, pinned_version, installed_on_request,
+                        has_service, keg_only, auto_updates,
+                        app_paths_json, updated_at
                     )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """
             )
             for (record, appPathsJSON) in zip(records, encodedAppPaths) {
@@ -618,6 +645,12 @@ public struct CatalogStore: Sendable {
                         record.tap,
                         record.installedVersion,
                         record.outdated ? 1 : 0,
+                        record.pinned ? 1 : 0,
+                        record.pinnedVersion,
+                        record.installedOnRequest.map { $0 ? 1 : 0 },
+                        record.hasService ? 1 : 0,
+                        record.kegOnly ? 1 : 0,
+                        record.autoUpdates ? 1 : 0,
                         appPathsJSON,
                         record.updatedAt.timeIntervalSince1970,
                     ]
@@ -644,7 +677,11 @@ public struct CatalogStore: Sendable {
             let rows = try Row.fetchAll(
                 db,
                 sql: """
-                    SELECT id, kind, token, tap, installed_version, outdated, app_paths_json, updated_at
+                    SELECT
+                        id, kind, token, tap, installed_version, outdated,
+                        pinned, pinned_version, installed_on_request,
+                        has_service, keg_only, auto_updates,
+                        app_paths_json, updated_at
                     FROM installed_inventory
                     \(whereSQL)
                     ORDER BY token COLLATE NOCASE ASC
@@ -680,7 +717,9 @@ public struct CatalogStore: Sendable {
                         c.aliases_text, c.oldnames_text, c.desc, c.version, c.tap,
                         c.runtime_owner, c.has_pkg_artifact, c.deprecated, c.disabled,
                         i.kind AS inv_kind, i.token AS inv_token, i.tap AS inv_tap,
-                        i.installed_version, i.outdated
+                        i.installed_version, i.outdated,
+                        i.pinned, i.pinned_version, i.installed_on_request,
+                        i.has_service, i.keg_only, i.auto_updates
                     FROM installed_inventory i
                     LEFT JOIN brew_catalog c ON c.id = i.id
                     \(whereSQL)
@@ -691,6 +730,13 @@ public struct CatalogStore: Sendable {
             return rows.map { row in
                 let installedVersion: String = row[17]
                 let outdated = (row[18] as Int) != 0
+                let pinned = (row[19] as Int) != 0
+                let pinnedVersion: String? = row[20]
+                let installedOnRequestInt: Int? = row[21]
+                let installedOnRequest: Bool? = installedOnRequestInt.map { $0 != 0 }
+                let hasService = (row[22] as Int) != 0
+                let kegOnly = (row[23] as Int) != 0
+                let autoUpdates = (row[24] as Int) != 0
                 let catalogID: String? = row[0]
                 let record: BrewCatalogRecord
                 if catalogID != nil {
@@ -713,6 +759,12 @@ public struct CatalogStore: Sendable {
                     record: record,
                     installedVersion: installedVersion,
                     outdated: outdated,
+                    pinned: pinned,
+                    pinnedVersion: pinnedVersion,
+                    installedOnRequest: installedOnRequest,
+                    hasService: hasService,
+                    kegOnly: kegOnly,
+                    autoUpdates: autoUpdates,
                     rankTier: 0,
                     score: 0
                 )
@@ -727,7 +779,11 @@ public struct CatalogStore: Sendable {
                 let row = try Row.fetchOne(
                     db,
                     sql: """
-                        SELECT id, kind, token, tap, installed_version, outdated, app_paths_json, updated_at
+                        SELECT
+                            id, kind, token, tap, installed_version, outdated,
+                            pinned, pinned_version, installed_on_request,
+                            has_service, keg_only, auto_updates,
+                            app_paths_json, updated_at
                         FROM installed_inventory
                         WHERE id = ?
                         """,
@@ -1082,7 +1138,18 @@ public struct CatalogStore: Sendable {
         let installedVersion: String? = row[14]
         let outdatedInt: Int? = row[15]
         let outdated = (outdatedInt ?? 0) != 0
-        let bm25Score: Double = hasRankScore ? row[16] : 0.0
+        let pinnedInt: Int? = row[16]
+        let pinned = (pinnedInt ?? 0) != 0
+        let pinnedVersion: String? = row[17]
+        let installedOnRequestInt: Int? = row[18]
+        let installedOnRequest: Bool? = installedOnRequestInt.map { $0 != 0 }
+        let hasServiceInt: Int? = row[19]
+        let hasService = (hasServiceInt ?? 0) != 0
+        let kegOnlyInt: Int? = row[20]
+        let kegOnly = (kegOnlyInt ?? 0) != 0
+        let autoUpdatesInt: Int? = row[21]
+        let autoUpdates = (autoUpdatesInt ?? 0) != 0
+        let bm25Score: Double = hasRankScore ? row[22] : 0.0
 
         let tokenLower = record.token.lowercased()
         let fullNameLower = record.fullName.lowercased()
@@ -1109,6 +1176,12 @@ public struct CatalogStore: Sendable {
             record: record,
             installedVersion: installedVersion,
             outdated: outdated,
+            pinned: pinned,
+            pinnedVersion: pinnedVersion,
+            installedOnRequest: installedOnRequest,
+            hasService: hasService,
+            kegOnly: kegOnly,
+            autoUpdates: autoUpdates,
             rankTier: rankTier,
             score: score
         )
@@ -1191,12 +1264,19 @@ public struct CatalogStore: Sendable {
                 detail: error.localizedDescription
             )
         }
+        let installedOnRequestInt: Int? = row["installed_on_request"]
         return InstalledInventoryRecord(
             kind: kind,
             token: row["token"],
             tap: row["tap"],
             installedVersion: row["installed_version"],
             outdated: (row["outdated"] as Int) != 0,
+            pinned: (row["pinned"] as Int) != 0,
+            pinnedVersion: row["pinned_version"],
+            installedOnRequest: installedOnRequestInt.map { $0 != 0 },
+            hasService: (row["has_service"] as Int) != 0,
+            kegOnly: (row["keg_only"] as Int) != 0,
+            autoUpdates: (row["auto_updates"] as Int) != 0,
             appPaths: appPaths,
             updatedAt: Date(timeIntervalSince1970: row["updated_at"])
         )

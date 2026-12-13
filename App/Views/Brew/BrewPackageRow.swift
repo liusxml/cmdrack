@@ -13,7 +13,9 @@ struct BrewPackageRow: View {
     let resolvedHomepageURL: URL?
     let isSelected: Bool
     let isBusy: Bool
+    let isPinning: Bool
     let onPlanMutation: (BrewMutationAction) -> Void
+    let onTogglePin: () -> Void
     let onCopyPrimaryCLI: () -> Void
     let onCopyUninstallCLI: () -> Void
     let onCopyPackageName: () -> Void
@@ -63,6 +65,26 @@ struct BrewPackageRow: View {
                                 String(
                                     localized: "brew.badge.pkg_elevation_help",
                                     defaultValue: "Contains .pkg installer (administrator authentication required)",
+                                    table: "CoreViews"
+                                )
+                            )
+                    }
+
+                    if item.pinned {
+                        Image(systemName: "pin.fill")
+                            .font(.caption2)
+                            .foregroundStyle(isActiveSelection ? .white : .secondary)
+                            .help(
+                                String(
+                                    localized: "brew.badge.pinned_help",
+                                    defaultValue: "Pinned (skipped during Homebrew upgrades)",
+                                    table: "CoreViews"
+                                )
+                            )
+                            .accessibilityLabel(
+                                String(
+                                    localized: "brew.badge.pinned_help",
+                                    defaultValue: "Pinned (skipped during Homebrew upgrades)",
                                     table: "CoreViews"
                                 )
                             )
@@ -161,6 +183,28 @@ struct BrewPackageRow: View {
                 .disabled(isBusy)
             }
 
+            Button {
+                onPlanMutation(.reinstall)
+            } label: {
+                Label(
+                    String(localized: "brew.action.reinstall", defaultValue: "Reinstall…", table: "CoreViews"),
+                    systemImage: "arrow.clockwise"
+                )
+            }
+            .disabled(isBusy)
+
+            Button(action: onTogglePin) {
+                Label(
+                    item.pinned
+                        ? String(localized: "brew.action.unpin", defaultValue: "Unpin", table: "CoreViews")
+                        : String(localized: "brew.action.pin", defaultValue: "Pin", table: "CoreViews"),
+                    systemImage: item.pinned ? "pin.slash" : "pin"
+                )
+            }
+            .disabled(isBusy || isPinning)
+
+            Divider()
+
             Button(role: .destructive) {
                 onPlanMutation(.uninstall)
             } label: {
@@ -171,8 +215,6 @@ struct BrewPackageRow: View {
             }
             .disabled(isBusy)
         }
-
-        // Reserved slot (Phase 6 / v0.1.5): `Reinstall…` and `Pin` / `Unpin`.
 
         Divider()
 

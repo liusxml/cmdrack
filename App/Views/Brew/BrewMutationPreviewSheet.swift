@@ -15,6 +15,28 @@ struct BrewMutationPreviewSheet: View {
 
     private var plan: BrewMutationPlan { presentedPlan.plan }
 
+    private var planSubtitle: String {
+        let kindLabel = plan.kind == .cask ? "Cask" : "Formula"
+        switch plan.action {
+        case .upgradeAll:
+            return String(
+                localized: "brew.plan.subtitle.upgrade_all",
+                defaultValue: "Upgrade All Outdated Packages",
+                table: "CoreViews"
+            )
+        case .upgradeVulnerable:
+            return String(
+                localized: "brew.plan.subtitle.upgrade_vulnerable",
+                defaultValue: "Upgrade Vulnerable Formulae",
+                table: "CoreViews"
+            )
+        case .reinstall:
+            return "Reinstall · \(kindLabel) · \(plan.target)"
+        case .install, .upgrade, .uninstall:
+            return "\(plan.action.rawValue.capitalized) · \(kindLabel) · \(plan.target)"
+        }
+    }
+
     var body: some View {
         RackSheetScaffold(
             title: String(
@@ -22,9 +44,8 @@ struct BrewMutationPreviewSheet: View {
                 defaultValue: "Review Homebrew Execution Plan",
                 table: "CoreViews"
             ),
-            subtitle:
-                "\(plan.action.rawValue.capitalized) · \(plan.kind == .cask ? "Cask" : "Formula") · \(plan.target)",
-            isMonospacedSubtitle: true,
+            subtitle: planSubtitle,
+            isMonospacedSubtitle: plan.action != .upgradeAll && plan.action != .upgradeVulnerable,
             systemImage: "doc.text.magnifyingglass",
             tone: plan.action == .uninstall ? .destructive : .accent,
             sizing: RackSheetSizing(minWidth: 560, idealWidth: 600, minHeight: 420, idealHeight: 480),
@@ -172,11 +193,17 @@ struct BrewMutationPreviewSheet: View {
     private var dryRunOutputSection: some View {
         VStack(alignment: .leading, spacing: RackSpacing.xxs) {
             Text(
-                String(
-                    localized: "brew.plan.sheet.dry_run_output",
-                    defaultValue: "Live Dry-Run Output",
-                    table: "CoreViews"
-                )
+                plan.action == .reinstall
+                    ? String(
+                        localized: "brew.plan.sheet.reinstall_preview",
+                        defaultValue: "Package Summary",
+                        table: "CoreViews"
+                    )
+                    : String(
+                        localized: "brew.plan.sheet.dry_run_output",
+                        defaultValue: "Live Dry-Run Output",
+                        table: "CoreViews"
+                    )
             )
             .font(.caption.weight(.semibold))
             .foregroundStyle(.secondary)

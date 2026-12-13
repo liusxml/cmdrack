@@ -1638,4 +1638,172 @@ struct VfoxServiceTests {
         let unknownInstall = try await service.installVersion(plugin: "rust", version: "1.87.0")
         #expect(!unknownInstall.didSetGlobalDefault)
     }
+
+    // MARK: - Phase 6 Symmetry: Uninstall, Unuse, Update/Remove Plugin, Project Sync, Reinstall & Doctor Adopt
+
+    @Test(
+        "uninstallVersion (no --yes), unuse -g/-p, update/remove plugin, install --all/--reinstall, and doctor --adopt")
+    func phase6VfoxSymmetryOperations() async throws {
+        let tempDir = try makeVfoxTempDir(prefix: "vfox-phase6")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let paths = AppPaths.isolated(root: tempDir)
+        let dbManager = try DatabaseManager(paths: paths, readonly: false)
+        defer { try? dbManager.closeAll() }
+        let catalogStore = CatalogStore(databaseManager: dbManager)
+        let stateStore = StateStore(databaseManager: dbManager)
+        let eventBus = RackEventBus()
+        let eventStream = await eventBus.subscribe()
+        let fixedNow = Date(timeIntervalSince1970: 1_765_720_000)
+
+        let projectDir = tempDir.appendingPathComponent("demo-project", isDirectory: true)
+        try FileManager.default.createDirectory(at: projectDir, withIntermediateDirectories: true)
+        _ = try createFakeInstalledPlugin(named: "nodejs", under: paths.vfoxPluginsDirURL)
+        _ = try createFakeInstalledPlugin(named: "my-custom", under: paths.vfoxPluginsDirURL)
+
+        let doctorAdoptedJSON = """
+            {"ok": true, "findings": []}
+            """
+
+        let runner = VfoxStubCommandRunner { spec in
+            if spec.arguments == ["doctor", "--json"] {
+                return CommandOutput(exitCode: 0, stdout: Data(doctorAdoptedJSON.utf8), stderr: Data(), durationMS: 8)
+            }
+            return CommandOutput(exitCode: 0, stdout: Data("ok\n".utf8), stderr: Data(), durationMS: 8)
+        }
+
+        let service = VfoxService(
+            paths: paths,
+            commandRunner: runner,
+            httpFetcher: VfoxStubHTTPFetcher(),
+            catalogStore: catalogStore,
+            stateStore: stateStore,
+            engineCoordinator: EngineCoordinator(eventBus: eventBus),
+            nowProvider: { fixedNow }
+        )
+
+        // Seed custom source provenance & cached versions so removePlugin/updatePlugin invalidation is verified.
+        try await service.addPlugin(
+            name: "my-custom",
+            sourceURL: URL(string: "https://example.com/my-custom.zip"),
+            alias: "my-custom"
+        )
+        #expect(await service.isCustomSourcePlugin("my-custom"))
+        try catalogStore.upsertVfoxVersionsCache(
+            VfoxVersionsCacheRecord(
+                cacheKey: "nodejs|fp|reg",
+                pluginName: "nodejs",
+                versions: [VfoxAvailableVersionDTO(version: "22.14.0")],
+                fetchedAt: fixedNow
+            )
+        )
+
+        // 1. uninstallVersion passes exact `vfox uninstall <plugin>@<version>` with ZERO `--yes`/`-y`.
+        try await service.uninstallVersion(plugin: "nodejs", version: "20.18.0")
+        let uninstallSpec = try #require(runner.recordedSpecs.first { $0.arguments.first == "uninstall" })
+        #expect(uninstallSpec.arguments == ["uninstall", "nodejs@20.18.0"])
+        #expect(!uninstallSpec.arguments.contains("--yes") && !uninstallSpec.arguments.contains("-y"))
+
+        // Reject invalid identifiers.
+        await #expect(throws: RackError.self) {
+            try await service.uninstallVersion(plugin: "--evil", version: "20.0.0")
+        }
+
+        // 2. unuseGlobalVersion & unuseProjectVersion.
+        try await service.unuseGlobalVersion(plugin: "nodejs")
+        #expect(runner.recordedSpecs.contains { $0.arguments == ["unuse", "-g", "nodejs"] })
+
+        try await service.unuseProjectVersion(plugin: "nodejs", projectDirectory: projectDir)
+        #expect(
+            runner.recordedSpecs.contains {
+                $0.arguments == ["unuse", "-p", "nodejs"] && $0.workingDirectory == projectDir.standardizedFileURL.path
+            }
+        )
+
+        let missingDir = tempDir.appendingPathComponent("does-not-exist", isDirectory: true)
+        await #expect(throws: RackError.self) {
+            try await service.unuseProjectVersion(plugin: "nodejs", projectDirectory: missingDir)
+        }
+
+        // 3. updatePlugin & updateAllPlugins invalidate cached remote versions.
+        try await service.updatePlugin("nodejs")
+        #expect(runner.recordedSpecs.contains { $0.arguments == ["update", "nodejs"] })
+        #expect(try catalogStore.vfoxVersionsCache(forKey: "nodejs|fp|reg", requireFresh: false, at: fixedNow) == nil)
+
+        try await service.updateAllPlugins()
+        #expect(runner.recordedSpecs.contains { $0.arguments == ["update", "--all"] })
+
+        // 4. removePlugin passes `--yes` and clears custom-source provenance.
+        try await service.removePlugin("my-custom")
+        #expect(runner.recordedSpecs.contains { $0.arguments == ["remove", "--yes", "my-custom"] })
+        #expect(await service.isCustomSourcePlugin("my-custom") == false)
+
+        // 5. installProjectSDKs (`vfox install --all --yes`) both non-interactive & interactive + cancellation.
+        let projectSync = try await service.installProjectSDKs(projectDirectory: projectDir)
+        #expect(!projectSync.wasCancelled)
+        #expect(projectSync.arguments == ["install", "--all", "--yes"])
+        #expect(
+            runner.recordedSpecs.contains {
+                $0.arguments == ["install", "--all", "--yes"]
+                    && $0.workingDirectory == projectDir.standardizedFileURL.path
+            }
+        )
+        let recents = try stateStore.listRecentProjects()
+        #expect(recents.contains { $0.path == projectDir.standardizedFileURL.path })
+
+        await #expect(throws: RackError.self) {
+            _ = try await service.installProjectSDKs(projectDirectory: missingDir)
+        }
+
+        let interactiveRunner = VfoxStubInteractiveRunner { _ in
+            InteractiveCommandResult(exitCode: 0, wasCancelled: false, durationMS: 20)
+        }
+        let interactiveSync = try await service.installProjectSDKs(
+            projectDirectory: projectDir,
+            interactiveRunner: interactiveRunner
+        )
+        #expect(!interactiveSync.wasCancelled)
+        #expect(interactiveRunner.recordedSpecs.last?.arguments == ["install", "--all", "--yes"])
+
+        // 6. reinstallVersion (`vfox install --reinstall --yes <plugin>@<version>`).
+        let reinstallRes = try await service.reinstallVersion(plugin: "nodejs", version: "22.14.0")
+        #expect(!reinstallRes.wasCancelled)
+        #expect(
+            runner.recordedSpecs.contains { $0.arguments == ["install", "--reinstall", "--yes", "nodejs@22.14.0"] })
+
+        let cancellingInteractive = VfoxStubInteractiveRunner { _ in
+            InteractiveCommandResult(exitCode: 130, wasCancelled: true, durationMS: 5)
+        }
+        let cancelledReinstall = try await service.reinstallVersion(
+            plugin: "nodejs",
+            version: "22.14.0",
+            interactiveRunner: cancellingInteractive
+        )
+        #expect(cancelledReinstall.wasCancelled)
+
+        // 7. adoptDoctorReceipts (`vfox doctor --adopt [target]`) and `hasAdoptableReceipts`.
+        let findingWithReceipt = VfoxDoctorReport(
+            ok: false,
+            findings: [
+                VfoxDoctorFinding(id: "missing_receipt", severity: "warning", message: "Run vfox doctor --adopt")
+            ]
+        )
+        #expect(findingWithReceipt.hasAdoptableReceipts)
+        let cleanDoctor = VfoxDoctorReport(ok: true, findings: [])
+        #expect(!cleanDoctor.hasAdoptableReceipts)
+
+        let adoptedReport = try await service.adoptDoctorReceipts()
+        #expect(adoptedReport.ok)
+        #expect(runner.recordedSpecs.contains { $0.arguments == ["doctor", "--adopt"] })
+
+        _ = try await service.adoptDoctorReceipts(target: "nodejs@22.14.0")
+        #expect(runner.recordedSpecs.contains { $0.arguments == ["doctor", "--adopt", "nodejs@22.14.0"] })
+
+        let events = await drainVfoxEvents(from: eventStream, finishing: eventBus)
+        let inventoryEvents = events.filter {
+            if case .vfoxInventoryChanged = $0 { return true }
+            return false
+        }
+        #expect(inventoryEvents.count >= 8)
+    }
 }

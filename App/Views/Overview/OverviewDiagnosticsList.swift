@@ -7,6 +7,8 @@ import SwiftUI
 /// conflicts expand automatically inline with `.textSelection(.enabled)` and stable row IDs.
 struct OverviewDiagnosticsList: View {
     let store: OverviewStore
+    let isAppWriteTaskActive: Bool
+    let onUpgradeVulnerable: () -> Void
     let onNavigate: (AppNavigationIntent) -> Void
 
     var body: some View {
@@ -25,8 +27,9 @@ struct OverviewDiagnosticsList: View {
                 fixableHighCount: store.highSeverityFixableVulnsCount,
                 fixableItems: store.fixableHighVulnItems,
                 isRunning: store.isRunningVulns,
+                isAppWriteTaskActive: isAppWriteTaskActive,
                 onScan: { Task { await store.runVulnerabilityScan() } },
-                onUpgrade: { onNavigate(.brew(filter: .outdated)) }
+                onUpgrade: onUpgradeVulnerable
             )
 
             Divider()
@@ -44,6 +47,10 @@ struct OverviewDiagnosticsList: View {
                 report: store.vfoxDoctorReport,
                 updatedAt: store.vfoxDoctorUpdatedAt,
                 findings: store.vfoxDoctorFindingItems,
+                hasAdoptableReceipts: store.hasAdoptableVfoxReceipts,
+                isAdopting: store.isAdoptingVfoxReceipts,
+                isAppWriteTaskActive: isAppWriteTaskActive,
+                onAdoptReceipts: { Task { await store.adoptVfoxDoctorReceipts() } },
                 onOpenVfox: { onNavigate(.vfox()) }
             )
 
@@ -144,6 +151,7 @@ private struct OverviewVulnsRow: View {
     let fixableHighCount: Int
     let fixableItems: [OverviewVulnFindingItem]
     let isRunning: Bool
+    let isAppWriteTaskActive: Bool
     let onScan: () -> Void
     let onUpgrade: () -> Void
 
@@ -189,16 +197,20 @@ private struct OverviewVulnsRow: View {
             .disabled(isRunning)
 
             if fixableHighCount > 0 {
-                Button(
-                    String(
-                        localized: "overview.vulns.upgrade_action",
-                        defaultValue: "Upgrade in Apps · brew",
-                        table: "CoreViews"
-                    ),
-                    action: onUpgrade
-                )
+                Button(action: onUpgrade) {
+                    Label(
+                        String(
+                            localized: "overview.vulns.upgrade_vulnerable_action",
+                            defaultValue: "Upgrade Vulnerable…",
+                            table: "CoreViews"
+                        ),
+                        systemImage: "arrow.up.circle.fill"
+                    )
+                }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.regular)
+                .disabled(isAppWriteTaskActive)
+                .accessibilityIdentifier("cmdrack.overview.upgradeVulnerable")
             }
         } details: {
             ForEach(fixableItems) { item in
@@ -352,6 +364,10 @@ private struct OverviewVfoxDoctorRow: View {
     let report: VfoxDoctorReport?
     let updatedAt: Date?
     let findings: [OverviewVfoxDoctorFindingItem]
+    let hasAdoptableReceipts: Bool
+    let isAdopting: Bool
+    let isAppWriteTaskActive: Bool
+    let onAdoptReceipts: () -> Void
     let onOpenVfox: () -> Void
 
     var body: some View {
@@ -370,6 +386,30 @@ private struct OverviewVfoxDoctorRow: View {
             updatedAt: updatedAt,
             hasDetails: !findings.isEmpty,
             trailing: {
+                if hasAdoptableReceipts {
+                    Button(action: onAdoptReceipts) {
+                        HStack(spacing: RackSpacing.xxs) {
+                            if isAdopting {
+                                ProgressView()
+                                    .controlSize(.small)
+                            } else {
+                                Image(systemName: "checkmark.seal")
+                            }
+                            Text(
+                                String(
+                                    localized: "overview.vfox_doctor.adopt_receipts",
+                                    defaultValue: "Adopt Existing Receipts",
+                                    table: "CoreViews"
+                                )
+                            )
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.regular)
+                    .disabled(isAdopting || isAppWriteTaskActive)
+                    .accessibilityIdentifier("cmdrack.overview.adoptVfoxReceipts")
+                }
+
                 Button(
                     String(
                         localized: "overview.jump.open_vfox_short",

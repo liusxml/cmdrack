@@ -64,6 +64,12 @@ public struct BrewPackageDetail: Codable, Sendable, Equatable {
     public let tap: String
     public let installedVersions: [String]
     public let outdated: Bool
+    public let pinned: Bool
+    public let pinnedVersion: String?
+    public let installedOnRequest: Bool?
+    public let hasService: Bool
+    public let kegOnly: Bool
+    public let autoUpdates: Bool
     public let dependencies: [String]
     public let caveats: String?
     public let appPaths: [String]
@@ -83,6 +89,12 @@ public struct BrewPackageDetail: Codable, Sendable, Equatable {
         tap: String,
         installedVersions: [String] = [],
         outdated: Bool = false,
+        pinned: Bool = false,
+        pinnedVersion: String? = nil,
+        installedOnRequest: Bool? = nil,
+        hasService: Bool = false,
+        kegOnly: Bool = false,
+        autoUpdates: Bool = false,
         dependencies: [String] = [],
         caveats: String? = nil,
         appPaths: [String] = [],
@@ -101,6 +113,12 @@ public struct BrewPackageDetail: Codable, Sendable, Equatable {
         self.tap = tap
         self.installedVersions = installedVersions
         self.outdated = outdated
+        self.pinned = pinned
+        self.pinnedVersion = pinnedVersion
+        self.installedOnRequest = installedOnRequest
+        self.hasService = hasService
+        self.kegOnly = kegOnly
+        self.autoUpdates = autoUpdates
         self.dependencies = dependencies
         self.caveats = caveats
         self.appPaths = appPaths
@@ -507,6 +525,67 @@ public enum BrewMutationAction: String, Codable, Sendable, Equatable, CaseIterab
     case install
     case upgrade
     case uninstall
+    case reinstall
+    case upgradeAll = "upgrade_all"
+    case upgradeVulnerable = "upgrade_vulnerable"
+}
+
+public struct BrewMaintenancePreview: Sendable, Equatable {
+    public let cleanupOutput: String
+    public let cleanupEntries: [String]
+    public let autoremoveOutput: String
+    public let autoremovePackages: [String]
+    public let scrubEnabled: Bool
+    public let previewedAt: Date
+
+    public init(
+        cleanupOutput: String = "",
+        cleanupEntries: [String] = [],
+        autoremoveOutput: String = "",
+        autoremovePackages: [String] = [],
+        scrubEnabled: Bool = false,
+        previewedAt: Date = Date()
+    ) {
+        self.cleanupOutput = cleanupOutput
+        self.cleanupEntries = cleanupEntries
+        self.autoremoveOutput = autoremoveOutput
+        self.autoremovePackages = autoremovePackages
+        self.scrubEnabled = scrubEnabled
+        self.previewedAt = previewedAt
+    }
+
+    public var hasActionableCleanup: Bool {
+        !cleanupEntries.isEmpty || !cleanupOutput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    public var hasActionableAutoremove: Bool {
+        !autoremovePackages.isEmpty
+    }
+}
+
+public struct BrewMaintenanceResult: Sendable, Equatable {
+    public let ranCleanup: Bool
+    public let ranAutoremove: Bool
+    public let cleanupOutput: String
+    public let autoremoveOutput: String
+    public let wasCancelled: Bool
+    public let durationMS: Int
+
+    public init(
+        ranCleanup: Bool,
+        ranAutoremove: Bool,
+        cleanupOutput: String = "",
+        autoremoveOutput: String = "",
+        wasCancelled: Bool = false,
+        durationMS: Int = 0
+    ) {
+        self.ranCleanup = ranCleanup
+        self.ranAutoremove = ranAutoremove
+        self.cleanupOutput = cleanupOutput
+        self.autoremoveOutput = autoremoveOutput
+        self.wasCancelled = wasCancelled
+        self.durationMS = durationMS
+    }
 }
 
 public struct BrewMutationPlan: Sendable, Equatable {
@@ -1012,12 +1091,24 @@ public struct BrewService: Sendable {
     /// recommendation unless `bypassRuntimeGuardrail == true`), pre-detects elevation needs from Cask
     /// `pkg`/`installer`/`uninstall.sudo` artifacts or non-writable `paths.homebrewPrefixURL`, and runs
     /// `brew <action> --dry-run [--cask] <target>`.
+    ///
+    /// Note: `.reinstall` routes directly to `planReinstall(target:kind:)` and never passes `--dry-run`.
     public func plan(
         action: BrewMutationAction,
         kind: PackageKind,
         target: String,
         bypassRuntimeGuardrail: Bool = false
     ) async throws(RackError) -> BrewMutationPlan {
+        switch action {
+        case .reinstall:
+            return try await planReinstall(target: target, kind: kind)
+        case .upgradeAll:
+            return try await planUpgradeAll()
+        case .upgradeVulnerable:
+            return try await planUpgradeVulnerable()
+        case .install, .upgrade, .uninstall:
+            break
+        }
         try Self.validatePackageTarget(target, action: action.rawValue)
 
         let now = nowProvider()
@@ -1124,6 +1215,353 @@ public struct BrewService: Sendable {
         return lines.joined(separator: "\n")
     }
 
+    // MARK: - Phase 6 Symmetry: Uses, Batch Upgrades, Reinstall, Pin/Unpin & Maintenance
+
+    /// Queries installed reverse dependents for a Formula (`brew uses --installed <formula>`).
+    public func usesInstalled(formula: String) async throws(RackError) -> [String] {
+        try Self.validatePackageTarget(formula, action: "uses")
+        let output = try await runBrewCommand(arguments: ["uses", "--installed", formula])
+        let cleaned = Self.stripANSIAndRedact(output.stdoutString)
+        var seen: Set<String> = []
+        var dependents: [String] = []
+        for rawLine in cleaned.split(whereSeparator: \.isNewline) {
+            let trimmed = String(rawLine).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, seen.insert(trimmed).inserted else { continue }
+            dependents.append(trimmed)
+        }
+        return dependents.sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+    }
+
+    /// Stage 1 batch upgrade preview (`brew upgrade --dry-run`) across all outdated Formulae & Casks.
+    public func planUpgradeAll() async throws(RackError) -> BrewMutationPlan {
+        let now = nowProvider()
+        var elevationReasons: [String] = []
+        if !writabilityChecker(paths.homebrewPrefixURL) {
+            elevationReasons.append("brew_prefix_not_writable")
+        }
+        if let outdatedCasks = try? catalogStore.listInstalledWithCatalogMetadata(kind: .cask, outdatedOnly: true),
+            outdatedCasks.contains(where: { $0.record.hasPkgArtifact })
+        {
+            elevationReasons.append("cask_pkg_artifact")
+        }
+
+        let dryRunOutput = try await runBrewCommand(arguments: ["upgrade", "--dry-run"])
+        let combinedDryRun = Self.combineDryRunText(
+            stdout: dryRunOutput.stdoutString,
+            stderr: dryRunOutput.stderrString
+        )
+        let affected = Self.parseDryRunAffectedPackages(from: combinedDryRun, fallbackTarget: "all")
+
+        return BrewMutationPlan(
+            action: .upgradeAll,
+            kind: .formula,
+            target: "all",
+            arguments: ["upgrade"],
+            dryRunOutput: combinedDryRun,
+            affectedPackages: affected,
+            requiresElevation: !elevationReasons.isEmpty,
+            elevationReasons: elevationReasons,
+            plannedAt: now
+        )
+    }
+
+    /// Stage 1 targeted security upgrade preview (`brew upgrade --vulnerable --dry-run [--severity=<level>]`).
+    public func planUpgradeVulnerable(minSeverity: String? = nil) async throws(RackError) -> BrewMutationPlan {
+        let now = nowProvider()
+        let allowedSeverities: Set<String> = ["low", "moderate", "high", "critical"]
+        let normalizedSeverity: String?
+        if let rawSeverity = Self.nonEmptyTrimmed(minSeverity) {
+            let lowered = rawSeverity.lowercased()
+            guard allowedSeverities.contains(lowered) else {
+                throw .commandFailed(
+                    command: "brew upgrade --vulnerable",
+                    exitCode: CLIExitCode.validationError.rawValue,
+                    stderrSummary:
+                        "Invalid vulnerability severity '\(CredentialRedactor.sanitizeUntrustedText(rawSeverity, maxLength: 32))'."
+                )
+            }
+            normalizedSeverity = lowered
+        } else {
+            normalizedSeverity = nil
+        }
+
+        var elevationReasons: [String] = []
+        if !writabilityChecker(paths.homebrewPrefixURL) {
+            elevationReasons.append("brew_prefix_not_writable")
+        }
+
+        var baseArguments = ["upgrade", "--vulnerable"]
+        var dryRunArguments = ["upgrade", "--vulnerable", "--dry-run"]
+        if let normalizedSeverity {
+            baseArguments.append("--severity=\(normalizedSeverity)")
+            dryRunArguments.append("--severity=\(normalizedSeverity)")
+        }
+
+        let dryRunOutput = try await runBrewCommand(arguments: dryRunArguments)
+        let combinedDryRun = Self.combineDryRunText(
+            stdout: dryRunOutput.stdoutString,
+            stderr: dryRunOutput.stderrString
+        )
+        let affected = Self.parseDryRunAffectedPackages(from: combinedDryRun, fallbackTarget: "vulnerable")
+
+        return BrewMutationPlan(
+            action: .upgradeVulnerable,
+            kind: .formula,
+            target: "vulnerable",
+            arguments: baseArguments,
+            dryRunOutput: combinedDryRun,
+            affectedPackages: affected,
+            requiresElevation: !elevationReasons.isEmpty,
+            elevationReasons: elevationReasons,
+            plannedAt: now
+        )
+    }
+
+    /// Stage 1 reinstall plan (`brew reinstall [--formula|--cask] <target>`).
+    ///
+    /// Verified Homebrew 7.0.21 invariant: `brew reinstall` does NOT accept `--dry-run`;
+    /// this method never passes `--dry-run` and instead synthesizes a non-mutating preview
+    /// from package metadata.
+    public func planReinstall(target: String, kind: PackageKind) async throws(RackError) -> BrewMutationPlan {
+        try Self.validatePackageTarget(target, action: "reinstall")
+        let now = nowProvider()
+
+        var elevationReasons: [String] = []
+        if !writabilityChecker(paths.homebrewPrefixURL) {
+            elevationReasons.append("brew_prefix_not_writable")
+        }
+        if kind == .cask {
+            let caskElevation = await detectCaskElevationReasons(token: target, action: .reinstall)
+            for reason in caskElevation where !elevationReasons.contains(reason) {
+                elevationReasons.append(reason)
+            }
+        }
+
+        let arguments = ["reinstall", kind == .cask ? "--cask" : "--formula", target]
+        let previewText = await buildReinstallPreview(kind: kind, target: target)
+
+        return BrewMutationPlan(
+            action: .reinstall,
+            kind: kind,
+            target: target,
+            arguments: arguments,
+            dryRunOutput: previewText,
+            affectedPackages: [target],
+            requiresElevation: !elevationReasons.isEmpty,
+            elevationReasons: elevationReasons,
+            plannedAt: now
+        )
+    }
+
+    /// Pins a Formula or Cask (`brew pin [--formula|--cask] <target>`, supported for both on Homebrew 7.0.21),
+    /// refreshes installed inventory, and publishes `.brewInventoryChanged`.
+    public func pin(target: String, kind: PackageKind) async throws(RackError) {
+        try Self.validatePackageTarget(target, action: "pin")
+        let arguments = ["pin", kind == .cask ? "--cask" : "--formula", target]
+        try await engineCoordinator.runExclusive(
+            engine: .brew,
+            title: "brew pin \(target)",
+            target: target
+        ) { _ throws(RackError) in
+            _ = try await self.runBrewCommand(arguments: arguments)
+            _ = try? await self.refreshInstalledInventory()
+        }
+    }
+
+    /// Unpins a Formula or Cask (`brew unpin [--formula|--cask] <target>`),
+    /// refreshes installed inventory, and publishes `.brewInventoryChanged`.
+    public func unpin(target: String, kind: PackageKind) async throws(RackError) {
+        try Self.validatePackageTarget(target, action: "unpin")
+        let arguments = ["unpin", kind == .cask ? "--cask" : "--formula", target]
+        try await engineCoordinator.runExclusive(
+            engine: .brew,
+            title: "brew unpin \(target)",
+            target: target
+        ) { _ throws(RackError) in
+            _ = try await self.runBrewCommand(arguments: arguments)
+            _ = try? await self.refreshInstalledInventory()
+        }
+    }
+
+    /// Non-mutating maintenance preview (`brew cleanup -n [-s]` + `brew autoremove -n`).
+    /// Safe default keeps `scrub = false` (never passes `-s` or `--prune=all` unless opted in).
+    public func previewMaintenance(scrub: Bool = false) async throws(RackError) -> BrewMaintenancePreview {
+        var cleanupArgs = ["cleanup", "-n"]
+        if scrub {
+            cleanupArgs.append("-s")
+        }
+        let cleanupOut = try await runBrewCommand(arguments: cleanupArgs)
+        let cleanupText = Self.combineDryRunText(stdout: cleanupOut.stdoutString, stderr: cleanupOut.stderrString)
+        let cleanupEntries = Self.parseCleanupDryRunEntries(from: cleanupText)
+
+        let autoremoveOut = try await runBrewCommand(arguments: ["autoremove", "-n"])
+        let autoremoveText = Self.combineDryRunText(
+            stdout: autoremoveOut.stdoutString,
+            stderr: autoremoveOut.stderrString
+        )
+        let autoremovePackages = Self.parseAutoremoveDryRunPackages(from: autoremoveText)
+
+        return BrewMaintenancePreview(
+            cleanupOutput: cleanupText,
+            cleanupEntries: cleanupEntries,
+            autoremoveOutput: autoremoveText,
+            autoremovePackages: autoremovePackages,
+            scrubEnabled: scrub,
+            previewedAt: nowProvider()
+        )
+    }
+
+    /// Executes selected Homebrew maintenance operations (`brew autoremove` and/or `brew cleanup [-s]`)
+    /// serially under `EngineCoordinator.runExclusive(engine: .brew)`.
+    @discardableResult
+    public func runMaintenance(
+        cleanup: Bool,
+        autoremove: Bool,
+        scrub: Bool = false,
+        interactiveRunner: (any InteractiveCommandRunning)? = nil,
+        onInteractiveEvent: (@Sendable (InteractiveCommandEvent) async -> Void)? = nil
+    ) async throws(RackError) -> BrewMaintenanceResult {
+        guard cleanup || autoremove else {
+            return BrewMaintenanceResult(ranCleanup: false, ranAutoremove: false)
+        }
+
+        let clock = ContinuousClock()
+        let startedAt = clock.now
+        let titleParts = [autoremove ? "autoremove" : nil, cleanup ? "cleanup" : nil].compactMap { $0 }
+        let taskTitle = "brew " + titleParts.joined(separator: " & ")
+
+        return try await engineCoordinator.runExclusive(
+            engine: .brew,
+            title: taskTitle,
+            target: nil
+        ) { _ throws(RackError) in
+            var env = try self.runtimeProxyEnvironment()
+            env["HOMEBREW_NO_ASK"] = "1"
+
+            var autoremoveText = ""
+            var cleanupText = ""
+            var didAutoremove = false
+            var didCleanup = false
+
+            if autoremove {
+                if let interactiveRunner {
+                    let spec = InteractiveCommandSpec(
+                        engine: .brew,
+                        taskTitle: "brew autoremove",
+                        executablePath: self.paths.homebrewExecutableURL.path,
+                        arguments: ["autoremove"],
+                        environmentAdditions: env,
+                        environmentRemovals: self.proxyEnvironmentRemovals,
+                        workingDirectory: self.paths.homeDirectoryURL.path,
+                        requiresElevationHint: false
+                    )
+                    let result = try await interactiveRunner.run(spec, onEvent: onInteractiveEvent)
+                    if result.wasCancelled {
+                        return BrewMaintenanceResult(
+                            ranCleanup: false,
+                            ranAutoremove: false,
+                            wasCancelled: true,
+                            durationMS: Self.milliseconds(from: startedAt.duration(to: clock.now))
+                        )
+                    }
+                    if result.exitCode != 0 {
+                        throw .commandFailed(
+                            command: "brew autoremove",
+                            exitCode: result.exitCode,
+                            stderrSummary: "Interactive brew autoremove exited with status \(result.exitCode)."
+                        )
+                    }
+                } else {
+                    let out = try await self.runBrewCommand(
+                        arguments: ["autoremove"],
+                        extraEnvironment: env,
+                        timeout: Self.mutationCommandTimeout
+                    )
+                    autoremoveText = Self.combineDryRunText(stdout: out.stdoutString, stderr: out.stderrString)
+                }
+                didAutoremove = true
+                _ = try? await self.refreshInstalledInventory()
+            }
+
+            if cleanup {
+                var cleanupArgs = ["cleanup"]
+                if scrub {
+                    cleanupArgs.append("-s")
+                }
+                if let interactiveRunner {
+                    let spec = InteractiveCommandSpec(
+                        engine: .brew,
+                        taskTitle: "brew \(cleanupArgs.joined(separator: " "))",
+                        executablePath: self.paths.homebrewExecutableURL.path,
+                        arguments: cleanupArgs,
+                        environmentAdditions: env,
+                        environmentRemovals: self.proxyEnvironmentRemovals,
+                        workingDirectory: self.paths.homeDirectoryURL.path,
+                        requiresElevationHint: false
+                    )
+                    let result = try await interactiveRunner.run(spec, onEvent: onInteractiveEvent)
+                    if result.wasCancelled {
+                        return BrewMaintenanceResult(
+                            ranCleanup: false,
+                            ranAutoremove: didAutoremove,
+                            autoremoveOutput: autoremoveText,
+                            wasCancelled: true,
+                            durationMS: Self.milliseconds(from: startedAt.duration(to: clock.now))
+                        )
+                    }
+                    if result.exitCode != 0 {
+                        throw .commandFailed(
+                            command: "brew \(cleanupArgs.joined(separator: " "))",
+                            exitCode: result.exitCode,
+                            stderrSummary: "Interactive brew cleanup exited with status \(result.exitCode)."
+                        )
+                    }
+                } else {
+                    let out = try await self.runBrewCommand(
+                        arguments: cleanupArgs,
+                        extraEnvironment: env,
+                        timeout: Self.mutationCommandTimeout
+                    )
+                    cleanupText = Self.combineDryRunText(stdout: out.stdoutString, stderr: out.stderrString)
+                }
+                didCleanup = true
+            }
+
+            return BrewMaintenanceResult(
+                ranCleanup: didCleanup,
+                ranAutoremove: didAutoremove,
+                cleanupOutput: cleanupText,
+                autoremoveOutput: autoremoveText,
+                wasCancelled: false,
+                durationMS: Self.milliseconds(from: startedAt.duration(to: clock.now))
+            )
+        }
+    }
+
+    private func buildReinstallPreview(kind: PackageKind, target: String) async -> String {
+        var lines: [String] = [
+            "Note: `brew reinstall` does not provide a `--dry-run` mode.",
+            "Non-mutating summary generated from package metadata (no changes have been made):",
+            "Command: brew reinstall \(kind == .cask ? "--cask" : "--formula") \(target)",
+        ]
+        if let liveDetail = try? await detail(token: target, kind: kind) {
+            if !liveDetail.installedVersions.isEmpty {
+                lines.append("Installed version(s): \(liveDetail.installedVersions.joined(separator: ", "))")
+            }
+            if !liveDetail.appPaths.isEmpty {
+                lines.append("App bundle(s): \(liveDetail.appPaths.joined(separator: ", "))")
+            }
+            lines.append("Tap: \(liveDetail.tap)")
+        } else if let cached = try? catalogStore.installedRecord(kind: kind, token: target) {
+            lines.append("Installed version(s): \(cached.installedVersion)")
+            if !cached.appPaths.isEmpty {
+                lines.append("App bundle(s): \(cached.appPaths.joined(separator: ", "))")
+            }
+            lines.append("Tap: \(cached.tap)")
+        }
+        return lines.joined(separator: "\n")
+    }
+
     /// Stage 2: executes a planned Homebrew mutation serially via `EngineCoordinator.runExclusive(engine: .brew)`,
     /// injecting `HOMEBREW_NO_ASK=1` and runtime proxy environment from `ProxySyncService`, routing
     /// elevation-required operations to `interactiveRunner` (or throwing `RackError.sudoRequired`),
@@ -1148,7 +1586,16 @@ public struct BrewService: Sendable {
             throw .sudoRequired(package: plan.target)
         }
 
-        let taskTitle = "brew \(plan.action.rawValue) \(plan.target)"
+        let taskTitle: String
+        switch plan.action {
+        case .upgradeAll:
+            taskTitle = "brew upgrade"
+        case .upgradeVulnerable:
+            taskTitle = "brew \(plan.arguments.joined(separator: " "))"
+        case .install, .upgrade, .uninstall, .reinstall:
+            taskTitle = "brew \(plan.action.rawValue) \(plan.target)"
+        }
+        let tracksCasks = plan.kind == .cask || plan.action == .upgradeAll
         return try await engineCoordinator.runExclusive(
             engine: .brew,
             title: taskTitle,
@@ -1159,7 +1606,7 @@ public struct BrewService: Sendable {
             env["HOMEBREW_NO_ASK"] = "1"
 
             let preCasks: [String: String] =
-                if plan.kind == .cask {
+                if tracksCasks {
                     Dictionary(
                         uniqueKeysWithValues: (try? self.catalogStore.listInstalledInventory(kind: .cask))?
                             .map { ($0.token, $0.installedVersion) } ?? []
@@ -1228,7 +1675,7 @@ public struct BrewService: Sendable {
             do throws(RackError) {
                 let refreshed = try await self.refreshInstalledInventory()
                 refreshedCount = refreshed.count
-                if plan.kind == .cask {
+                if tracksCasks {
                     let postCasks = Dictionary(
                         uniqueKeysWithValues:
                             refreshed
@@ -1837,9 +2284,9 @@ public struct BrewService: Sendable {
         if let record = try? catalogStore.catalogRecord(kind: .cask, token: token), record.hasPkgArtifact {
             reasons.append("cask_pkg_artifact")
         }
-        // Catalog records do not store `uninstall.sudo` metadata; conservatively require elevation on uninstall
-        // whenever live cask metadata cannot be verified.
-        if action == .uninstall {
+        // Catalog records do not store `uninstall.sudo` metadata; conservatively require elevation on
+        // uninstall/reinstall whenever live cask metadata cannot be verified.
+        if action == .uninstall || action == .reinstall {
             reasons.append("cask_uninstall_elevation_unverified")
         }
         return reasons
@@ -2115,6 +2562,49 @@ public struct BrewService: Sendable {
         return packages
     }
 
+    internal static func parseCleanupDryRunEntries(from text: String) -> [String] {
+        var entries: [String] = []
+        for rawLine in text.split(whereSeparator: \.isNewline) {
+            let line = String(rawLine).trimmingCharacters(in: .whitespaces)
+            if line.hasPrefix("Would remove:") {
+                let item = String(line.dropFirst("Would remove:".count)).trimmingCharacters(in: .whitespaces)
+                if !item.isEmpty {
+                    entries.append(item)
+                }
+            }
+        }
+        return entries
+    }
+
+    internal static func parseAutoremoveDryRunPackages(from text: String) -> [String] {
+        var packages: [String] = []
+        var captureSection = false
+        for rawLine in text.split(whereSeparator: \.isNewline) {
+            let line = String(rawLine).trimmingCharacters(in: .whitespaces)
+            guard !line.isEmpty else {
+                captureSection = false
+                continue
+            }
+            if line.hasPrefix("==> Would autoremove") {
+                captureSection = true
+                continue
+            }
+            if line.hasPrefix("==>") {
+                captureSection = false
+                continue
+            }
+            if captureSection {
+                if let token = line.split(whereSeparator: \.isWhitespace).first {
+                    let name = String(token)
+                    if PlanOperation.isValidTarget(name), !packages.contains(name) {
+                        packages.append(name)
+                    }
+                }
+            }
+        }
+        return packages
+    }
+
     private static func decodeBrewInfoPayload(from data: Data, source: String) throws(RackError) -> BrewInfoWireDTO {
         try decodeJSON(BrewInfoWireDTO.self, from: data, source: source)
     }
@@ -2307,6 +2797,12 @@ private struct BrewFormulaVersionsDTO: Decodable, Sendable {
 
 private struct BrewFormulaInstalledDTO: Decodable, Sendable {
     let version: String
+    let installedOnRequest: Bool?
+
+    enum CodingKeys: String, CodingKey {
+        case version
+        case installedOnRequest = "installed_on_request"
+    }
 }
 
 private struct BrewFormulaCatalogDTO: Decodable, Sendable {
@@ -2322,6 +2818,10 @@ private struct BrewFormulaCatalogDTO: Decodable, Sendable {
     let caveats: String?
     let installed: [BrewFormulaInstalledDTO]?
     let linkedKeg: String?
+    let kegOnly: Bool?
+    let pinned: Bool?
+    let pinnedVersion: String?
+    let service: JSONValue?
     let outdated: Bool?
     let deprecated: Bool?
     let disabled: Bool?
@@ -2339,9 +2839,23 @@ private struct BrewFormulaCatalogDTO: Decodable, Sendable {
         case caveats
         case installed
         case linkedKeg = "linked_keg"
+        case kegOnly = "keg_only"
+        case pinned
+        case pinnedVersion = "pinned_version"
+        case service
         case outdated
         case deprecated
         case disabled
+    }
+
+    private var hasServiceDefinition: Bool {
+        guard let service else { return false }
+        if case .null = service { return false }
+        return true
+    }
+
+    private var resolvedInstalledOnRequest: Bool? {
+        installed?.last?.installedOnRequest ?? installed?.first?.installedOnRequest
     }
 
     func toCatalogRecord() -> BrewCatalogRecord {
@@ -2370,6 +2884,12 @@ private struct BrewFormulaCatalogDTO: Decodable, Sendable {
             tap: tap ?? "homebrew/core",
             installedVersion: installedVersion,
             outdated: outdated ?? false,
+            pinned: pinned ?? false,
+            pinnedVersion: pinnedVersion,
+            installedOnRequest: resolvedInstalledOnRequest,
+            hasService: hasServiceDefinition,
+            kegOnly: kegOnly ?? false,
+            autoUpdates: false,
             appPaths: [],
             updatedAt: updatedAt
         )
@@ -2387,6 +2907,12 @@ private struct BrewFormulaCatalogDTO: Decodable, Sendable {
             tap: tap ?? "homebrew/core",
             installedVersions: (installed ?? []).map(\.version),
             outdated: outdated ?? false,
+            pinned: pinned ?? false,
+            pinnedVersion: pinnedVersion,
+            installedOnRequest: resolvedInstalledOnRequest,
+            hasService: hasServiceDefinition,
+            kegOnly: kegOnly ?? false,
+            autoUpdates: false,
             dependencies: dependencies ?? [],
             caveats: caveats,
             appPaths: [],
@@ -2409,6 +2935,9 @@ private struct BrewCaskCatalogDTO: Decodable, Sendable {
     let version: String?
     let installed: String?
     let outdated: Bool?
+    let pinned: Bool?
+    let pinnedVersion: String?
+    let autoUpdates: Bool?
     let artifacts: [JSONValue]?
     let caveats: String?
     let deprecated: Bool?
@@ -2425,6 +2954,9 @@ private struct BrewCaskCatalogDTO: Decodable, Sendable {
         case version
         case installed
         case outdated
+        case pinned
+        case pinnedVersion = "pinned_version"
+        case autoUpdates = "auto_updates"
         case artifacts
         case caveats
         case deprecated
@@ -2458,6 +2990,12 @@ private struct BrewCaskCatalogDTO: Decodable, Sendable {
             tap: tap ?? "homebrew/cask",
             installedVersion: installed ?? version ?? "",
             outdated: outdated ?? false,
+            pinned: pinned ?? false,
+            pinnedVersion: pinnedVersion,
+            installedOnRequest: nil,
+            hasService: false,
+            kegOnly: false,
+            autoUpdates: autoUpdates ?? false,
             appPaths: BrewService.extractCaskAppPaths(from: artifactList, paths: paths),
             updatedAt: updatedAt
         )
@@ -2477,6 +3015,12 @@ private struct BrewCaskCatalogDTO: Decodable, Sendable {
             tap: tap ?? "homebrew/cask",
             installedVersions: installedVersions,
             outdated: outdated ?? false,
+            pinned: pinned ?? false,
+            pinnedVersion: pinnedVersion,
+            installedOnRequest: nil,
+            hasService: false,
+            kegOnly: false,
+            autoUpdates: autoUpdates ?? false,
             dependencies: [],
             caveats: caveats,
             appPaths: BrewService.extractCaskAppPaths(from: artifactList, paths: paths),

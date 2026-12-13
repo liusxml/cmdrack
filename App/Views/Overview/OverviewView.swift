@@ -92,6 +92,15 @@ struct OverviewView: View {
 
                         OverviewDiagnosticsList(
                             store: store,
+                            isAppWriteTaskActive: appState.hasActiveWriteTask,
+                            onUpgradeVulnerable: {
+                                appState.navigate(to: .brew(filter: .outdated))
+                                Task {
+                                    await appState.workspaceStores.brew.prepareUpgradeVulnerablePlan(
+                                        minSeverity: "high"
+                                    )
+                                }
+                            },
                             onNavigate: { intent in
                                 appState.navigate(to: intent)
                             }

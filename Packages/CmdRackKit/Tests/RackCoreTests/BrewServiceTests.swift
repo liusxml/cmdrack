@@ -1819,4 +1819,407 @@ struct BrewServiceTests {
             _ = try await failingService.plan(action: .uninstall, kind: .formula, target: "jq")
         }
     }
+
+    // MARK: - Phase 6 Symmetry: Zero-Subprocess Metadata, Uses, Batch Upgrades, Reinstall, Pin & Maintenance
+
+    @Test("Parses --json=v2 metadata into inventory, search, and detail without extra subprocesses")
+    func zeroSubprocessJSONv2MetadataParsing() async throws {
+        let tempDir = try makeBrewTempDir(prefix: "brew-phase6-meta")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let paths = AppPaths.isolated(root: tempDir)
+        let dbManager = try DatabaseManager(paths: paths, readonly: false)
+        defer { try? dbManager.closeAll() }
+        let catalogStore = CatalogStore(databaseManager: dbManager)
+        let fixedNow = Date(timeIntervalSince1970: 1_765_700_000)
+
+        let infoJSON = """
+            {
+              "formulae": [
+                {
+                  "name": "postgresql@17",
+                  "full_name": "postgresql@17",
+                  "tap": "homebrew/core",
+                  "desc": "Object-relational database system",
+                  "homepage": "https://www.postgresql.org/",
+                  "versions": { "stable": "17.4" },
+                  "dependencies": ["openssl@3"],
+                  "installed": [{ "version": "17.4", "installed_on_request": true }],
+                  "linked_keg": null,
+                  "keg_only": true,
+                  "pinned": true,
+                  "pinned_version": "17.4",
+                  "service": { "name": { "macos": "homebrew.mxcl.postgresql@17" } },
+                  "outdated": false,
+                  "deprecated": false,
+                  "disabled": false
+                },
+                {
+                  "name": "oniguruma",
+                  "full_name": "oniguruma",
+                  "tap": "homebrew/core",
+                  "desc": "Regular expressions library",
+                  "versions": { "stable": "6.9.10" },
+                  "installed": [{ "version": "6.9.10", "installed_on_request": false }],
+                  "keg_only": false,
+                  "pinned": false,
+                  "service": null,
+                  "outdated": false,
+                  "deprecated": true,
+                  "disabled": false
+                }
+              ],
+              "casks": [
+                {
+                  "token": "ghostty",
+                  "full_token": "ghostty",
+                  "tap": "homebrew/cask",
+                  "name": ["Ghostty"],
+                  "desc": "Terminal emulator",
+                  "homepage": "https://ghostty.org/",
+                  "version": "1.2.0",
+                  "installed": "1.1.3",
+                  "outdated": true,
+                  "pinned": true,
+                  "pinned_version": "1.1.3",
+                  "auto_updates": true,
+                  "artifacts": [{ "app": ["Ghostty.app"] }],
+                  "deprecated": false,
+                  "disabled": false
+                }
+              ]
+            }
+            """
+
+        try catalogStore.replaceBrewCatalog(
+            kind: .formula,
+            records: [
+                BrewCatalogRecord(kind: .formula, token: "postgresql@17", desc: "Object-relational database system"),
+                BrewCatalogRecord(
+                    kind: .formula, token: "oniguruma", desc: "Regular expressions library", deprecated: true),
+            ]
+        )
+        try catalogStore.replaceBrewCatalog(
+            kind: .cask,
+            records: [
+                BrewCatalogRecord(kind: .cask, token: "ghostty", displayName: "Ghostty", desc: "Terminal emulator")
+            ]
+        )
+
+        let runner = BrewStubCommandRunner { spec throws(RackError) in
+            if spec.arguments == ["info", "--installed", "--json=v2"]
+                || spec.arguments == ["info", "--formula", "postgresql@17", "--json=v2"]
+                || spec.arguments == ["info", "--cask", "ghostty", "--json=v2"]
+            {
+                return CommandOutput(exitCode: 0, stdout: Data(infoJSON.utf8), stderr: Data(), durationMS: 12)
+            }
+            throw .commandFailed(command: "unexpected", exitCode: 1, stderrSummary: "unexpected")
+        }
+
+        let service = BrewService(
+            paths: paths,
+            commandRunner: runner,
+            httpFetcher: BrewStubHTTPFetcher { _, _ throws(RackError) in throw .networkError(detail: "unused") },
+            catalogStore: catalogStore,
+            nowProvider: { fixedNow }
+        )
+
+        let records = try await service.refreshInstalledInventory()
+        #expect(records.count == 3)
+
+        let pgRecord = try #require(records.first { $0.token == "postgresql@17" })
+        #expect(pgRecord.pinned)
+        #expect(pgRecord.pinnedVersion == "17.4")
+        #expect(pgRecord.installedOnRequest == true)
+        #expect(pgRecord.hasService)
+        #expect(pgRecord.kegOnly)
+        #expect(!pgRecord.autoUpdates)
+
+        let depRecord = try #require(records.first { $0.token == "oniguruma" })
+        #expect(depRecord.installedOnRequest == false)
+        #expect(!depRecord.hasService)
+        #expect(!depRecord.pinned)
+
+        let caskRecord = try #require(records.first { $0.token == "ghostty" })
+        #expect(caskRecord.pinned)
+        #expect(caskRecord.pinnedVersion == "1.1.3")
+        #expect(caskRecord.autoUpdates)
+        #expect(caskRecord.installedOnRequest == nil)
+
+        // Verify metadata propagates through CatalogStore search & listInstalledWithCatalogMetadata.
+        let searchPG = try #require(service.search(query: "postgresql@17").first)
+        #expect(searchPG.pinned)
+        #expect(searchPG.hasService)
+        #expect(searchPG.kegOnly)
+        #expect(searchPG.installedOnRequest == true)
+
+        let installedList = try catalogStore.listInstalledWithCatalogMetadata()
+        let listedCask = try #require(installedList.first { $0.record.token == "ghostty" })
+        #expect(listedCask.pinned)
+        #expect(listedCask.pinnedVersion == "1.1.3")
+        #expect(listedCask.autoUpdates)
+
+        // Verify detail() carries all new fields.
+        let pgDetail = try await service.detail(token: "postgresql@17", kind: .formula)
+        #expect(pgDetail.pinned)
+        #expect(pgDetail.pinnedVersion == "17.4")
+        #expect(pgDetail.hasService)
+        #expect(pgDetail.kegOnly)
+        #expect(pgDetail.installedOnRequest == true)
+
+        let caskDetail = try await service.detail(token: "ghostty", kind: .cask)
+        #expect(caskDetail.pinned)
+        #expect(caskDetail.autoUpdates)
+    }
+
+    @Test(
+        "usesInstalled, planUpgradeAll, planUpgradeVulnerable, planReinstall (no --dry-run), pin/unpin, and maintenance"
+    )
+    func phase6BrewSymmetryOperations() async throws {
+        let tempDir = try makeBrewTempDir(prefix: "brew-phase6-ops")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let paths = AppPaths.isolated(root: tempDir)
+        let dbManager = try DatabaseManager(paths: paths, readonly: false)
+        defer { try? dbManager.closeAll() }
+        let catalogStore = CatalogStore(databaseManager: dbManager)
+        let eventBus = RackEventBus()
+        let eventStream = await eventBus.subscribe()
+        let fixedNow = Date(timeIntervalSince1970: 1_765_710_000)
+
+        try catalogStore.replaceBrewCatalog(
+            kind: .cask,
+            records: [
+                BrewCatalogRecord(
+                    kind: .cask,
+                    token: "zoom",
+                    displayName: "Zoom",
+                    desc: "Video conferencing",
+                    hasPkgArtifact: true
+                )
+            ]
+        )
+        try catalogStore.replaceInstalledInventory([
+            InstalledInventoryRecord(
+                kind: .cask,
+                token: "zoom",
+                tap: "homebrew/cask",
+                installedVersion: "6.0.0",
+                outdated: true,
+                appPaths: ["/Applications/zoom.us.app"],
+                updatedAt: fixedNow
+            )
+        ])
+
+        let zoomInfoJSON = """
+            {
+              "formulae": [],
+              "casks": [
+                {
+                  "token": "zoom",
+                  "full_token": "zoom",
+                  "tap": "homebrew/cask",
+                  "name": ["Zoom"],
+                  "desc": "Video communication platform",
+                  "homepage": "https://www.zoom.us/",
+                  "version": "7.2.5.90525",
+                  "installed": "6.0.0",
+                  "outdated": true,
+                  "artifacts": [{ "pkg": ["zoomusInstallerFull.pkg"] }]
+                }
+              ]
+            }
+            """
+        let infoFixture = try loadBrewFixtureData(named: "brew_info_installed.json")
+        let runner = BrewStubCommandRunner { spec throws(RackError) in
+            if spec.arguments == ["uses", "--installed", "oniguruma"] {
+                return CommandOutput(
+                    exitCode: 0,
+                    stdout: Data("ripgrep\njq\njq\n".utf8),
+                    stderr: Data(),
+                    durationMS: 10
+                )
+            }
+            if spec.arguments == ["upgrade", "--dry-run"] {
+                return CommandOutput(
+                    exitCode: 0,
+                    stdout: Data(
+                        "==> Would upgrade 2 outdated packages:\nuv 0.13.14 -> 0.13.15\nzoom 6.0.0 -> 7.2.5\n".utf8),
+                    stderr: Data(),
+                    durationMS: 15
+                )
+            }
+            if spec.arguments == ["upgrade", "--vulnerable", "--dry-run", "--severity=high"] {
+                return CommandOutput(
+                    exitCode: 0,
+                    stdout: Data("==> Would upgrade 1 vulnerable package:\nopenssl@3 3.4.0 -> 3.4.1\n".utf8),
+                    stderr: Data(),
+                    durationMS: 15
+                )
+            }
+            if spec.arguments == ["info", "--installed", "--json=v2"]
+                || spec.arguments == ["info", "--formula", "jq", "--json=v2"]
+            {
+                return CommandOutput(exitCode: 0, stdout: infoFixture, stderr: Data(), durationMS: 12)
+            }
+            if spec.arguments == ["info", "--cask", "zoom", "--json=v2"] {
+                return CommandOutput(exitCode: 0, stdout: Data(zoomInfoJSON.utf8), stderr: Data(), durationMS: 12)
+            }
+            if spec.arguments == ["pin", "--formula", "jq"]
+                || spec.arguments == ["unpin", "--formula", "jq"]
+                || spec.arguments == ["pin", "--cask", "zoom"]
+                || spec.arguments == ["unpin", "--cask", "zoom"]
+            {
+                return CommandOutput(exitCode: 0, stdout: Data(), stderr: Data(), durationMS: 8)
+            }
+            if spec.arguments == ["cleanup", "-n"] {
+                return CommandOutput(
+                    exitCode: 0,
+                    stdout: Data(
+                        "Would remove: ~/Library/Caches/Homebrew/jq--1.8.1.bottle.tar.gz (1.2MB)\nWould remove: /opt/homebrew/Cellar/jq/1.8.1 (3.4MB)\n"
+                            .utf8
+                    ),
+                    stderr: Data(),
+                    durationMS: 10
+                )
+            }
+            if spec.arguments == ["cleanup", "-n", "-s"] {
+                return CommandOutput(
+                    exitCode: 0,
+                    stdout: Data("Would remove: ~/Library/Caches/Homebrew/downloads/abc.dmg\n".utf8),
+                    stderr: Data(),
+                    durationMS: 10
+                )
+            }
+            if spec.arguments == ["autoremove", "-n"] {
+                return CommandOutput(
+                    exitCode: 0,
+                    stdout: Data("==> Would autoremove 2 unneeded formulae:\nlibyaml\nmpdecimal\n".utf8),
+                    stderr: Data(),
+                    durationMS: 10
+                )
+            }
+            if spec.arguments == ["autoremove"] || spec.arguments == ["cleanup"] || spec.arguments == ["cleanup", "-s"]
+            {
+                return CommandOutput(exitCode: 0, stdout: Data("Cleaned.\n".utf8), stderr: Data(), durationMS: 15)
+            }
+            if spec.arguments == ["reinstall", "--formula", "jq"] {
+                return CommandOutput(
+                    exitCode: 0, stdout: Data("Reinstalled jq.\n".utf8), stderr: Data(), durationMS: 15)
+            }
+            throw .commandFailed(
+                command: "brew \(spec.arguments.joined(separator: " "))",
+                exitCode: 1,
+                stderrSummary: "unexpected command"
+            )
+        }
+
+        let service = BrewService(
+            paths: paths,
+            commandRunner: runner,
+            httpFetcher: BrewStubHTTPFetcher { _, _ throws(RackError) in throw .networkError(detail: "unused") },
+            catalogStore: catalogStore,
+            engineCoordinator: EngineCoordinator(eventBus: eventBus),
+            writabilityChecker: { _ in true },
+            nowProvider: { fixedNow }
+        )
+
+        // 1. usesInstalled deduplicates and sorts dependents.
+        let dependents = try await service.usesInstalled(formula: "oniguruma")
+        #expect(dependents == ["jq", "ripgrep"])
+
+        // 2. planUpgradeAll detects outdated .pkg cask elevation and dry-run affected list.
+        let upgradeAllPlan = try await service.planUpgradeAll()
+        #expect(upgradeAllPlan.action == .upgradeAll)
+        #expect(upgradeAllPlan.arguments == ["upgrade"])
+        #expect(upgradeAllPlan.requiresElevation)
+        #expect(upgradeAllPlan.elevationReasons.contains("cask_pkg_artifact"))
+        #expect(upgradeAllPlan.affectedPackages == ["uv", "zoom"])
+
+        // 3. planUpgradeVulnerable validates severity and passes --vulnerable --dry-run.
+        let vulnPlan = try await service.planUpgradeVulnerable(minSeverity: "HIGH")
+        #expect(vulnPlan.action == .upgradeVulnerable)
+        #expect(vulnPlan.arguments == ["upgrade", "--vulnerable", "--severity=high"])
+        #expect(vulnPlan.affectedPackages == ["openssl@3"])
+        await #expect(throws: RackError.self) {
+            _ = try await service.planUpgradeVulnerable(minSeverity: "invalid_sev")
+        }
+
+        // 4. planReinstall NEVER passes --dry-run (formula & cask + plan() routing).
+        let formulaReinstall = try await service.plan(action: .reinstall, kind: .formula, target: "jq")
+        #expect(formulaReinstall.action == .reinstall)
+        #expect(formulaReinstall.arguments == ["reinstall", "--formula", "jq"])
+        #expect(!formulaReinstall.requiresElevation)
+        #expect(formulaReinstall.dryRunOutput.contains("brew reinstall --formula jq"))
+
+        let caskReinstall = try await service.planReinstall(target: "zoom", kind: .cask)
+        #expect(caskReinstall.arguments == ["reinstall", "--cask", "zoom"])
+        #expect(caskReinstall.requiresElevation)
+        #expect(caskReinstall.elevationReasons.contains("cask_pkg_artifact"))
+        #expect(
+            !runner.recordedSpecs.contains { $0.arguments.contains("reinstall") && $0.arguments.contains("--dry-run") })
+
+        // Execute upgradeAll via interactive runner first (capturing zoom 6.0.0 -> 7.2.5.90525 CaskInventoryChanged),
+        // then formula reinstall non-interactively.
+        let interactiveRunner = BrewStubInteractiveRunner { _ in
+            InteractiveCommandResult(exitCode: 0, wasCancelled: false, durationMS: 25)
+        }
+        let upgradeAllResult = try await service.execute(plan: upgradeAllPlan, interactiveRunner: interactiveRunner)
+        #expect(upgradeAllResult.usedInteractiveRunner)
+        #expect(upgradeAllResult.caskInventoryEvent?.upgradedTokens == ["zoom"])
+        #expect(interactiveRunner.recordedSpecs.first?.arguments == ["upgrade"])
+
+        let reinstallResult = try await service.execute(plan: formulaReinstall)
+        #expect(reinstallResult.exitCode == 0)
+        #expect(!reinstallResult.wasCancelled)
+
+        // 5. pin & unpin support both --formula and --cask on Homebrew 7.0.21.
+        try await service.pin(target: "jq", kind: .formula)
+        try await service.unpin(target: "jq", kind: .formula)
+        try await service.pin(target: "zoom", kind: .cask)
+        try await service.unpin(target: "zoom", kind: .cask)
+        #expect(runner.recordedSpecs.contains { $0.arguments == ["pin", "--formula", "jq"] })
+        #expect(runner.recordedSpecs.contains { $0.arguments == ["unpin", "--cask", "zoom"] })
+
+        // 6. previewMaintenance & runMaintenance respect safe default (scrub = false).
+        let safePreview = try await service.previewMaintenance()
+        #expect(!safePreview.scrubEnabled)
+        #expect(safePreview.cleanupEntries.count == 2)
+        #expect(safePreview.autoremovePackages == ["libyaml", "mpdecimal"])
+        #expect(safePreview.hasActionableCleanup)
+        #expect(safePreview.hasActionableAutoremove)
+
+        let scrubPreview = try await service.previewMaintenance(scrub: true)
+        #expect(scrubPreview.scrubEnabled)
+        #expect(scrubPreview.cleanupEntries.count == 1)
+
+        let noopResult = try await service.runMaintenance(cleanup: false, autoremove: false)
+        #expect(!noopResult.ranCleanup && !noopResult.ranAutoremove)
+
+        let maintResult = try await service.runMaintenance(cleanup: true, autoremove: true, scrub: false)
+        #expect(maintResult.ranCleanup)
+        #expect(maintResult.ranAutoremove)
+        #expect(!maintResult.wasCancelled)
+        #expect(runner.recordedSpecs.contains { $0.arguments == ["cleanup"] })
+        #expect(!runner.recordedSpecs.contains { $0.arguments == ["cleanup", "-s"] })
+
+        // Interactive maintenance cancellation stops cleanly before cleanup.
+        let cancellingInteractive = BrewStubInteractiveRunner { _ in
+            InteractiveCommandResult(exitCode: 130, wasCancelled: true, durationMS: 5)
+        }
+        let cancelledMaint = try await service.runMaintenance(
+            cleanup: true,
+            autoremove: true,
+            interactiveRunner: cancellingInteractive
+        )
+        #expect(cancelledMaint.wasCancelled)
+        #expect(!cancelledMaint.ranCleanup)
+
+        let events = await drainBrewEvents(from: eventStream, finishing: eventBus)
+        #expect(
+            events.contains {
+                if case .brewInventoryChanged = $0 { return true }
+                return false
+            })
+    }
 }

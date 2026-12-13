@@ -1329,12 +1329,19 @@ final class AppState {
         _ = try? catalogStore.replaceBrewCatalog(kind: .cask, records: casks)
 
         try? catalogStore.replaceInstalledInventory([
-            InstalledInventoryRecord(kind: .formula, token: "jq", tap: "homebrew/core", installedVersion: "1.7.1"),
+            InstalledInventoryRecord(
+                kind: .formula,
+                token: "jq",
+                tap: "homebrew/core",
+                installedVersion: "1.7.1",
+                installedOnRequest: true
+            ),
             InstalledInventoryRecord(
                 kind: .cask,
                 token: "coteditor",
                 tap: "homebrew/cask",
                 installedVersion: "5.1.0",
+                autoUpdates: true,
                 appPaths: ["/Applications/CotEditor.app"]
             ),
         ])

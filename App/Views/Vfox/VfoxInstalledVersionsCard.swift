@@ -9,6 +9,10 @@ struct VfoxInstalledVersionsCard: View {
     let isBusy: Bool
     let onSetGlobal: (String) -> Void
     let onBindProject: (String) -> Void
+    let onUnsetGlobal: () -> Void
+    let onUnsetProject: () -> Void
+    let onReinstall: (String) -> Void
+    let onUninstall: (String) -> Void
     let onCopyText: (String) -> Void
     let onOpenAvailableVersions: () -> Void
 
@@ -83,10 +87,17 @@ struct VfoxInstalledVersionsCard: View {
                             plugin: pluginRow.name,
                             version: version,
                             isActive: local?.activeVersion == version,
+                            hasActiveVersion: !(local?.activeVersion?.isEmpty ?? true),
                             hasSelectedProject: selectedProjectURL != nil,
+                            hasProjectRequirement: !(local?.requiredVersion?.isEmpty ?? true)
+                                || local?.activeScope == "project",
                             isBusy: isBusy,
                             onSetGlobal: { onSetGlobal(version) },
                             onBindProject: { onBindProject(version) },
+                            onUnsetGlobal: onUnsetGlobal,
+                            onUnsetProject: onUnsetProject,
+                            onReinstall: { onReinstall(version) },
+                            onUninstall: { onUninstall(version) },
                             onCopyText: onCopyText
                         )
                     }
@@ -100,10 +111,16 @@ private struct VfoxInstalledVersionRow: View {
     let plugin: String
     let version: String
     let isActive: Bool
+    let hasActiveVersion: Bool
     let hasSelectedProject: Bool
+    let hasProjectRequirement: Bool
     let isBusy: Bool
     let onSetGlobal: () -> Void
     let onBindProject: () -> Void
+    let onUnsetGlobal: () -> Void
+    let onUnsetProject: () -> Void
+    let onReinstall: () -> Void
+    let onUninstall: () -> Void
     let onCopyText: (String) -> Void
 
     var body: some View {
@@ -150,9 +167,61 @@ private struct VfoxInstalledVersionRow: View {
             }
 
             Menu {
-                // Reserved slot (Phase 6 / v0.1.5): `Uninstall…`, `Reinstall…`,
-                // `Unset Global`, `Unset Project`.
-                // Reserved slot (v0.2): `Manage Aliases…`.
+                if hasActiveVersion {
+                    Button(action: onUnsetGlobal) {
+                        Label(
+                            String(
+                                localized: "vfox.action.unset_global",
+                                defaultValue: "Unset Global",
+                                table: "CoreViews"
+                            ),
+                            systemImage: "minus.circle"
+                        )
+                    }
+                    .disabled(isBusy)
+                }
+
+                if hasSelectedProject && hasProjectRequirement {
+                    Button(action: onUnsetProject) {
+                        Label(
+                            String(
+                                localized: "vfox.action.unset_project",
+                                defaultValue: "Unset Project",
+                                table: "CoreViews"
+                            ),
+                            systemImage: "folder.badge.minus"
+                        )
+                    }
+                    .disabled(isBusy)
+                }
+
+                Button(action: onReinstall) {
+                    Label(
+                        String(
+                            localized: "vfox.action.reinstall_version",
+                            defaultValue: "Reinstall Version",
+                            table: "CoreViews"
+                        ),
+                        systemImage: "arrow.clockwise"
+                    )
+                }
+                .disabled(isBusy)
+
+                Divider()
+
+                Button(role: .destructive, action: onUninstall) {
+                    Label(
+                        String(
+                            localized: "vfox.action.uninstall_version",
+                            defaultValue: "Uninstall…",
+                            table: "CoreViews"
+                        ),
+                        systemImage: "trash"
+                    )
+                }
+                .disabled(isBusy)
+
+                Divider()
 
                 Button {
                     onCopyText(version)
@@ -213,6 +282,56 @@ private struct VfoxInstalledVersionRow: View {
                 }
                 .disabled(isBusy)
             }
+
+            if hasActiveVersion {
+                Button(action: onUnsetGlobal) {
+                    Label(
+                        String(localized: "vfox.action.unset_global", defaultValue: "Unset Global", table: "CoreViews"),
+                        systemImage: "minus.circle"
+                    )
+                }
+                .disabled(isBusy)
+            }
+
+            if hasSelectedProject && hasProjectRequirement {
+                Button(action: onUnsetProject) {
+                    Label(
+                        String(
+                            localized: "vfox.action.unset_project",
+                            defaultValue: "Unset Project",
+                            table: "CoreViews"
+                        ),
+                        systemImage: "folder.badge.minus"
+                    )
+                }
+                .disabled(isBusy)
+            }
+
+            Button(action: onReinstall) {
+                Label(
+                    String(
+                        localized: "vfox.action.reinstall_version",
+                        defaultValue: "Reinstall Version",
+                        table: "CoreViews"
+                    ),
+                    systemImage: "arrow.clockwise"
+                )
+            }
+            .disabled(isBusy)
+
+            Divider()
+
+            Button(role: .destructive, action: onUninstall) {
+                Label(
+                    String(
+                        localized: "vfox.action.uninstall_version",
+                        defaultValue: "Uninstall…",
+                        table: "CoreViews"
+                    ),
+                    systemImage: "trash"
+                )
+            }
+            .disabled(isBusy)
 
             Divider()
 
