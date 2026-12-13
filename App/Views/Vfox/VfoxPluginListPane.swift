@@ -235,42 +235,12 @@ private struct VfoxPluginRow: View {
                 }
                 .disabled(isBusy)
             } else {
-                Button(action: onRefreshVersions) {
-                    Label(
-                        String(
-                            localized: "vfox.action.refresh_versions",
-                            defaultValue: "Refresh Versions",
-                            table: "CoreViews"
-                        ),
-                        systemImage: "arrow.clockwise"
-                    )
-                }
-
-                Button(action: onUpdatePlugin) {
-                    Label(
-                        String(
-                            localized: "vfox.action.update_plugin",
-                            defaultValue: "Update Plugin",
-                            table: "CoreViews"
-                        ),
-                        systemImage: "arrow.triangle.2.circlepath.circle"
-                    )
-                }
-                .disabled(isBusy)
-
-                Divider()
-
-                Button(role: .destructive, action: onRemovePlugin) {
-                    Label(
-                        String(
-                            localized: "vfox.action.remove_plugin",
-                            defaultValue: "Remove Plugin…",
-                            table: "CoreViews"
-                        ),
-                        systemImage: "trash"
-                    )
-                }
-                .disabled(isBusy)
+                VfoxInstalledPluginMenuItems(
+                    isBusy: isBusy,
+                    onRefreshVersions: onRefreshVersions,
+                    onUpdatePlugin: onUpdatePlugin,
+                    onRemovePlugin: onRemovePlugin
+                )
             }
 
             Divider()

@@ -167,59 +167,7 @@ private struct VfoxInstalledVersionRow: View {
             }
 
             Menu {
-                if hasActiveVersion {
-                    Button(action: onUnsetGlobal) {
-                        Label(
-                            String(
-                                localized: "vfox.action.unset_global",
-                                defaultValue: "Unset Global",
-                                table: "CoreViews"
-                            ),
-                            systemImage: "minus.circle"
-                        )
-                    }
-                    .disabled(isBusy)
-                }
-
-                if hasSelectedProject && hasProjectRequirement {
-                    Button(action: onUnsetProject) {
-                        Label(
-                            String(
-                                localized: "vfox.action.unset_project",
-                                defaultValue: "Unset Project",
-                                table: "CoreViews"
-                            ),
-                            systemImage: "folder.badge.minus"
-                        )
-                    }
-                    .disabled(isBusy)
-                }
-
-                Button(action: onReinstall) {
-                    Label(
-                        String(
-                            localized: "vfox.action.reinstall_version",
-                            defaultValue: "Reinstall Version",
-                            table: "CoreViews"
-                        ),
-                        systemImage: "arrow.clockwise"
-                    )
-                }
-                .disabled(isBusy)
-
-                Divider()
-
-                Button(role: .destructive, action: onUninstall) {
-                    Label(
-                        String(
-                            localized: "vfox.action.uninstall_version",
-                            defaultValue: "Uninstall…",
-                            table: "CoreViews"
-                        ),
-                        systemImage: "trash"
-                    )
-                }
-                .disabled(isBusy)
+                lifecycleMenuItems
 
                 Divider()
 
@@ -283,55 +231,7 @@ private struct VfoxInstalledVersionRow: View {
                 .disabled(isBusy)
             }
 
-            if hasActiveVersion {
-                Button(action: onUnsetGlobal) {
-                    Label(
-                        String(localized: "vfox.action.unset_global", defaultValue: "Unset Global", table: "CoreViews"),
-                        systemImage: "minus.circle"
-                    )
-                }
-                .disabled(isBusy)
-            }
-
-            if hasSelectedProject && hasProjectRequirement {
-                Button(action: onUnsetProject) {
-                    Label(
-                        String(
-                            localized: "vfox.action.unset_project",
-                            defaultValue: "Unset Project",
-                            table: "CoreViews"
-                        ),
-                        systemImage: "folder.badge.minus"
-                    )
-                }
-                .disabled(isBusy)
-            }
-
-            Button(action: onReinstall) {
-                Label(
-                    String(
-                        localized: "vfox.action.reinstall_version",
-                        defaultValue: "Reinstall Version",
-                        table: "CoreViews"
-                    ),
-                    systemImage: "arrow.clockwise"
-                )
-            }
-            .disabled(isBusy)
-
-            Divider()
-
-            Button(role: .destructive, action: onUninstall) {
-                Label(
-                    String(
-                        localized: "vfox.action.uninstall_version",
-                        defaultValue: "Uninstall…",
-                        table: "CoreViews"
-                    ),
-                    systemImage: "trash"
-                )
-            }
-            .disabled(isBusy)
+            lifecycleMenuItems
 
             Divider()
 
@@ -344,5 +244,62 @@ private struct VfoxInstalledVersionRow: View {
                 )
             }
         }
+    }
+
+    @ViewBuilder
+    private var lifecycleMenuItems: some View {
+        if hasActiveVersion {
+            Button(action: onUnsetGlobal) {
+                Label(
+                    String(
+                        localized: "vfox.action.unset_global",
+                        defaultValue: "Unset Global",
+                        table: "CoreViews"
+                    ),
+                    systemImage: "minus.circle"
+                )
+            }
+            .disabled(isBusy)
+        }
+
+        if hasSelectedProject && hasProjectRequirement {
+            Button(action: onUnsetProject) {
+                Label(
+                    String(
+                        localized: "vfox.action.unset_project",
+                        defaultValue: "Unset Project",
+                        table: "CoreViews"
+                    ),
+                    systemImage: "folder.badge.minus"
+                )
+            }
+            .disabled(isBusy)
+        }
+
+        Button(action: onReinstall) {
+            Label(
+                String(
+                    localized: "vfox.action.reinstall_version",
+                    defaultValue: "Reinstall Version",
+                    table: "CoreViews"
+                ),
+                systemImage: "arrow.clockwise"
+            )
+        }
+        .disabled(isBusy)
+
+        Divider()
+
+        Button(role: .destructive, action: onUninstall) {
+            Label(
+                String(
+                    localized: "vfox.action.uninstall_version",
+                    defaultValue: "Uninstall…",
+                    table: "CoreViews"
+                ),
+                systemImage: "trash"
+            )
+        }
+        .disabled(isBusy)
     }
 }

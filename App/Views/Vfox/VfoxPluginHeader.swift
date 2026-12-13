@@ -89,42 +89,12 @@ struct VfoxPluginHeader: View {
                     .accessibilityIdentifier("cmdrack.vfox.verifyTerminal")
 
                     Menu {
-                        Button(action: onRefreshVersions) {
-                            Label(
-                                String(
-                                    localized: "vfox.action.refresh_versions",
-                                    defaultValue: "Refresh Versions",
-                                    table: "CoreViews"
-                                ),
-                                systemImage: "arrow.clockwise"
-                            )
-                        }
-
-                        Button(action: onUpdatePlugin) {
-                            Label(
-                                String(
-                                    localized: "vfox.action.update_plugin",
-                                    defaultValue: "Update Plugin",
-                                    table: "CoreViews"
-                                ),
-                                systemImage: "arrow.triangle.2.circlepath.circle"
-                            )
-                        }
-                        .disabled(isBusy)
-
-                        Divider()
-
-                        Button(role: .destructive, action: onRemovePlugin) {
-                            Label(
-                                String(
-                                    localized: "vfox.action.remove_plugin",
-                                    defaultValue: "Remove Plugin…",
-                                    table: "CoreViews"
-                                ),
-                                systemImage: "trash"
-                            )
-                        }
-                        .disabled(isBusy)
+                        VfoxInstalledPluginMenuItems(
+                            isBusy: isBusy,
+                            onRefreshVersions: onRefreshVersions,
+                            onUpdatePlugin: onUpdatePlugin,
+                            onRemovePlugin: onRemovePlugin
+                        )
 
                         Divider()
 
@@ -168,5 +138,53 @@ struct VfoxPluginHeader: View {
                 }
             }
         }
+    }
+}
+
+/// Shared menu items for installed vfox plugins used by both `VfoxPluginHeader`'s overflow `Menu`
+/// and `VfoxPluginListPane`'s row `.contextMenu`.
+struct VfoxInstalledPluginMenuItems: View {
+    let isBusy: Bool
+    let onRefreshVersions: () -> Void
+    let onUpdatePlugin: () -> Void
+    let onRemovePlugin: () -> Void
+
+    var body: some View {
+        Button(action: onRefreshVersions) {
+            Label(
+                String(
+                    localized: "vfox.action.refresh_versions",
+                    defaultValue: "Refresh Versions",
+                    table: "CoreViews"
+                ),
+                systemImage: "arrow.clockwise"
+            )
+        }
+
+        Button(action: onUpdatePlugin) {
+            Label(
+                String(
+                    localized: "vfox.action.update_plugin",
+                    defaultValue: "Update Plugin",
+                    table: "CoreViews"
+                ),
+                systemImage: "arrow.triangle.2.circlepath.circle"
+            )
+        }
+        .disabled(isBusy)
+
+        Divider()
+
+        Button(role: .destructive, action: onRemovePlugin) {
+            Label(
+                String(
+                    localized: "vfox.action.remove_plugin",
+                    defaultValue: "Remove Plugin…",
+                    table: "CoreViews"
+                ),
+                systemImage: "trash"
+            )
+        }
+        .disabled(isBusy)
     }
 }

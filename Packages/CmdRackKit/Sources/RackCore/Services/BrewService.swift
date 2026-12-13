@@ -1197,21 +1197,7 @@ public struct BrewService: Sendable {
             "Non-mutating preview synthesized from package metadata (no changes have been made):",
             "Target: \(kind.rawValue) \(target)",
         ]
-        if let liveDetail = try? await detail(token: target, kind: kind) {
-            if !liveDetail.installedVersions.isEmpty {
-                lines.append("Installed version(s): \(liveDetail.installedVersions.joined(separator: ", "))")
-            }
-            if !liveDetail.appPaths.isEmpty {
-                lines.append("App bundle(s): \(liveDetail.appPaths.joined(separator: ", "))")
-            }
-            lines.append("Tap: \(liveDetail.tap)")
-        } else if let cached = try? catalogStore.installedRecord(kind: kind, token: target) {
-            lines.append("Installed version(s): \(cached.installedVersion)")
-            if !cached.appPaths.isEmpty {
-                lines.append("App bundle(s): \(cached.appPaths.joined(separator: ", "))")
-            }
-            lines.append("Tap: \(cached.tap)")
-        }
+        await appendMetadataPreviewLines(to: &lines, kind: kind, target: target)
         return lines.joined(separator: "\n")
     }
 
@@ -1544,6 +1530,15 @@ public struct BrewService: Sendable {
             "Non-mutating summary generated from package metadata (no changes have been made):",
             "Command: brew reinstall \(kind == .cask ? "--cask" : "--formula") \(target)",
         ]
+        await appendMetadataPreviewLines(to: &lines, kind: kind, target: target)
+        return lines.joined(separator: "\n")
+    }
+
+    private func appendMetadataPreviewLines(
+        to lines: inout [String],
+        kind: PackageKind,
+        target: String
+    ) async {
         if let liveDetail = try? await detail(token: target, kind: kind) {
             if !liveDetail.installedVersions.isEmpty {
                 lines.append("Installed version(s): \(liveDetail.installedVersions.joined(separator: ", "))")
@@ -1559,7 +1554,6 @@ public struct BrewService: Sendable {
             }
             lines.append("Tap: \(cached.tap)")
         }
-        return lines.joined(separator: "\n")
     }
 
     /// Stage 2: executes a planned Homebrew mutation serially via `EngineCoordinator.runExclusive(engine: .brew)`,
