@@ -111,7 +111,7 @@ final class AIMCPStore {
     // MARK: - Internal Handles
 
     @ObservationIgnored private weak var appState: AppState?
-    @ObservationIgnored private let eventSubscription = AuxEventBusSubscription()
+    @ObservationIgnored private let eventSubscription = RackEventBusSubscription()
     @ObservationIgnored private var hasStarted = false
     @ObservationIgnored private var needsRefresh = false
 
@@ -476,7 +476,7 @@ final class AIMCPStore {
 
     func copySkillMarkdown() {
         lastExportedSkillURL = nil
-        AuxPasteboard.copy(skillMarkdown)
+        RackPasteboard.copy(skillMarkdown)
         statusBannerMessage = String(
             localized: "mcp.status.skill_copied",
             defaultValue: "Copied Coding Agent SKILL.md to the clipboard.",
@@ -650,7 +650,7 @@ final class AIMCPStore {
 
     func copySnippet(_ text: String, clientName: String) {
         lastExportedSkillURL = nil
-        AuxPasteboard.copy(text)
+        RackPasteboard.copy(text)
         statusBannerMessage = String(
             localized: "mcp.status.snippet_copied",
             defaultValue: "Copied \(clientName) MCP configuration snippet to the clipboard.",
@@ -668,7 +668,7 @@ final class AIMCPStore {
                 "[\(ts)] \(entry.tool) \(status) \(entry.durationMS)ms cid=\(entry.correlationID.uuidString.lowercased()) \(summary)"
         }
         let payload = CredentialRedactor.redact(lines.joined(separator: "\n"))
-        AuxPasteboard.copy(payload)
+        RackPasteboard.copy(payload)
         statusBannerMessage = String(
             localized: "mcp.status.audit_copied",
             defaultValue: "Copied sanitized MCP audit log summary to the clipboard.",

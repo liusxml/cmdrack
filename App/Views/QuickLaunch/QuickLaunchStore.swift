@@ -106,7 +106,7 @@ final class QuickLaunchStore {
     // MARK: - Internal Handles
 
     @ObservationIgnored private weak var appState: AppState?
-    @ObservationIgnored private let eventSubscription = AuxEventBusSubscription()
+    @ObservationIgnored private let eventSubscription = RackEventBusSubscription()
     @ObservationIgnored private var validationTask: Task<Void, Never>?
     @ObservationIgnored private var editorSessionID = UUID()
     @ObservationIgnored private var iconCache: [String: NSImage] = [:]
