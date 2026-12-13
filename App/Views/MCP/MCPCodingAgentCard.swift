@@ -88,7 +88,7 @@ struct MCPCodingAgentCard: View {
                 labelsHidden: true,
                 controlSize: .regular
             ) { enabled in
-                Task { await store.setCLISymlinkEnabled(enabled) }
+                await store.setCLISymlinkEnabled(enabled)
             }
             .accessibilityIdentifier("cmdrack.mcp.cliSymlinkToggle")
         }

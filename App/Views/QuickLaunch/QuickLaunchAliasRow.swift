@@ -15,8 +15,8 @@ struct QuickLaunchAliasRow: View {
     let appExists: Bool
     let isSelected: Bool
     let isBusy: Bool
-    let onToggleEnabled: (Bool) -> Void
-    let onToggleSyncZsh: (Bool) -> Void
+    let onToggleEnabled: @MainActor (Bool) async -> Void
+    let onToggleSyncZsh: @MainActor (Bool) async -> Void
     let onLaunch: () -> Void
     let onEdit: () -> Void
     let onReveal: () -> Void

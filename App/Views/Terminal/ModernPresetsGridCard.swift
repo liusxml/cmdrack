@@ -65,7 +65,7 @@ struct ModernPresetsGridCard: View {
                 Task { await store.preparePresetInstall(for: preset) }
             },
             onToggleInit: { enabled in
-                Task { await store.togglePresetInitEntry(for: preset, enabled: enabled) }
+                await store.togglePresetInitEntry(for: preset, enabled: enabled)
             },
             onCopyBrewCommand: {
                 let command =
@@ -167,7 +167,7 @@ private struct TerminalPresetCard: View {
     let isToggleDisabled: Bool
     let starshipStyle: Binding<StarshipPromptStyle>?
     let onInstallOrRecheck: () -> Void
-    let onToggleInit: (Bool) -> Void
+    let onToggleInit: @MainActor (Bool) async -> Void
     let onCopyBrewCommand: () -> Void
 
     var body: some View {
@@ -329,7 +329,7 @@ private struct TerminalPresetCard: View {
 
         if preset.shellInitSnippet != nil {
             Button {
-                onToggleInit(!isInitEnabled)
+                Task { await onToggleInit(!isInitEnabled) }
             } label: {
                 Label(
                     isInitEnabled

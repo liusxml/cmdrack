@@ -6315,6 +6315,28 @@
         }
       }
     },
+    "terminal.syntax_error.full_output": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Full /bin/zsh -n Diagnostic Output"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "完整 /bin/zsh -n 诊断输出"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "完整 /bin/zsh -n 診斷輸出"
+          }
+        }
+      }
+    },
     "terminal.syntax_error.title": {
       "localizations": {
         "en": {

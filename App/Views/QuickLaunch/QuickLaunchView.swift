@@ -188,10 +188,10 @@ struct QuickLaunchView: View {
                     isSelected: store.selectedAliasID == entry.id,
                     isBusy: store.isSaving,
                     onToggleEnabled: { enabled in
-                        Task { await store.setAliasEnabled(entry, enabled: enabled) }
+                        await store.setAliasEnabled(entry, enabled: enabled)
                     },
                     onToggleSyncZsh: { sync in
-                        Task { await store.setSyncTerminalFunction(entry, sync: sync) }
+                        await store.setSyncTerminalFunction(entry, sync: sync)
                     },
                     onLaunch: {
                         store.launchApplication(at: entry.targetPath)

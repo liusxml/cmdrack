@@ -44,17 +44,19 @@ extension View {
 
 /// Declarative switch wrapper for store-backed async boolean mutations without closure `Binding(get:set:)`.
 ///
-/// Mirrors the external source of truth via `.onChange` and reverts automatically if an async
-/// mutation fails without changing the underlying model state.
+/// Mirrors the external source of truth via `.onChange`, awaits the async mutation directly, and
+/// snaps `localValue` back to `value` if the operation fails synchronously or asynchronously
+/// without changing the underlying model state.
 struct RackAsyncToggle: View {
     let title: String
     let value: Bool
     let isDisabled: Bool
     let labelsHidden: Bool
     let controlSize: ControlSize
-    let onToggle: (Bool) -> Void
+    let onToggle: @MainActor (Bool) async -> Void
 
     @State private var localValue: Bool
+    @State private var isPending = false
 
     init(
         _ title: String,
@@ -62,7 +64,7 @@ struct RackAsyncToggle: View {
         isDisabled: Bool = false,
         labelsHidden: Bool = false,
         controlSize: ControlSize = .small,
-        onToggle: @escaping (Bool) -> Void
+        onToggle: @escaping @MainActor (Bool) async -> Void
     ) {
         self.title = title
         self.value = value
@@ -77,20 +79,21 @@ struct RackAsyncToggle: View {
         toggleView
             .toggleStyle(.switch)
             .controlSize(controlSize)
-            .disabled(isDisabled)
+            .disabled(isDisabled || isPending)
             .onChange(of: value) { _, newValue in
                 if localValue != newValue {
                     localValue = newValue
                 }
             }
-            .onChange(of: isDisabled) { _, disabled in
-                if !disabled && localValue != value {
-                    localValue = value
-                }
-            }
             .onChange(of: localValue) { _, newValue in
-                if newValue != value {
-                    onToggle(newValue)
+                guard newValue != value, !isPending else { return }
+                isPending = true
+                Task { @MainActor in
+                    await onToggle(newValue)
+                    isPending = false
+                    if localValue != value {
+                        localValue = value
+                    }
                 }
             }
     }

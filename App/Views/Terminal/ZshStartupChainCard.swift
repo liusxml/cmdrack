@@ -15,7 +15,7 @@ struct ZshStartupChainCard: View {
         for ref in scan.brewShellenvLocations {
             items.append(
                 HookReferenceItem(
-                    id: "brew|\(ref.fileRole.rawValue)|\(ref.lineNumber)|\(ref.lineContent)",
+                    id: "brew|\(ref.filePath)|\(ref.fileRole.rawValue)|\(ref.lineNumber)|\(ref.lineContent)",
                     label: "brew shellenv",
                     reference: ref,
                     tone: ref.isConditionalGuard ? .success : .accent,
@@ -26,7 +26,7 @@ struct ZshStartupChainCard: View {
         for ref in scan.vfoxActivateLocations {
             items.append(
                 HookReferenceItem(
-                    id: "vfox|\(ref.fileRole.rawValue)|\(ref.lineNumber)|\(ref.lineContent)",
+                    id: "vfox|\(ref.filePath)|\(ref.fileRole.rawValue)|\(ref.lineNumber)|\(ref.lineContent)",
                     label: "vfox activate zsh",
                     reference: ref,
                     tone: .neutral,
@@ -323,6 +323,6 @@ private struct HookReferenceItem: Identifiable {
 
 private extension ShellVersionManagerConflict {
     var stableID: String {
-        "\(manager)|\(fileRole.rawValue)|\(lineNumber)|\(lineSnippet)"
+        "\(manager)|\(filePath)|\(fileRole.rawValue)|\(lineNumber)|\(lineSnippet)"
     }
 }

@@ -16,6 +16,7 @@ struct TerminalToolsView: View {
 
     @Bindable var store: TerminalStore
     @State private var requestedEditorFocus: TerminalEditorFocusField?
+    @State private var isSyntaxDiagnosticExpanded = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -104,8 +105,35 @@ struct TerminalToolsView: View {
                 style: .topStrip,
                 title: title,
                 message: syntaxError,
-                onDismiss: { store.dismissSyntaxError() }
+                actionTitle: String(localized: "aux.common.copy", defaultValue: "Copy", table: "AuxViews"),
+                onAction: { RackPasteboard.copy(syntaxError) },
+                onDismiss: {
+                    isSyntaxDiagnosticExpanded = false
+                    store.dismissSyntaxError()
+                }
             )
+
+            VStack(alignment: .leading, spacing: 0) {
+                DisclosureGroup(isExpanded: $isSyntaxDiagnosticExpanded) {
+                    RackCodeContainer(text: syntaxError, maxHeight: 160)
+                        .padding(.top, RackSpacing.xs)
+                } label: {
+                    Text(
+                        String(
+                            localized: "terminal.syntax_error.full_output",
+                            defaultValue: "Full /bin/zsh -n Diagnostic Output",
+                            table: "AuxViews"
+                        )
+                    )
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, RackSpacing.lg)
+                .padding(.vertical, RackSpacing.xs)
+
+                Divider()
+            }
+            .background(RackSemanticColor.destructive.opacity(0.06))
         }
 
         if let inventoryWarning = store.inventoryRefreshWarningMessage {

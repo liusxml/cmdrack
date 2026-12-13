@@ -147,7 +147,7 @@ struct ManagedShellEntriesCard: View {
                             renderedLine: TerminalStore.formatDisplayLine(for: entry, prefix: "export "),
                             isDisabled: store.isSavingShell,
                             onToggleEnabled: { enabled in
-                                Task { await store.setEntryEnabled(entry, enabled: enabled) }
+                                await store.setEntryEnabled(entry, enabled: enabled)
                             },
                             onEdit: {
                                 store.beginEditingEnvEntry(entry)
@@ -249,7 +249,7 @@ struct ManagedShellEntriesCard: View {
                             renderedLine: TerminalStore.formatDisplayLine(for: entry, prefix: "alias "),
                             isDisabled: store.isSavingShell,
                             onToggleEnabled: { enabled in
-                                Task { await store.setEntryEnabled(entry, enabled: enabled) }
+                                await store.setEntryEnabled(entry, enabled: enabled)
                             },
                             onEdit: {
                                 store.beginEditingAliasEntry(entry)
@@ -362,7 +362,7 @@ private struct ManagedShellEntryRow: View {
     let entry: ShellEntry
     let renderedLine: String
     let isDisabled: Bool
-    let onToggleEnabled: (Bool) -> Void
+    let onToggleEnabled: @MainActor (Bool) async -> Void
     let onEdit: () -> Void
     let onCopy: () -> Void
     let onDelete: () -> Void
