@@ -177,10 +177,10 @@ final class CmdRackUITests: XCTestCase {
         let app = try launchApp()
         selectSidebarSection("cmdrack.nav.quicklaunch", in: app)
 
-        let searchField = textField(in: app, identifier: "cmdrack.quicklaunch.search")
+        let searchField = toolbarSearchField(in: app)
         XCTAssertTrue(
             searchField.waitForExistence(timeout: 5),
-            "Expected Quick Launch filter field 'cmdrack.quicklaunch.search' to exist."
+            "Expected native toolbar Quick Launch search field to exist."
         )
 
         let testLauncherButton = element(in: app, identifier: "cmdrack.quicklaunch.testLauncher")

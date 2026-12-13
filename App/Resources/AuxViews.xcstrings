@@ -133,6 +133,28 @@
         }
       }
     },
+    "mcp.action.copy_config_path": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copy Config Path"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "复制配置路径"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "複製設定路徑"
+          }
+        }
+      }
+    },
     "mcp.action.export_skill": {
       "localizations": {
         "en": {
@@ -173,6 +195,50 @@
           "stringUnit": {
             "state": "translated",
             "value": "重新巡檢"
+          }
+        }
+      }
+    },
+    "mcp.audit.copy_cid": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copy Correlation ID"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "复制关联 ID"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "複製關聯 ID"
+          }
+        }
+      }
+    },
+    "mcp.audit.copy_entry": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copy Log Entry"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "复制日志条目"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "複製日誌項目"
           }
         }
       }
@@ -327,6 +393,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "僅成功"
+          }
+        }
+      }
+    },
+    "mcp.audit.filter_by_tool": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Filter by This Tool"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "按此工具筛选"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "依此工具篩選"
           }
         }
       }
@@ -1277,6 +1365,50 @@
         }
       }
     },
+    "mcp.meta.counts": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$lld clients audited · %2$lld log entries"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已审计 %1$lld 个客户端 · %2$lld 条日志"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已稽核 %1$lld 個用戶端 · %2$lld 筆日誌"
+          }
+        }
+      }
+    },
+    "mcp.meta.dual_track": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dual-track CLI & read-only MCP"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "双轨 CLI 与只读 MCP"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "雙軌 CLI 與唯讀 MCP"
+          }
+        }
+      }
+    },
     "mcp.overlap.description": {
       "localizations": {
         "en": {
@@ -1519,6 +1651,28 @@
         }
       }
     },
+    "mcp.status.cid_copied": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copied correlation ID to the clipboard."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已将关联 ID 复制到剪贴板。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已將關聯 ID 複製至剪貼簿。"
+          }
+        }
+      }
+    },
     "mcp.status.claude_registered": {
       "localizations": {
         "en": {
@@ -1581,6 +1735,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "已從 Claude Desktop 設定移除 'cmdrack' 節點，其餘服務設定保持不變。"
+          }
+        }
+      }
+    },
+    "mcp.status.path_copied": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copied configuration path to the clipboard."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已将配置路径复制到剪贴板。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已將設定路徑複製至剪貼簿。"
           }
         }
       }
@@ -2993,6 +3169,28 @@
         }
       }
     },
+    "quicklaunch.meta.counts": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$lld aliases · %2$lld synced to Zsh"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$lld 个别名 · %2$lld 个已同步至 Zsh"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$lld 個別名 · %2$lld 個已同步至 Zsh"
+          }
+        }
+      }
+    },
     "quicklaunch.metric.auto_cask": {
       "localizations": {
         "en": {
@@ -3125,6 +3323,28 @@
         }
       }
     },
+    "quicklaunch.row.copy_alias": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copy Alias"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "复制别名"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "複製別名"
+          }
+        }
+      }
+    },
     "quicklaunch.row.delete_help": {
       "localizations": {
         "en": {
@@ -3235,6 +3455,28 @@
         }
       }
     },
+    "quicklaunch.row.more_actions": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "More Actions"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更多操作"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更多動作"
+          }
+        }
+      }
+    },
     "quicklaunch.row.zsh_func": {
       "localizations": {
         "en": {
@@ -3253,6 +3495,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "Zsh 函式"
+          }
+        }
+      }
+    },
+    "quicklaunch.row.zsh_short": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Zsh"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Zsh"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Zsh"
           }
         }
       }
@@ -3297,6 +3561,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "搜尋短別名、應用程式名稱或 Cask 識別碼（⌘F）…"
+          }
+        }
+      }
+    },
+    "quicklaunch.status.copied_alias": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copied short alias '%@' to the clipboard."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已将短别名“%@”复制到剪贴板。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已將短別名「%@」複製至剪貼簿。"
           }
         }
       }
@@ -4599,6 +4885,72 @@
         }
       }
     },
+    "terminal.meta.managed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Managed Zsh & CLI presets"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "托管 Zsh 与 CLI 预设"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "託管 Zsh 與 CLI 預設"
+          }
+        }
+      }
+    },
+    "terminal.meta.optimal": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Zsh startup order optimal"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Zsh 启动顺序最佳"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Zsh 啟動順序最佳"
+          }
+        }
+      }
+    },
+    "terminal.meta.pending_sync": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unsynced shell.zsh changes"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "有未同步的 shell.zsh 变更"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "有未同步的 shell.zsh 變更"
+          }
+        }
+      }
+    },
     "terminal.order.both_missing": {
       "localizations": {
         "en": {
@@ -5193,6 +5545,28 @@
         }
       }
     },
+    "terminal.presets.copy_brew_cmd": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copy CLI Command"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "复制 CLI 命令"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "複製 CLI 指令"
+          }
+        }
+      }
+    },
     "terminal.presets.delegated_note": {
       "localizations": {
         "en": {
@@ -5211,6 +5585,50 @@
           "stringUnit": {
             "state": "translated",
             "value": "100% 委託 Homebrew 安裝（--dry-run 預覽 + PTY 執行）"
+          }
+        }
+      }
+    },
+    "terminal.presets.disable_init": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Disable Zsh Init"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "禁用 Zsh 初始化"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "停用 Zsh 初始化"
+          }
+        }
+      }
+    },
+    "terminal.presets.enable_init": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enable Zsh Init"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "启用 Zsh 初始化"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "啟用 Zsh 初始化"
           }
         }
       }
@@ -5255,6 +5673,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "已安裝"
+          }
+        }
+      }
+    },
+    "terminal.presets.manage": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Manage"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "管理"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "管理"
           }
         }
       }
@@ -5325,6 +5765,28 @@
         }
       }
     },
+    "terminal.preview.collapse": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show Fewer Lines"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "收起预览"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "收合預覽"
+          }
+        }
+      }
+    },
     "terminal.preview.empty": {
       "localizations": {
         "en": {
@@ -5387,6 +5849,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "預覽檔案"
+          }
+        }
+      }
+    },
+    "terminal.preview.show_all": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show All (%lld lines)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "展开全部（%lld 行）"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "展開全部（%lld 行）"
           }
         }
       }
@@ -5827,6 +6311,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "已通過 /bin/zsh -n 校驗並更新 ~/.config/cmdrack/shell.zsh。"
+          }
+        }
+      }
+    },
+    "terminal.syntax_error.full_output": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Full /bin/zsh -n Diagnostic Output"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "完整 /bin/zsh -n 诊断输出"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "完整 /bin/zsh -n 診斷輸出"
           }
         }
       }

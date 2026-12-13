@@ -5,6 +5,8 @@ import SwiftUI
 struct QuickLauncherPanelView: View {
     @Bindable var controller: QuickLauncherPanelController
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @FocusState private var isSearchFocused: Bool
 
     var body: some View {
@@ -18,11 +20,21 @@ struct QuickLauncherPanelView: View {
         .frame(width: 620, height: 440)
         .background {
             if reduceTransparency {
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                RackRadius.panelShape
                     .fill(Color(nsColor: .windowBackgroundColor))
             }
         }
-        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .containerShape(.rect(cornerRadius: RackRadius.panel, style: .continuous))
+        .clipShape(RackRadius.panelShape)
+        .overlay {
+            if reduceTransparency || colorSchemeContrast == .increased {
+                RackRadius.panelShape
+                    .strokeBorder(
+                        RackSurface.chromeBorder(contrast: colorSchemeContrast),
+                        lineWidth: RackSurface.borderLineWidth(contrast: colorSchemeContrast)
+                    )
+            }
+        }
         .onAppear {
             isSearchFocused = true
         }
@@ -50,7 +62,7 @@ struct QuickLauncherPanelView: View {
     // MARK: - Search Header
 
     private var searchHeader: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: RackSpacing.sm) {
             Image(systemName: "magnifyingglass")
                 .font(.title3.weight(.medium))
                 .foregroundStyle(.secondary)
@@ -78,10 +90,9 @@ struct QuickLauncherPanelView: View {
                 } label: {
                     Image(systemName: "xmark.circle.fill")
                         .foregroundStyle(.secondary)
-                        .frame(width: 36, height: 36)
-                        .contentShape(Rectangle())
+                        .rackTouchHitTarget()
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(RackPlainPressButtonStyle())
                 .accessibilityLabel(
                     String(localized: "quicklauncher.clear_search", defaultValue: "Clear search")
                 )
@@ -90,19 +101,14 @@ struct QuickLauncherPanelView: View {
             Button {
                 controller.hide()
             } label: {
-                Text(String(localized: "quicklauncher.esc_badge", defaultValue: "ESC"))
-                    .font(.caption.monospaced().weight(.semibold))
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .frame(minWidth: 36, minHeight: 36)
-                    .contentShape(Rectangle())
+                RackKeycap(String(localized: "quicklauncher.esc_badge", defaultValue: "ESC"))
+                    .rackTouchHitTarget()
             }
-            .buttonStyle(.plain)
+            .buttonStyle(RackPlainPressButtonStyle())
             .accessibilityLabel(String(localized: "common.close", defaultValue: "Close"))
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
+        .padding(.horizontal, RackSpacing.md)
+        .padding(.vertical, RackSpacing.xs)
     }
 
     // MARK: - Dense Results List (No Liquid Glass on content rows)
@@ -110,17 +116,14 @@ struct QuickLauncherPanelView: View {
     private var resultsBody: some View {
         Group {
             if controller.results.isEmpty {
-                ContentUnavailableView(
-                    String(localized: "quicklauncher.empty.title", defaultValue: "No Matching Applications"),
+                RackEmptyStateView(
+                    title: String(localized: "quicklauncher.empty.title", defaultValue: "No Matching Applications"),
                     systemImage: "app.dashed",
-                    description: Text(
-                        String(
-                            localized: "quicklauncher.empty.description",
-                            defaultValue: "Try a different app name or add a short alias in Quick Launch."
-                        )
+                    description: String(
+                        localized: "quicklauncher.empty.description",
+                        defaultValue: "Try a different app name or add a short alias in Quick Launch."
                     )
                 )
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollViewReader { proxy in
                     ScrollView {
@@ -134,15 +137,20 @@ struct QuickLauncherPanelView: View {
                                     controller.selectedIndex = index
                                     controller.launch(item: item)
                                 }
-                                .id(index)
+                                .id(item.id)
                             }
                         }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 8)
+                        .padding(.horizontal, RackSpacing.xs)
+                        .padding(.vertical, RackSpacing.xs)
                     }
-                    .onChange(of: controller.selectedIndex) { _, newIndex in
-                        withAnimation(.easeOut(duration: 0.12)) {
-                            proxy.scrollTo(newIndex, anchor: .center)
+                    .onChange(of: controller.selectedIndex) { _, _ in
+                        guard let targetID = controller.selectedItemID else { return }
+                        if reduceMotion {
+                            proxy.scrollTo(targetID, anchor: .center)
+                        } else {
+                            withAnimation(.easeOut(duration: 0.12)) {
+                                proxy.scrollTo(targetID, anchor: .center)
+                            }
                         }
                     }
                 }
@@ -151,10 +159,10 @@ struct QuickLauncherPanelView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    // MARK: - Footer Hints
+    // MARK: - Footer Hints (Concentric Bottom Edge + RackKeycap)
 
     private var footerBar: some View {
-        HStack(spacing: 14) {
+        HStack(spacing: RackSpacing.sm) {
             Label(
                 String(localized: "quicklauncher.footer.title", defaultValue: "CmdRack Quick Launch"),
                 systemImage: "bolt.circle.fill"
@@ -162,31 +170,57 @@ struct QuickLauncherPanelView: View {
             .font(.caption.weight(.medium))
             .foregroundStyle(.secondary)
 
-            Spacer()
+            Spacer(minLength: RackSpacing.xs)
 
-            Text(
-                String(
-                    localized: "quicklauncher.footer.hints",
-                    defaultValue: "↑↓ Navigate · ↩ Launch · ⎋ Close"
+            HStack(spacing: RackSpacing.sm) {
+                keyHint(
+                    keys: "↑↓",
+                    label: String(localized: "quicklauncher.hint.navigate", defaultValue: "Navigate")
                 )
-            )
-            .font(.caption)
-            .foregroundStyle(.secondary)
+                keyHint(
+                    keys: "↩",
+                    label: String(localized: "quicklauncher.hint.launch", defaultValue: "Launch")
+                )
+                keyHint(
+                    keys: "⎋",
+                    label: String(localized: "quicklauncher.hint.close", defaultValue: "Close")
+                )
+            }
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 8)
+        .padding(.horizontal, RackSpacing.md)
+        .padding(.vertical, RackSpacing.xs)
+        .background(
+            Color(nsColor: .controlBackgroundColor).opacity(reduceTransparency ? 0.9 : 0.28),
+            in: ConcentricRectangle(uniformTopCorners: .fixed(0), uniformBottomCorners: .concentric)
+        )
+    }
+
+    private func keyHint(keys: String, label: String) -> some View {
+        HStack(spacing: RackSpacing.xxs) {
+            RackKeycap(keys)
+            Text(label)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
     }
 }
 
 private struct QuickLauncherResultRow: View {
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+
     let item: QuickLaunchSearchItem
     let icon: NSImage
     let isSelected: Bool
     let onLaunch: () -> Void
 
     var body: some View {
+        let selectionShape = ConcentricRectangle(
+            corners: .concentric(minimum: .fixed(RackRadius.row)),
+            isUniform: true
+        )
+
         Button(action: onLaunch) {
-            HStack(spacing: 12) {
+            HStack(spacing: RackSpacing.sm) {
                 Image(nsImage: icon)
                     .resizable()
                     .interpolation(.high)
@@ -194,9 +228,9 @@ private struct QuickLauncherResultRow: View {
                     .accessibilityHidden(true)
 
                 VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 6) {
+                    HStack(spacing: RackSpacing.xs) {
                         Text(item.app.name)
-                            .font(.body.weight(.medium))
+                            .font(RackTypography.rowTitle)
                             .foregroundStyle(.primary)
                             .lineLimit(1)
 
@@ -206,7 +240,7 @@ private struct QuickLauncherResultRow: View {
                                 .foregroundStyle(.white)
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 2)
-                                .background(Color.accentColor, in: Capsule())
+                                .background(RackSemanticColor.accent, in: Capsule())
                         }
                     }
 
@@ -217,34 +251,45 @@ private struct QuickLauncherResultRow: View {
                         .truncationMode(.middle)
                 }
 
-                Spacer(minLength: 8)
+                Spacer(minLength: RackSpacing.xs)
 
                 if let primaryAlias = item.matchedAlias ?? item.aliases.first {
                     Text(primaryAlias.alias)
                         .font(.callout.monospaced().weight(.semibold))
-                        .foregroundStyle(isSelected ? Color.accentColor : .secondary)
+                        .foregroundStyle(isSelected ? RackSemanticColor.accent : .secondary)
                         .padding(.horizontal, 10)
-                        .padding(.vertical, 4)
+                        .padding(.vertical, RackSpacing.xxs)
                         .background(
-                            isSelected ? Color.accentColor.opacity(0.16) : Color.secondary.opacity(0.12),
+                            isSelected
+                                ? RackSemanticColor.accent.opacity(colorSchemeContrast == .increased ? 0.24 : 0.16)
+                                : Color.secondary.opacity(0.12),
                             in: Capsule()
                         )
                 }
             }
-            .padding(.horizontal, 12)
+            .padding(.horizontal, RackSpacing.sm)
             .padding(.vertical, 6)
             .frame(maxWidth: .infinity, minHeight: 46, alignment: .leading)
             .background(
-                isSelected ? Color.accentColor.opacity(0.14) : Color.clear,
-                in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                isSelected
+                    ? RackSemanticColor.accent.opacity(colorSchemeContrast == .increased ? 0.22 : 0.14)
+                    : Color.clear,
+                in: selectionShape
             )
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(RackPlainPressButtonStyle())
     }
 }
 
-#Preview {
+#Preview("Quick Launcher Panel — Light") {
     QuickLauncherPanelView(controller: QuickLauncherPanelController.previewController())
         .padding()
+        .preferredColorScheme(.light)
+}
+
+#Preview("Quick Launcher Panel — Dark") {
+    QuickLauncherPanelView(controller: QuickLauncherPanelController.previewController())
+        .padding()
+        .preferredColorScheme(.dark)
 }

@@ -77,9 +77,12 @@ final class QuickLaunchStore {
                 validationTask = nil
                 editorSessionID = UUID()
                 editingAlias = nil
+                isAppImporterPresented = false
             }
         }
     }
+    var isAppImporterPresented = false
+    var selectedAliasID: String?
     private(set) var editingAlias: LaunchAlias?
     var draftAliasText = "" {
         didSet {
@@ -304,6 +307,8 @@ final class QuickLaunchStore {
         statusBannerMessage = nil
         errorBannerMessage = nil
         isEditorSheetPresented = false
+        isAppImporterPresented = false
+        selectedAliasID = nil
         aliasPendingDeletion = nil
         eventSubscription.start(on: appState.eventBus) { [weak self] event in
             guard let self else { return }
@@ -442,6 +447,7 @@ final class QuickLaunchStore {
         validationTask = nil
         editorSessionID = UUID()
         editingAlias = nil
+        isAppImporterPresented = false
         isEditorSheetPresented = false
     }
 
@@ -459,27 +465,28 @@ final class QuickLaunchStore {
         scheduleDraftValidation()
     }
 
-    func chooseApplicationWithOpenPanel() {
-        guard let appState else { return }
+    func requestApplicationPicker() {
+        isAppImporterPresented = true
+    }
 
-        let panel = NSOpenPanel()
-        panel.canChooseFiles = true
-        panel.canChooseDirectories = false
-        panel.allowsMultipleSelection = false
-        panel.treatsFilePackagesAsDirectories = false
-        panel.allowedContentTypes = [.applicationBundle]
-        panel.directoryURL = appState.paths.defaultApplicationsDirectoryURL
-        panel.prompt = String(localized: "quicklaunch.open_panel.prompt", defaultValue: "Select App", table: "AuxViews")
-
-        guard panel.runModal() == .OK,
-            let selectedURL = panel.url,
-            selectedURL.pathExtension.lowercased() == "app"
-        else {
-            return
+    func handleApplicationImport(_ result: Result<URL, any Error>) {
+        switch result {
+        case let .success(selectedURL):
+            let accessed = selectedURL.startAccessingSecurityScopedResource()
+            defer {
+                if accessed {
+                    selectedURL.stopAccessingSecurityScopedResource()
+                }
+            }
+            guard selectedURL.pathExtension.lowercased() == "app" else { return }
+            let record = QuickLaunchEngine.readAppBundleRecord(at: selectedURL)
+            selectDiscoveredApp(record)
+        case let .failure(error):
+            if (error as? CocoaError)?.code == .userCancelled {
+                return
+            }
+            appState?.errorCenter.present(error: error, context: "Choose Application Bundle")
         }
-
-        let record = QuickLaunchEngine.readAppBundleRecord(at: selectedURL)
-        selectDiscoveredApp(record)
     }
 
     func validateDraftAliasNow() async {
@@ -661,14 +668,24 @@ final class QuickLaunchStore {
     }
 
     func confirmDeletePendingAlias() async {
-        guard let appState, !isSaving, let target = aliasPendingDeletion else { return }
-        aliasPendingDeletion = nil
+        guard let target = aliasPendingDeletion else { return }
+        await deleteAlias(target)
+    }
+
+    func deleteAlias(_ target: LaunchAlias) async {
+        guard let appState, !isSaving else { return }
+        if aliasPendingDeletion?.id == target.id {
+            aliasPendingDeletion = nil
+        }
         isSaving = true
         errorBannerMessage = nil
         defer { isSaving = false }
 
         do {
             try await appState.quickLaunchEngine.deleteAlias(id: target.id, syncShellConfig: true)
+            if selectedAliasID == target.id {
+                selectedAliasID = nil
+            }
             statusBannerMessage = String(
                 localized: "quicklaunch.status.deleted",
                 defaultValue: "Removed short alias '\(target.alias)'.",
@@ -678,6 +695,15 @@ final class QuickLaunchStore {
         } catch {
             await handleMutationError(error, context: "Delete Quick Launch Alias", appState: appState)
         }
+    }
+
+    func copyAlias(_ alias: String) {
+        RackPasteboard.copy(alias)
+        statusBannerMessage = String(
+            localized: "quicklaunch.status.copied_alias",
+            defaultValue: "Copied short alias '\(alias)' to the clipboard.",
+            table: "AuxViews"
+        )
     }
 
     func pruneOrphanedAutoAliases() async {

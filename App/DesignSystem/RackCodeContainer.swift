@@ -36,7 +36,9 @@ struct RackCodeContainer<Content: View>: View {
         .onGeometryChange(for: CGFloat.self) { proxy in
             proxy.size.width
         } action: { newWidth in
-            containerWidth = newWidth
+            if abs(containerWidth - newWidth) > 0.5 {
+                containerWidth = newWidth
+            }
         }
         .background(RackSurface.codeFill, in: RackRadius.controlShape)
         .clipShape(RackRadius.controlShape)

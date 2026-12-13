@@ -1,8 +1,30 @@
 import AppKit
+import CoreTransferable
 import Foundation
 import Observation
 import RackCore
 import UniformTypeIdentifiers
+
+struct SkillMarkdownExportFile: Transferable, Sendable {
+    static let markdownType: UTType = UTType(filenameExtension: "md") ?? .plainText
+
+    let text: String
+
+    static var transferRepresentation: some TransferRepresentation {
+        DataRepresentation(exportedContentType: markdownType) { file in
+            Data(file.text.utf8)
+        }
+        DataRepresentation(exportedContentType: .plainText) { file in
+            Data(file.text.utf8)
+        }
+    }
+}
+
+struct MCPAuditLogRowItem: Identifiable, Sendable, Equatable {
+    let id: String
+    let entry: MCPLogEntry
+    let redactedSummary: String
+}
 
 enum ClaudeDesktopMutationKind: String, Sendable, Equatable {
     case register
@@ -70,6 +92,8 @@ final class AIMCPStore {
 
     private(set) var skillMarkdown = ""
     private(set) var lastExportedSkillURL: URL?
+    var isSkillExporterPresented = false
+    private(set) var pendingSkillExportFile: SkillMarkdownExportFile?
 
     // Claude Desktop Mutation Sheet
     var pendingClaudeSheet: PendingClaudeDesktopSheet?
@@ -84,6 +108,7 @@ final class AIMCPStore {
         }
     }
     private(set) var filteredAuditLogEntries: [MCPLogEntry] = []
+    private(set) var filteredAuditLogItems: [MCPAuditLogRowItem] = []
     private(set) var redactedAuditSummariesByKey: [String: String] = [:]
     private(set) var auditLogErrorMessage: String?
     var auditToolFilter = "all" {
@@ -178,7 +203,7 @@ final class AIMCPStore {
     }
 
     private func recomputeFilteredAuditLogEntries() {
-        filteredAuditLogEntries = auditLogEntries.filter { entry in
+        let filtered = auditLogEntries.filter { entry in
             if auditToolFilter != "all" && entry.tool != auditToolFilter {
                 return false
             }
@@ -190,6 +215,18 @@ final class AIMCPStore {
             case .errorsOnly:
                 return !entry.ok
             }
+        }
+        filteredAuditLogEntries = filtered
+
+        var seenCounts: [String: Int] = [:]
+        seenCounts.reserveCapacity(filtered.count)
+        filteredAuditLogItems = filtered.map { entry in
+            let baseKey = Self.auditEntryCacheKey(for: entry)
+            let occurrence = seenCounts[baseKey, default: 0]
+            seenCounts[baseKey] = occurrence + 1
+            let stableID = occurrence == 0 ? baseKey : "\(baseKey)#\(occurrence)"
+            let summary = redactedAuditSummariesByKey[baseKey] ?? CredentialRedactor.redact(entry.summary)
+            return MCPAuditLogRowItem(id: stableID, entry: entry, redactedSummary: summary)
         }
     }
 
@@ -334,6 +371,8 @@ final class AIMCPStore {
         clientSnippets = [:]
         skillMarkdown = ""
         lastExportedSkillURL = nil
+        isSkillExporterPresented = false
+        pendingSkillExportFile = nil
         pendingClaudeSheet = nil
         allowClaudeSymlinkTargetWrite = false
         lastClaudeBackupURL = nil
@@ -484,31 +523,50 @@ final class AIMCPStore {
         )
     }
 
-    func exportSkillMarkdownWithSavePanel() {
-        guard let appState else { return }
-        let savePanel = NSSavePanel()
-        savePanel.canCreateDirectories = true
-        let markdownType = UTType(filenameExtension: "md") ?? .plainText
-        savePanel.allowedContentTypes = [markdownType, .plainText]
-        savePanel.nameFieldStringValue = "SKILL.md"
-        savePanel.prompt = String(
-            localized: "mcp.skill.save_prompt", defaultValue: "Export SKILL.md", table: "AuxViews")
+    func requestSkillMarkdownExport() {
+        pendingSkillExportFile = SkillMarkdownExportFile(text: skillMarkdown)
+        isSkillExporterPresented = true
+    }
 
-        guard savePanel.runModal() == .OK, let destinationURL = savePanel.url else {
-            return
-        }
-
-        do {
-            try Data(skillMarkdown.utf8).write(to: destinationURL, options: .atomic)
+    func handleSkillMarkdownExportResult(_ result: Result<URL, any Error>) {
+        pendingSkillExportFile = nil
+        switch result {
+        case let .success(destinationURL):
             lastExportedSkillURL = destinationURL
             statusBannerMessage = String(
                 localized: "mcp.status.skill_exported",
                 defaultValue: "Exported SKILL.md to \(destinationURL.path).",
                 table: "AuxViews"
             )
-        } catch {
-            appState.errorCenter.present(error: error, context: "Export Coding Agent SKILL.md")
+        case let .failure(error):
+            if (error as? CocoaError)?.code == .userCancelled {
+                return
+            }
+            appState?.errorCenter.present(error: error, context: "Export Coding Agent SKILL.md")
         }
+    }
+
+    func copyText(_ text: String, confirmationMessage: String) {
+        lastExportedSkillURL = nil
+        RackPasteboard.copy(text)
+        statusBannerMessage = confirmationMessage
+    }
+
+    func copyAuditLogEntry(_ item: MCPAuditLogRowItem) {
+        let entry = item.entry
+        let ts = ISO8601DateFormatter().string(from: entry.timestamp)
+        let status = entry.ok ? "ok" : "error(\(entry.errorCode ?? "unknown"))"
+        let summary = CredentialRedactor.sanitizeAndRedact(entry.summary, maxLength: 400)
+        let line =
+            "[\(ts)] \(entry.tool) \(status) \(entry.durationMS)ms cid=\(entry.correlationID.uuidString.lowercased()) \(summary)"
+        copyText(
+            CredentialRedactor.redact(line),
+            confirmationMessage: String(
+                localized: "mcp.status.audit_copied",
+                defaultValue: "Copied sanitized MCP audit log summary to the clipboard.",
+                table: "AuxViews"
+            )
+        )
     }
 
     // MARK: - Claude Desktop Registration & Unregistration
