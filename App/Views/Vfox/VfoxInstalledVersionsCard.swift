@@ -43,16 +43,37 @@ struct VfoxInstalledVersionsCard: View {
             }
         ) {
             if let required = local?.requiredVersion, !required.isEmpty {
-                Text(
-                    String(
-                        localized: "vfox.matrix.required_hint",
-                        defaultValue: "Project .vfox.toml requires: \(required)",
-                        table: "CoreViews"
+                HStack(spacing: RackSpacing.xs) {
+                    Text(
+                        String(
+                            localized: "vfox.matrix.required_hint",
+                            defaultValue: "Project .vfox.toml requires: \(required)",
+                            table: "CoreViews"
+                        )
                     )
-                )
-                .font(RackTypography.code)
-                .foregroundStyle(.secondary)
-                .textSelection(.enabled)
+                    .font(RackTypography.code)
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+
+                    Spacer(minLength: RackSpacing.xs)
+
+                    if selectedProjectURL != nil {
+                        Button(action: onUnsetProject) {
+                            Label(
+                                String(
+                                    localized: "vfox.action.unset_project",
+                                    defaultValue: "Unset Project",
+                                    table: "CoreViews"
+                                ),
+                                systemImage: "folder.badge.minus"
+                            )
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(isBusy)
+                        .accessibilityIdentifier("cmdrack.vfox.unsetProject")
+                    }
+                }
             }
 
             if installedVersions.isEmpty {

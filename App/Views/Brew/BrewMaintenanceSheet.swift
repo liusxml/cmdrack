@@ -10,7 +10,7 @@ struct BrewMaintenanceSheet: View {
 
     private var canRunMaintenance: Bool {
         (store.maintenanceRunAutoremove || store.maintenanceRunCleanup)
-            && !store.isLoadingMaintenancePreview
+            && store.hasValidMaintenancePreview
             && !store.isRunningMaintenance
             && !isAppWriteTaskActive
     }
@@ -153,7 +153,7 @@ struct BrewMaintenanceSheet: View {
                     Toggle(
                         String(
                             localized: "brew.maintenance.option.scrub",
-                            defaultValue: "Also remove cached download archives for installed packages",
+                            defaultValue: "Scrub cached downloads for uninstalled packages",
                             table: "CoreViews"
                         ),
                         isOn: $store.maintenanceScrubCache
@@ -166,7 +166,7 @@ struct BrewMaintenanceSheet: View {
                         String(
                             localized: "brew.maintenance.option.scrub_help",
                             defaultValue:
-                                "Off by default. Enabling this deletes downloaded installer archives even for currently installed versions.",
+                                "Off by default. Standard cleanup removes cached downloads older than 120 days. Enabling scrub also removes cached downloads for packages that are no longer installed, while keeping downloads for installed packages.",
                             table: "CoreViews"
                         )
                     )

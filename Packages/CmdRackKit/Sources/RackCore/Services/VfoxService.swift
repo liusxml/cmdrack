@@ -1432,23 +1432,58 @@ public struct VfoxService: Sendable {
         await eventBus.publish(.vfoxInventoryChanged(plugin: plugin, timestamp: nowProvider()))
     }
 
-    /// Updates all installed plugins (`vfox update --all`) and clears cached remote version entries.
+    /// Updates all installed plugins individually inside one exclusive operation, preserving successful
+    /// updates and aggregating per-plugin errors (since `vfox update --all` prints per-plugin errors
+    /// while still exiting 0 on vfox 1.1.1).
     public func updateAllPlugins() async throws(RackError) {
-        let installedBefore = Array(discoverInstalledPluginDirectories().keys)
-        try await engineCoordinator.runExclusive(
+        let installedPlugins = Array(discoverInstalledPluginDirectories().keys)
+            .sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+
+        if installedPlugins.isEmpty {
+            try await engineCoordinator.runExclusive(
+                engine: .vfox,
+                title: "vfox update --all",
+                target: nil
+            ) { _ throws(RackError) in
+                _ = try await self.runVfoxCommand(
+                    arguments: ["update", "--all"],
+                    timeout: Self.installCommandTimeout
+                )
+            }
+            await eventBus.publish(.vfoxInventoryChanged(plugin: nil, timestamp: nowProvider()))
+            return
+        }
+
+        let failures: [String] = try await engineCoordinator.runExclusive(
             engine: .vfox,
             title: "vfox update --all",
             target: nil
         ) { _ throws(RackError) in
-            _ = try await self.runVfoxCommand(
-                arguments: ["update", "--all"],
-                timeout: Self.installCommandTimeout
+            var failedSummaries: [String] = []
+            for plugin in installedPlugins {
+                do throws(RackError) {
+                    _ = try await self.runVfoxCommand(
+                        arguments: ["update", plugin],
+                        timeout: Self.installCommandTimeout
+                    )
+                    try? self.catalogStore.deleteVfoxVersionsCache(forPlugin: plugin)
+                } catch {
+                    failedSummaries.append("\(plugin): \(error.localizedDescription())")
+                }
+            }
+            return failedSummaries
+        }
+
+        await eventBus.publish(.vfoxInventoryChanged(plugin: nil, timestamp: nowProvider()))
+
+        if !failures.isEmpty {
+            throw .commandFailed(
+                command: "vfox update --all",
+                exitCode: 1,
+                stderrSummary:
+                    "Failed to update \(failures.count) plugin(s): \(failures.joined(separator: "; "))"
             )
         }
-        for plugin in installedBefore {
-            try? catalogStore.deleteVfoxVersionsCache(forPlugin: plugin)
-        }
-        await eventBus.publish(.vfoxInventoryChanged(plugin: nil, timestamp: nowProvider()))
     }
 
     /// Removes an installed plugin non-interactively (`vfox remove --yes <plugin>`), clearing
@@ -1484,60 +1519,18 @@ public struct VfoxService: Sendable {
             )
         }
 
-        let arguments = ["install", "--all", "--yes"]
-        let clock = ContinuousClock()
-        let startedAt = clock.now
-        let result = try await engineCoordinator.runExclusive(
-            engine: .vfox,
+        let result = try await runExclusiveBatchCommand(
             title: "vfox install --all",
-            target: normalizedProject.lastPathComponent
-        ) { _ throws(RackError) in
-            let env = try self.runtimeSubprocessEnvironment()
-            if let interactiveRunner {
-                let spec = InteractiveCommandSpec(
-                    engine: .vfox,
-                    taskTitle: "vfox install --all",
-                    executablePath: self.paths.vfoxExecutableURL.path,
-                    arguments: arguments,
-                    environmentAdditions: env,
-                    environmentRemovals: self.proxyEnvironmentRemovals,
-                    workingDirectory: normalizedProject.path,
-                    requiresElevationHint: false
-                )
-                let outcome = try await interactiveRunner.run(spec, onEvent: onInteractiveEvent)
-                if outcome.wasCancelled {
-                    return VfoxBatchCommandResult(
-                        arguments: arguments,
-                        wasCancelled: true,
-                        durationMS: Self.milliseconds(from: startedAt.duration(to: clock.now))
-                    )
-                }
-                if outcome.exitCode != 0 {
-                    throw .commandFailed(
-                        command: "vfox install --all --yes",
-                        exitCode: outcome.exitCode,
-                        stderrSummary: "Interactive vfox install --all exited with status \(outcome.exitCode)."
-                    )
-                }
-            } else {
-                _ = try await self.runVfoxCommand(
-                    arguments: arguments,
-                    extraEnvironment: env,
-                    workingDirectory: normalizedProject.path,
-                    timeout: Self.installCommandTimeout
-                )
-            }
-            return VfoxBatchCommandResult(
-                arguments: arguments,
-                wasCancelled: false,
-                durationMS: Self.milliseconds(from: startedAt.duration(to: clock.now))
-            )
-        }
+            target: normalizedProject.lastPathComponent,
+            arguments: ["install", "--all", "--yes"],
+            workingDirectory: normalizedProject.path,
+            eventPlugin: nil,
+            interactiveRunner: interactiveRunner,
+            onInteractiveEvent: onInteractiveEvent
+        )
 
-        let now = nowProvider()
-        await eventBus.publish(.vfoxInventoryChanged(plugin: nil, timestamp: now))
         if !result.wasCancelled {
-            try? stateStore?.recordRecentProject(path: normalizedProject.path, openedAt: now)
+            try? stateStore?.recordRecentProject(path: normalizedProject.path, openedAt: nowProvider())
         }
         return result
     }
@@ -1553,62 +1546,91 @@ public struct VfoxService: Sendable {
         try Self.validateIdentifier(plugin, label: "plugin")
         try Self.validateIdentifier(version, label: "version")
         let sdkSpec = "\(plugin)@\(version)"
-        let arguments = ["install", "--reinstall", "--yes", sdkSpec]
+        return try await runExclusiveBatchCommand(
+            title: "vfox install --reinstall \(sdkSpec)",
+            target: sdkSpec,
+            arguments: ["install", "--reinstall", "--yes", sdkSpec],
+            workingDirectory: paths.homeDirectoryURL.path,
+            eventPlugin: plugin,
+            interactiveRunner: interactiveRunner,
+            onInteractiveEvent: onInteractiveEvent
+        )
+    }
+
+    /// Executes an exclusive vfox batch/reinstall command and ALWAYS publishes `.vfoxInventoryChanged`
+    /// on success, cancellation, AND command failure (reconciling partial installations or pre-download
+    /// removals in vfox 1.1.1) while preserving the original error.
+    private func runExclusiveBatchCommand(
+        title: String,
+        target: String?,
+        arguments: [String],
+        workingDirectory: String,
+        eventPlugin: String?,
+        interactiveRunner: (any InteractiveCommandRunning)?,
+        onInteractiveEvent: (@Sendable (InteractiveCommandEvent) async -> Void)?
+    ) async throws(RackError) -> VfoxBatchCommandResult {
         let clock = ContinuousClock()
         let startedAt = clock.now
+        let commandLabel = "vfox \(arguments.joined(separator: " "))"
 
-        let result = try await engineCoordinator.runExclusive(
-            engine: .vfox,
-            title: "vfox reinstall \(sdkSpec)",
-            target: sdkSpec
-        ) { _ throws(RackError) in
-            let env = try self.runtimeSubprocessEnvironment()
-            if let interactiveRunner {
-                let spec = InteractiveCommandSpec(
-                    engine: .vfox,
-                    taskTitle: "vfox install --reinstall \(sdkSpec)",
-                    executablePath: self.paths.vfoxExecutableURL.path,
-                    arguments: arguments,
-                    environmentAdditions: env,
-                    environmentRemovals: self.proxyEnvironmentRemovals,
-                    workingDirectory: self.paths.homeDirectoryURL.path,
-                    requiresElevationHint: false
-                )
-                let outcome = try await interactiveRunner.run(spec, onEvent: onInteractiveEvent)
-                if outcome.wasCancelled {
-                    return VfoxBatchCommandResult(
+        do throws(RackError) {
+            let result = try await engineCoordinator.runExclusive(
+                engine: .vfox,
+                title: title,
+                target: target
+            ) { _ throws(RackError) in
+                let env = try self.runtimeSubprocessEnvironment()
+                if let interactiveRunner {
+                    let spec = InteractiveCommandSpec(
+                        engine: .vfox,
+                        taskTitle: title,
+                        executablePath: self.paths.vfoxExecutableURL.path,
                         arguments: arguments,
-                        wasCancelled: true,
-                        durationMS: Self.milliseconds(from: startedAt.duration(to: clock.now))
+                        environmentAdditions: env,
+                        environmentRemovals: self.proxyEnvironmentRemovals,
+                        workingDirectory: workingDirectory,
+                        requiresElevationHint: false
+                    )
+                    let outcome = try await interactiveRunner.run(spec, onEvent: onInteractiveEvent)
+                    if outcome.wasCancelled {
+                        return VfoxBatchCommandResult(
+                            arguments: arguments,
+                            wasCancelled: true,
+                            durationMS: Self.milliseconds(from: startedAt.duration(to: clock.now))
+                        )
+                    }
+                    if outcome.exitCode != 0 {
+                        throw .commandFailed(
+                            command: commandLabel,
+                            exitCode: outcome.exitCode,
+                            stderrSummary: "Interactive \(title) exited with status \(outcome.exitCode)."
+                        )
+                    }
+                } else {
+                    _ = try await self.runVfoxCommand(
+                        arguments: arguments,
+                        extraEnvironment: env,
+                        workingDirectory: workingDirectory,
+                        timeout: Self.installCommandTimeout
                     )
                 }
-                if outcome.exitCode != 0 {
-                    throw .commandFailed(
-                        command: "vfox install --reinstall --yes \(sdkSpec)",
-                        exitCode: outcome.exitCode,
-                        stderrSummary: "Interactive vfox reinstall exited with status \(outcome.exitCode)."
-                    )
-                }
-            } else {
-                _ = try await self.runVfoxCommand(
+                return VfoxBatchCommandResult(
                     arguments: arguments,
-                    extraEnvironment: env,
-                    timeout: Self.installCommandTimeout
+                    wasCancelled: false,
+                    durationMS: Self.milliseconds(from: startedAt.duration(to: clock.now))
                 )
             }
-            return VfoxBatchCommandResult(
-                arguments: arguments,
-                wasCancelled: false,
-                durationMS: Self.milliseconds(from: startedAt.duration(to: clock.now))
-            )
+            await eventBus.publish(.vfoxInventoryChanged(plugin: eventPlugin, timestamp: nowProvider()))
+            return result
+        } catch {
+            await eventBus.publish(.vfoxInventoryChanged(plugin: eventPlugin, timestamp: nowProvider()))
+            throw error
         }
-
-        await eventBus.publish(.vfoxInventoryChanged(plugin: plugin, timestamp: nowProvider()))
-        return result
     }
 
     /// Runs `vfox doctor --adopt [target]` to adopt unmanaged SDK directories into vfox receipts,
-    /// then refreshes `doctorReport()` and broadcasts `.vfoxInventoryChanged`.
+    /// then refreshes `doctorReport()` and broadcasts `.vfoxInventoryChanged`. On partial failure,
+    /// performs best-effort inventory invalidation and diagnostic refresh before rethrowing the original error.
     @discardableResult
     public func adoptDoctorReceipts(target: String? = nil) async throws(RackError) -> VfoxDoctorReport {
         var mutableArguments = ["doctor", "--adopt"]
@@ -1618,15 +1640,112 @@ public struct VfoxService: Sendable {
         }
         let arguments = mutableArguments
 
-        try await engineCoordinator.runExclusive(
-            engine: .vfox,
-            title: "vfox \(arguments.joined(separator: " "))",
-            target: target
-        ) { _ throws(RackError) in
-            _ = try await self.runVfoxCommand(arguments: arguments)
+        do throws(RackError) {
+            try await engineCoordinator.runExclusive(
+                engine: .vfox,
+                title: "vfox \(arguments.joined(separator: " "))",
+                target: target
+            ) { _ throws(RackError) in
+                _ = try await self.runVfoxCommand(arguments: arguments)
+            }
+        } catch {
+            await eventBus.publish(.vfoxInventoryChanged(plugin: nil, timestamp: nowProvider()))
+            _ = try? await doctorReport()
+            throw error
         }
+
         await eventBus.publish(.vfoxInventoryChanged(plugin: nil, timestamp: nowProvider()))
         return try await doctorReport()
+    }
+
+    /// Snapshot of SDK requirements discovered from `<projectDirectory>/.vfox.toml` (independent of
+    /// whether the corresponding vfox plugin is currently installed).
+    public struct ProjectManifest: Sendable, Equatable {
+        public let hasManifestFile: Bool
+        public let tools: [String: String]
+
+        public init(hasManifestFile: Bool = false, tools: [String: String] = [:]) {
+            self.hasManifestFile = hasManifestFile
+            self.tools = tools
+        }
+    }
+
+    /// Reads `<projectDirectory>/.vfox.toml` and parses `[tools]` requirements without running Lua hooks.
+    public static func readProjectManifest(in projectDirectory: URL) -> ProjectManifest {
+        let manifestURL = projectDirectory.standardizedFileURL.appendingPathComponent(".vfox.toml", isDirectory: false)
+        let status = UnsafeDarwinBridge.inspectPath(manifestURL.path)
+        guard status.exists, !Self.isExistingDirectory(manifestURL) else {
+            return ProjectManifest(hasManifestFile: false, tools: [:])
+        }
+        guard let data = try? Data(contentsOf: manifestURL),
+            let content = String(data: data, encoding: .utf8)
+        else {
+            return ProjectManifest(hasManifestFile: true, tools: [:])
+        }
+        return ProjectManifest(hasManifestFile: true, tools: parseVfoxTomlTools(from: content))
+    }
+
+    /// Parses simple `key = "version"` declarations under the `[tools]` table of a `.vfox.toml` file.
+    public static func parseVfoxTomlTools(from contents: String) -> [String: String] {
+        var inToolsSection = false
+        var tools: [String: String] = [:]
+
+        for rawLine in contents.split(whereSeparator: \.isNewline) {
+            let trimmed = stripTOMLInlineComment(String(rawLine)).trimmingCharacters(in: .whitespaces)
+            guard !trimmed.isEmpty else { continue }
+
+            if trimmed.hasPrefix("[") && trimmed.hasSuffix("]") {
+                let header = String(trimmed.dropFirst().dropLast()).trimmingCharacters(in: .whitespaces)
+                inToolsSection = (header == "tools")
+                continue
+            }
+
+            guard inToolsSection, let equalsIndex = trimmed.firstIndex(of: "=") else { continue }
+            let rawKey = trimmed[..<equalsIndex].trimmingCharacters(in: .whitespaces)
+            let rawValue = trimmed[trimmed.index(after: equalsIndex)...].trimmingCharacters(in: .whitespaces)
+            let key = unquoteTOMLValue(rawKey)
+            let value = unquoteTOMLValue(rawValue)
+            guard !key.isEmpty, !value.isEmpty else { continue }
+            tools[key] = value
+        }
+
+        return tools
+    }
+
+    private static func stripTOMLInlineComment(_ line: String) -> String {
+        var inDoubleQuotes = false
+        var inSingleQuotes = false
+        var escaped = false
+        var result = ""
+        for ch in line {
+            if escaped {
+                result.append(ch)
+                escaped = false
+                continue
+            }
+            if ch == "\\" && inDoubleQuotes {
+                result.append(ch)
+                escaped = true
+                continue
+            }
+            if ch == "\"" && !inSingleQuotes {
+                inDoubleQuotes.toggle()
+            } else if ch == "'" && !inDoubleQuotes {
+                inSingleQuotes.toggle()
+            } else if ch == "#" && !inDoubleQuotes && !inSingleQuotes {
+                break
+            }
+            result.append(ch)
+        }
+        return result
+    }
+
+    private static func unquoteTOMLValue(_ raw: String) -> String {
+        guard raw.count >= 2 else { return raw }
+        if (raw.hasPrefix("\"") && raw.hasSuffix("\"")) || (raw.hasPrefix("'") && raw.hasSuffix("'")) {
+            return String(raw.dropFirst().dropLast()).trimmingCharacters(in: .whitespaces)
+        }
+        return raw
     }
 
     /// Generates an executable `0o700` Zsh verification script via `UnsafeDarwinBridge.createSecureFileAtomically`

@@ -219,6 +219,7 @@ struct VfoxCenterView: View {
                                 selectedProjectURL: store.selectedProjectURL,
                                 selectedRemoteVersion: store.selectedRemoteVersion,
                                 missingProjectSDKCount: store.missingProjectSDKCount,
+                                canInstallProjectSDKs: store.canInstallProjectSDKs,
                                 isSyncingProjectSDKs: store.isSyncingProjectSDKs,
                                 isBusy: store.isMutating || appState.hasActiveWriteTask,
                                 recentProjects: store.recentProjects,

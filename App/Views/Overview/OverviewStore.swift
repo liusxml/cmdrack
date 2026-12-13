@@ -495,6 +495,8 @@ final class OverviewStore {
             publishSidebarBadges(to: appState)
         } catch {
             guard !Task.isCancelled, generation == cleanupGeneration else { return }
+            loadCachedSnapshots(from: appState)
+            publishSidebarBadges(to: appState)
             recoverableErrorMessage = CredentialRedactor.redact(error.localizedDescription())
             appState.errorCenter.present(error, context: "Adopt Existing vfox Receipts")
         }

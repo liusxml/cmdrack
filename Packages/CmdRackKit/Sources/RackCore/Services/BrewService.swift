@@ -563,6 +563,28 @@ public struct BrewMaintenancePreview: Sendable, Equatable {
     }
 }
 
+public struct BrewPinResult: Sendable, Equatable {
+    public let target: String
+    public let kind: PackageKind
+    public let pinned: Bool
+    public let inventoryRefreshSucceeded: Bool
+    public let inventoryRefreshError: RackError?
+
+    public init(
+        target: String,
+        kind: PackageKind,
+        pinned: Bool,
+        inventoryRefreshSucceeded: Bool = true,
+        inventoryRefreshError: RackError? = nil
+    ) {
+        self.target = target
+        self.kind = kind
+        self.pinned = pinned
+        self.inventoryRefreshSucceeded = inventoryRefreshSucceeded
+        self.inventoryRefreshError = inventoryRefreshError
+    }
+}
+
 public struct BrewMaintenanceResult: Sendable, Equatable {
     public let ranCleanup: Bool
     public let ranAutoremove: Bool
@@ -570,6 +592,8 @@ public struct BrewMaintenanceResult: Sendable, Equatable {
     public let autoremoveOutput: String
     public let wasCancelled: Bool
     public let durationMS: Int
+    public let inventoryRefreshSucceeded: Bool
+    public let inventoryRefreshError: RackError?
 
     public init(
         ranCleanup: Bool,
@@ -577,7 +601,9 @@ public struct BrewMaintenanceResult: Sendable, Equatable {
         cleanupOutput: String = "",
         autoremoveOutput: String = "",
         wasCancelled: Bool = false,
-        durationMS: Int = 0
+        durationMS: Int = 0,
+        inventoryRefreshSucceeded: Bool = true,
+        inventoryRefreshError: RackError? = nil
     ) {
         self.ranCleanup = ranCleanup
         self.ranAutoremove = ranAutoremove
@@ -585,6 +611,8 @@ public struct BrewMaintenanceResult: Sendable, Equatable {
         self.autoremoveOutput = autoremoveOutput
         self.wasCancelled = wasCancelled
         self.durationMS = durationMS
+        self.inventoryRefreshSucceeded = inventoryRefreshSucceeded
+        self.inventoryRefreshError = inventoryRefreshError
     }
 }
 
@@ -1254,7 +1282,7 @@ public struct BrewService: Sendable {
     /// Stage 1 targeted security upgrade preview (`brew upgrade --vulnerable --dry-run [--severity=<level>]`).
     public func planUpgradeVulnerable(minSeverity: String? = nil) async throws(RackError) -> BrewMutationPlan {
         let now = nowProvider()
-        let allowedSeverities: Set<String> = ["low", "moderate", "high", "critical"]
+        let allowedSeverities: Set<String> = ["low", "medium", "high", "critical"]
         let normalizedSeverity: String?
         if let rawSeverity = Self.nonEmptyTrimmed(minSeverity) {
             let lowered = rawSeverity.lowercased()
@@ -1340,43 +1368,60 @@ public struct BrewService: Sendable {
     }
 
     /// Pins a Formula or Cask (`brew pin [--formula|--cask] <target>`, supported for both on Homebrew 7.0.21),
-    /// refreshes installed inventory, and publishes `.brewInventoryChanged`.
-    public func pin(target: String, kind: PackageKind) async throws(RackError) {
-        try Self.validatePackageTarget(target, action: "pin")
-        let arguments = ["pin", kind == .cask ? "--cask" : "--formula", target]
-        try await engineCoordinator.runExclusive(
-            engine: .brew,
-            title: "brew pin \(target)",
-            target: target
-        ) { _ throws(RackError) in
-            _ = try await self.runBrewCommand(arguments: arguments)
-            _ = try? await self.refreshInstalledInventory()
-        }
+    /// refreshes installed inventory, and reports refresh status separately from pin success.
+    @discardableResult
+    public func pin(target: String, kind: PackageKind) async throws(RackError) -> BrewPinResult {
+        try await setPinState(target: target, kind: kind, pinned: true)
     }
 
     /// Unpins a Formula or Cask (`brew unpin [--formula|--cask] <target>`),
-    /// refreshes installed inventory, and publishes `.brewInventoryChanged`.
-    public func unpin(target: String, kind: PackageKind) async throws(RackError) {
-        try Self.validatePackageTarget(target, action: "unpin")
-        let arguments = ["unpin", kind == .cask ? "--cask" : "--formula", target]
-        try await engineCoordinator.runExclusive(
+    /// refreshes installed inventory, and reports refresh status separately from unpin success.
+    @discardableResult
+    public func unpin(target: String, kind: PackageKind) async throws(RackError) -> BrewPinResult {
+        try await setPinState(target: target, kind: kind, pinned: false)
+    }
+
+    private func setPinState(
+        target: String,
+        kind: PackageKind,
+        pinned: Bool
+    ) async throws(RackError) -> BrewPinResult {
+        let verb = pinned ? "pin" : "unpin"
+        try Self.validatePackageTarget(target, action: verb)
+        let arguments = [verb, kind == .cask ? "--cask" : "--formula", target]
+        return try await engineCoordinator.runExclusive(
             engine: .brew,
-            title: "brew unpin \(target)",
+            title: "brew \(verb) \(target)",
             target: target
         ) { _ throws(RackError) in
             _ = try await self.runBrewCommand(arguments: arguments)
-            _ = try? await self.refreshInstalledInventory()
+            do throws(RackError) {
+                _ = try await self.refreshInstalledInventory()
+                return BrewPinResult(target: target, kind: kind, pinned: pinned)
+            } catch {
+                return BrewPinResult(
+                    target: target,
+                    kind: kind,
+                    pinned: pinned,
+                    inventoryRefreshSucceeded: false,
+                    inventoryRefreshError: error
+                )
+            }
         }
     }
 
     /// Non-mutating maintenance preview (`brew cleanup -n [-s]` + `brew autoremove -n`).
     /// Safe default keeps `scrub = false` (never passes `-s` or `--prune=all` unless opted in).
+    /// Sets `HOMEBREW_NO_AUTOREMOVE=1` for cleanup preview so dependency removal remains strictly explicit.
     public func previewMaintenance(scrub: Bool = false) async throws(RackError) -> BrewMaintenancePreview {
         var cleanupArgs = ["cleanup", "-n"]
         if scrub {
             cleanupArgs.append("-s")
         }
-        let cleanupOut = try await runBrewCommand(arguments: cleanupArgs)
+        let cleanupOut = try await runBrewCommand(
+            arguments: cleanupArgs,
+            extraEnvironment: ["HOMEBREW_NO_AUTOREMOVE": "1"]
+        )
         let cleanupText = Self.combineDryRunText(stdout: cleanupOut.stdoutString, stderr: cleanupOut.stderrString)
         let cleanupEntries = Self.parseCleanupDryRunEntries(from: cleanupText)
 
@@ -1399,6 +1444,9 @@ public struct BrewService: Sendable {
 
     /// Executes selected Homebrew maintenance operations (`brew autoremove` and/or `brew cleanup [-s]`)
     /// serially under `EngineCoordinator.runExclusive(engine: .brew)`.
+    ///
+    /// Sets `HOMEBREW_NO_AUTOREMOVE=1` when running `brew cleanup` so unselected autoremove never runs
+    /// implicitly, reconciles local inventory on interrupted autoremove, and reports refresh failures separately.
     @discardableResult
     public func runMaintenance(
         cleanup: Bool,
@@ -1428,6 +1476,8 @@ public struct BrewService: Sendable {
             var cleanupText = ""
             var didAutoremove = false
             var didCleanup = false
+            var inventoryRefreshSucceeded = true
+            var inventoryRefreshError: RackError?
 
             if autoremove {
                 if let interactiveRunner {
@@ -1443,6 +1493,7 @@ public struct BrewService: Sendable {
                     )
                     let result = try await interactiveRunner.run(spec, onEvent: onInteractiveEvent)
                     if result.wasCancelled {
+                        _ = try? await self.refreshInstalledInventory()
                         return BrewMaintenanceResult(
                             ranCleanup: false,
                             ranAutoremove: false,
@@ -1451,6 +1502,7 @@ public struct BrewService: Sendable {
                         )
                     }
                     if result.exitCode != 0 {
+                        _ = try? await self.refreshInstalledInventory()
                         throw .commandFailed(
                             command: "brew autoremove",
                             exitCode: result.exitCode,
@@ -1458,15 +1510,25 @@ public struct BrewService: Sendable {
                         )
                     }
                 } else {
-                    let out = try await self.runBrewCommand(
-                        arguments: ["autoremove"],
-                        extraEnvironment: env,
-                        timeout: Self.mutationCommandTimeout
-                    )
-                    autoremoveText = Self.combineDryRunText(stdout: out.stdoutString, stderr: out.stderrString)
+                    do throws(RackError) {
+                        let out = try await self.runBrewCommand(
+                            arguments: ["autoremove"],
+                            extraEnvironment: env,
+                            timeout: Self.mutationCommandTimeout
+                        )
+                        autoremoveText = Self.combineDryRunText(stdout: out.stdoutString, stderr: out.stderrString)
+                    } catch {
+                        _ = try? await self.refreshInstalledInventory()
+                        throw error
+                    }
                 }
                 didAutoremove = true
-                _ = try? await self.refreshInstalledInventory()
+                do throws(RackError) {
+                    _ = try await self.refreshInstalledInventory()
+                } catch {
+                    inventoryRefreshSucceeded = false
+                    inventoryRefreshError = error
+                }
             }
 
             if cleanup {
@@ -1474,13 +1536,15 @@ public struct BrewService: Sendable {
                 if scrub {
                     cleanupArgs.append("-s")
                 }
+                var cleanupEnv = env
+                cleanupEnv["HOMEBREW_NO_AUTOREMOVE"] = "1"
                 if let interactiveRunner {
                     let spec = InteractiveCommandSpec(
                         engine: .brew,
                         taskTitle: "brew \(cleanupArgs.joined(separator: " "))",
                         executablePath: self.paths.homebrewExecutableURL.path,
                         arguments: cleanupArgs,
-                        environmentAdditions: env,
+                        environmentAdditions: cleanupEnv,
                         environmentRemovals: self.proxyEnvironmentRemovals,
                         workingDirectory: self.paths.homeDirectoryURL.path,
                         requiresElevationHint: false
@@ -1492,7 +1556,9 @@ public struct BrewService: Sendable {
                             ranAutoremove: didAutoremove,
                             autoremoveOutput: autoremoveText,
                             wasCancelled: true,
-                            durationMS: Self.milliseconds(from: startedAt.duration(to: clock.now))
+                            durationMS: Self.milliseconds(from: startedAt.duration(to: clock.now)),
+                            inventoryRefreshSucceeded: inventoryRefreshSucceeded,
+                            inventoryRefreshError: inventoryRefreshError
                         )
                     }
                     if result.exitCode != 0 {
@@ -1505,7 +1571,7 @@ public struct BrewService: Sendable {
                 } else {
                     let out = try await self.runBrewCommand(
                         arguments: cleanupArgs,
-                        extraEnvironment: env,
+                        extraEnvironment: cleanupEnv,
                         timeout: Self.mutationCommandTimeout
                     )
                     cleanupText = Self.combineDryRunText(stdout: out.stdoutString, stderr: out.stderrString)
@@ -1519,7 +1585,9 @@ public struct BrewService: Sendable {
                 cleanupOutput: cleanupText,
                 autoremoveOutput: autoremoveText,
                 wasCancelled: false,
-                durationMS: Self.milliseconds(from: startedAt.duration(to: clock.now))
+                durationMS: Self.milliseconds(from: startedAt.duration(to: clock.now)),
+                inventoryRefreshSucceeded: inventoryRefreshSucceeded,
+                inventoryRefreshError: inventoryRefreshError
             )
         }
     }
@@ -1631,6 +1699,7 @@ public struct BrewService: Sendable {
                 wasCancelled = result.wasCancelled
                 durationMS = result.durationMS
                 if !wasCancelled && exitCode != 0 {
+                    _ = await self.reconcileInventoryAfterMutation(tracksCasks: tracksCasks, preCasks: preCasks)
                     throw .commandFailed(
                         command: "brew \(plan.arguments.joined(separator: " "))",
                         exitCode: exitCode,
@@ -1640,60 +1709,39 @@ public struct BrewService: Sendable {
             } else {
                 usedInteractiveRunner = false
                 wasCancelled = false
-                let output = try await self.runBrewCommand(
-                    arguments: plan.arguments,
-                    extraEnvironment: env,
-                    timeout: Self.mutationCommandTimeout
-                )
-                exitCode = output.exitCode
-                durationMS = output.durationMS
+                do throws(RackError) {
+                    let output = try await self.runBrewCommand(
+                        arguments: plan.arguments,
+                        extraEnvironment: env,
+                        timeout: Self.mutationCommandTimeout
+                    )
+                    exitCode = output.exitCode
+                    durationMS = output.durationMS
+                } catch {
+                    _ = await self.reconcileInventoryAfterMutation(tracksCasks: tracksCasks, preCasks: preCasks)
+                    throw error
+                }
             }
 
             if wasCancelled {
+                let reconciled = await self.reconcileInventoryAfterMutation(
+                    tracksCasks: tracksCasks,
+                    preCasks: preCasks
+                )
                 return BrewMutationExecutionResult(
                     plan: plan,
                     exitCode: exitCode,
                     usedInteractiveRunner: usedInteractiveRunner,
                     wasCancelled: true,
                     durationMS: durationMS,
-                    caskInventoryEvent: nil,
-                    refreshedInventoryCount: 0
+                    caskInventoryEvent: reconciled.caskEvent,
+                    refreshedInventoryCount: reconciled.refreshedCount,
+                    inventoryRefreshSucceeded: reconciled.succeeded,
+                    inventoryRefreshError: reconciled.error
                 )
             }
 
-            var refreshedCount = 0
-            var inventoryRefreshSucceeded = true
-            var inventoryRefreshError: RackError?
-            var caskEvent: CaskInventoryChanged?
-
-            do throws(RackError) {
-                let refreshed = try await self.refreshInstalledInventory()
-                refreshedCount = refreshed.count
-                if tracksCasks {
-                    let postCasks = Dictionary(
-                        uniqueKeysWithValues:
-                            refreshed
-                            .filter { $0.kind == .cask }
-                            .map { ($0.token, $0.installedVersion) }
-                    )
-                    let computed = Self.buildCaskInventoryEvent(
-                        before: preCasks,
-                        after: postCasks,
-                        timestamp: self.nowProvider()
-                    )
-                    if !computed.installedTokens.isEmpty
-                        || !computed.uninstalledTokens.isEmpty
-                        || !computed.upgradedTokens.isEmpty
-                    {
-                        caskEvent = computed
-                        await self.eventBus.publish(.caskInventoryChanged(computed))
-                    }
-                }
-            } catch {
-                inventoryRefreshSucceeded = false
-                inventoryRefreshError = error
-                caskEvent = nil
-            }
+            let reconciled = await self.reconcileInventoryAfterMutation(tracksCasks: tracksCasks, preCasks: preCasks)
 
             return BrewMutationExecutionResult(
                 plan: plan,
@@ -1701,11 +1749,44 @@ public struct BrewService: Sendable {
                 usedInteractiveRunner: usedInteractiveRunner,
                 wasCancelled: false,
                 durationMS: durationMS,
-                caskInventoryEvent: caskEvent,
-                refreshedInventoryCount: refreshedCount,
-                inventoryRefreshSucceeded: inventoryRefreshSucceeded,
-                inventoryRefreshError: inventoryRefreshError
+                caskInventoryEvent: reconciled.caskEvent,
+                refreshedInventoryCount: reconciled.refreshedCount,
+                inventoryRefreshSucceeded: reconciled.succeeded,
+                inventoryRefreshError: reconciled.error
             )
+        }
+    }
+
+    private func reconcileInventoryAfterMutation(
+        tracksCasks: Bool,
+        preCasks: [String: String]
+    ) async -> (refreshedCount: Int, succeeded: Bool, error: RackError?, caskEvent: CaskInventoryChanged?) {
+        do throws(RackError) {
+            let refreshed = try await self.refreshInstalledInventory()
+            var caskEvent: CaskInventoryChanged?
+            if tracksCasks {
+                let postCasks = Dictionary(
+                    uniqueKeysWithValues:
+                        refreshed
+                        .filter { $0.kind == .cask }
+                        .map { ($0.token, $0.installedVersion) }
+                )
+                let computed = Self.buildCaskInventoryEvent(
+                    before: preCasks,
+                    after: postCasks,
+                    timestamp: self.nowProvider()
+                )
+                if !computed.installedTokens.isEmpty
+                    || !computed.uninstalledTokens.isEmpty
+                    || !computed.upgradedTokens.isEmpty
+                {
+                    caskEvent = computed
+                    await self.eventBus.publish(.caskInventoryChanged(computed))
+                }
+            }
+            return (refreshed.count, true, nil, caskEvent)
+        } catch {
+            return (0, false, error, nil)
         }
     }
 

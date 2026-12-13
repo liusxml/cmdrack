@@ -895,6 +895,16 @@ final class BrewStore {
         }
     }
 
+    var hasValidMaintenancePreview: Bool {
+        guard let preview = maintenancePreview,
+            maintenanceErrorMessage == nil,
+            !isLoadingMaintenancePreview
+        else {
+            return false
+        }
+        return !maintenanceRunCleanup || preview.scrubEnabled == maintenanceScrubCache
+    }
+
     func togglePin(kind: PackageKind, target: String, currentlyPinned: Bool) async {
         guard let appState, !isPinningPackage, !isExecutingMutation else { return }
 
@@ -929,19 +939,27 @@ final class BrewStore {
         }
 
         do {
+            let pinResult: BrewPinResult
             if currentlyPinned {
-                try await appState.brewService.unpin(target: target, kind: kind)
+                pinResult = try await appState.brewService.unpin(target: target, kind: kind)
                 syncStatusMessage = String(
                     localized: "brew.pin.unpinned_status",
                     defaultValue: "Unpinned '\(target)'.",
                     table: "CoreViews"
                 )
             } else {
-                try await appState.brewService.pin(target: target, kind: kind)
+                pinResult = try await appState.brewService.pin(target: target, kind: kind)
                 syncStatusMessage = String(
                     localized: "brew.pin.pinned_status",
                     defaultValue: "Pinned '\(target)'. It will be skipped by brew upgrade.",
                     table: "CoreViews"
+                )
+            }
+            if !pinResult.inventoryRefreshSucceeded {
+                presentInventoryRefreshWarning(
+                    targetName: target,
+                    error: pinResult.inventoryRefreshError,
+                    using: appState
                 )
             }
             refreshMetadataCounts()
@@ -963,6 +981,8 @@ final class BrewStore {
         maintenanceRunAutoremove = true
         maintenanceRunCleanup = true
         maintenanceScrubCache = false
+        maintenancePreview = nil
+        sanitizedMaintenancePreviewOutput = ""
         maintenanceErrorMessage = nil
         isMaintenanceSheetPresented = true
         scheduleMaintenancePreviewReload()
@@ -970,6 +990,9 @@ final class BrewStore {
 
     func scheduleMaintenancePreviewReload() {
         maintenancePreviewTask?.cancel()
+        maintenancePreview = nil
+        sanitizedMaintenancePreviewOutput = ""
+        maintenanceErrorMessage = nil
         maintenancePreviewTask = Task { @MainActor [weak self] in
             await self?.loadMaintenancePreview()
         }
@@ -980,6 +1003,8 @@ final class BrewStore {
 
         maintenancePreviewGeneration &+= 1
         let generation = maintenancePreviewGeneration
+        maintenancePreview = nil
+        sanitizedMaintenancePreviewOutput = ""
         isLoadingMaintenancePreview = true
         maintenanceErrorMessage = nil
         let scrub = maintenanceScrubCache
@@ -993,11 +1018,11 @@ final class BrewStore {
         if appState.isUITestMode || appState.isPreviewMode {
             let samplePreview = BrewMaintenancePreview(
                 cleanupOutput: scrub
-                    ? "Would remove: ~/Library/Caches/Homebrew/downloads/jq--1.7.1.tar.gz (1.8MB)\nWould remove: /opt/homebrew/Cellar/jq/1.7.0 (1.2MB)"
+                    ? "Would remove: ~/Library/Caches/Homebrew/downloads/old-tool--1.0.tar.gz (1.8MB)\nWould remove: /opt/homebrew/Cellar/jq/1.7.0 (1.2MB)"
                     : "Would remove: /opt/homebrew/Cellar/jq/1.7.0 (1.2MB)",
                 cleanupEntries: scrub
                     ? [
-                        "~/Library/Caches/Homebrew/downloads/jq--1.7.1.tar.gz (1.8MB)",
+                        "~/Library/Caches/Homebrew/downloads/old-tool--1.0.tar.gz (1.8MB)",
                         "/opt/homebrew/Cellar/jq/1.7.0 (1.2MB)",
                     ]
                     : ["/opt/homebrew/Cellar/jq/1.7.0 (1.2MB)"],
@@ -1018,12 +1043,18 @@ final class BrewStore {
             sanitizedMaintenancePreviewOutput = Self.formatMaintenancePreviewOutput(preview)
         } catch {
             guard generation == maintenancePreviewGeneration, !Task.isCancelled else { return }
+            maintenancePreview = nil
+            sanitizedMaintenancePreviewOutput = ""
             maintenanceErrorMessage = CredentialRedactor.redact(error.localizedDescription())
         }
     }
 
     func runSelectedMaintenance() {
-        guard let appState, !isRunningMaintenance, maintenanceRunAutoremove || maintenanceRunCleanup else { return }
+        guard let appState,
+            !isRunningMaintenance,
+            maintenanceRunAutoremove || maintenanceRunCleanup,
+            hasValidMaintenancePreview
+        else { return }
 
         guard !appState.hasActiveWriteTask else {
             let busyTask =
@@ -1063,18 +1094,22 @@ final class BrewStore {
                     scrub: shouldScrub,
                     interactiveRunner: appState.terminalRunner
                 )
-                guard !result.wasCancelled else { return }
-                self.refreshMetadataCounts()
-                self.executeSearchImmediately()
-                if let current = self.selectedResult {
-                    self.loadDetail(for: current)
+                if !result.inventoryRefreshSucceeded {
+                    self.presentInventoryRefreshWarning(
+                        targetName: "Homebrew Maintenance",
+                        error: result.inventoryRefreshError,
+                        using: appState
+                    )
                 }
+                self.refreshAfterMutation()
+                guard !result.wasCancelled else { return }
                 self.syncStatusMessage = String(
                     localized: "brew.maintenance.completed",
                     defaultValue: "Homebrew maintenance completed.",
                     table: "CoreViews"
                 )
             } catch {
+                self.refreshAfterMutation()
                 appState.errorCenter.present(error, context: "Run Homebrew Maintenance")
             }
         }
@@ -1134,41 +1169,54 @@ final class BrewStore {
                     plan: plan,
                     interactiveRunner: appState.terminalRunner
                 )
-                guard !result.wasCancelled else { return }
-
-                if !result.inventoryRefreshSucceeded {
-                    let detail =
-                        result.inventoryRefreshError?.localizedDescription()
-                        ?? String(
-                            localized: "brew.mutation.inventory_refresh_fallback_detail",
-                            defaultValue: "Unable to read updated Homebrew inventory.",
-                            table: "CoreViews"
-                        )
-                    let targetName = plan.target
-                    let warningMessage = String(
-                        localized: "brew.mutation.inventory_refresh_warning",
-                        defaultValue:
-                            "Homebrew action succeeded for \(targetName), but refreshing local inventory failed (\(detail)). Retry to refresh inventory only.",
-                        table: "CoreViews"
-                    )
-                    appState.errorCenter.present(
-                        .databaseError(detail: warningMessage),
-                        context: "Refresh Homebrew Inventory",
-                        retryAction: { [weak self] in
-                            await self?.retryInventoryRefreshOnly()
-                        }
+                if !result.wasCancelled && !result.inventoryRefreshSucceeded {
+                    self.presentInventoryRefreshWarning(
+                        targetName: plan.target,
+                        error: result.inventoryRefreshError,
+                        using: appState
                     )
                 }
-
-                self.refreshMetadataCounts()
-                self.executeSearchImmediately()
-                if let current = self.selectedResult {
-                    self.loadDetail(for: current)
-                }
+                self.refreshAfterMutation()
             } catch {
+                self.refreshAfterMutation()
                 appState.errorCenter.present(error, context: "Execute Homebrew Mutation")
             }
         }
+    }
+
+    private func refreshAfterMutation() {
+        refreshMetadataCounts()
+        executeSearchImmediately()
+        if let current = selectedResult {
+            loadDetail(for: current)
+        }
+    }
+
+    private func presentInventoryRefreshWarning(
+        targetName: String,
+        error: RackError?,
+        using appState: AppState
+    ) {
+        let detail =
+            error?.localizedDescription()
+            ?? String(
+                localized: "brew.mutation.inventory_refresh_fallback_detail",
+                defaultValue: "Unable to read updated Homebrew inventory.",
+                table: "CoreViews"
+            )
+        let warningMessage = String(
+            localized: "brew.mutation.inventory_refresh_warning",
+            defaultValue:
+                "Homebrew action succeeded for \(targetName), but refreshing local inventory failed (\(detail)). Retry to refresh inventory only.",
+            table: "CoreViews"
+        )
+        appState.errorCenter.present(
+            .databaseError(detail: warningMessage),
+            context: "Refresh Homebrew Inventory",
+            retryAction: { [weak self] in
+                await self?.retryInventoryRefreshOnly()
+            }
+        )
     }
 
     private func retryInventoryRefreshOnly() async {

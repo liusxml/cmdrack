@@ -9,6 +9,7 @@ struct VfoxProjectScopeCard: View {
     let selectedProjectURL: URL?
     let selectedRemoteVersion: String?
     let missingProjectSDKCount: Int
+    let canInstallProjectSDKs: Bool
     let isSyncingProjectSDKs: Bool
     let isBusy: Bool
     let recentProjects: [RecentProjectRecord]
@@ -65,7 +66,7 @@ struct VfoxProjectScopeCard: View {
 
                         Spacer(minLength: RackSpacing.xs)
 
-                        if missingProjectSDKCount > 0 || isSyncingProjectSDKs {
+                        if canInstallProjectSDKs || isSyncingProjectSDKs {
                             Button(action: onInstallProjectSDKs) {
                                 HStack(spacing: RackSpacing.xxs) {
                                     if isSyncingProjectSDKs {

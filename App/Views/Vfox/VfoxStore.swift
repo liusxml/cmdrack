@@ -172,7 +172,14 @@ final class VfoxStore {
     private(set) var isRemovingPlugin = false
     private(set) var isSyncingProjectSDKs = false
     private(set) var missingProjectSDKCount = 0
+    private(set) var selectedProjectManifest = VfoxService.ProjectManifest()
     private(set) var showNewTerminalReminder = false
+
+    var canInstallProjectSDKs: Bool {
+        guard selectedProjectURL != nil else { return false }
+        return missingProjectSDKCount > 0
+            || (selectedProjectManifest.hasManifestFile && selectedProjectManifest.tools.isEmpty)
+    }
     private(set) var lastChangedSummary: String?
     private(set) var lastVerificationMessage: String?
 
@@ -249,14 +256,31 @@ final class VfoxStore {
             missingProjectSDKCount = 0
             return
         }
+
+        var requiredByPlugin: [String: String] = [:]
+        for (tool, version) in selectedProjectManifest.tools {
+            let trimmed = version.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            requiredByPlugin[tool.lowercased()] = trimmed
+        }
+        for entry in localMatrix {
+            guard let required = entry.requiredVersion?.trimmingCharacters(in: .whitespacesAndNewlines),
+                !required.isEmpty
+            else {
+                continue
+            }
+            requiredByPlugin[entry.plugin.lowercased()] = required
+        }
+
+        let installedByPlugin: [String: [String]] = Dictionary(
+            localMatrix.map { ($0.plugin.lowercased(), $0.installedVersions) },
+            uniquingKeysWith: { lhs, rhs in Array(Set(lhs).union(rhs)) }
+        )
+
         missingProjectSDKCount =
-            localMatrix.filter { entry in
-                guard let required = entry.requiredVersion?.trimmingCharacters(in: .whitespacesAndNewlines),
-                    !required.isEmpty
-                else {
-                    return false
-                }
-                return !entry.installedVersions.contains { candidate in
+            requiredByPlugin.filter { pluginKey, required in
+                let installed = installedByPlugin[pluginKey] ?? []
+                return !installed.contains { candidate in
                     candidate == required || candidate == "v\(required)" || "v\(candidate)" == required
                 }
             }.count
@@ -386,6 +410,7 @@ final class VfoxStore {
         isRemovingPlugin = false
         isSyncingProjectSDKs = false
         missingProjectSDKCount = 0
+        selectedProjectManifest = VfoxService.ProjectManifest()
         showNewTerminalReminder = false
         lastChangedSummary = nil
         lastVerificationMessage = nil
@@ -480,7 +505,9 @@ final class VfoxStore {
         }
 
         let generation = projectContextGeneration
-        let workingDirectory = selectedProjectURL?.path
+        let projectURL = selectedProjectURL
+        let workingDirectory = projectURL?.path
+        selectedProjectManifest = projectURL.map(VfoxService.readProjectManifest(in:)) ?? VfoxService.ProjectManifest()
         do {
             let updated = try await appState.vfoxService.localSDKMatrix(
                 workingDirectory: workingDirectory
@@ -518,7 +545,9 @@ final class VfoxStore {
     private func reconcileLocalMatrixOnActivation() async {
         guard let appState, !appState.isUITestMode, !appState.isPreviewMode else { return }
         let generation = projectContextGeneration
-        let workingDirectory = selectedProjectURL?.path
+        let projectURL = selectedProjectURL
+        let workingDirectory = projectURL?.path
+        selectedProjectManifest = projectURL.map(VfoxService.readProjectManifest(in:)) ?? VfoxService.ProjectManifest()
         do {
             let updated = try await appState.vfoxService.localSDKMatrix(
                 workingDirectory: workingDirectory
@@ -1009,6 +1038,7 @@ final class VfoxStore {
 
         let normalizedURL = url.standardizedFileURL
         selectedProjectURL = normalizedURL
+        selectedProjectManifest = VfoxService.readProjectManifest(in: normalizedURL)
         projectContextGeneration &+= 1
         let generation = projectContextGeneration
 
@@ -1036,6 +1066,7 @@ final class VfoxStore {
 
     func clearSelectedProject() async {
         selectedProjectURL = nil
+        selectedProjectManifest = VfoxService.ProjectManifest()
         projectContextGeneration &+= 1
         let generation = projectContextGeneration
 
@@ -1213,6 +1244,13 @@ final class VfoxStore {
                 version: version,
                 interactiveRunner: appState.terminalRunner
             )
+            let generation = projectContextGeneration
+            let workingDirectory = selectedProjectURL?.path
+            try? await refreshLocalMatrix(
+                workingDirectory: workingDirectory,
+                expectedGeneration: generation,
+                using: appState
+            )
             if result.wasCancelled {
                 statusMessage = String(
                     localized: "vfox.reinstall.cancelled",
@@ -1222,19 +1260,19 @@ final class VfoxStore {
                 return
             }
 
-            let generation = projectContextGeneration
-            let workingDirectory = selectedProjectURL?.path
-            try await refreshLocalMatrix(
-                workingDirectory: workingDirectory,
-                expectedGeneration: generation,
-                using: appState
-            )
             statusMessage = String(
                 localized: "vfox.reinstall.completed",
                 defaultValue: "Reinstalled \(sdkSpec).",
                 table: "CoreViews"
             )
         } catch {
+            let generation = projectContextGeneration
+            let workingDirectory = selectedProjectURL?.path
+            try? await refreshLocalMatrix(
+                workingDirectory: workingDirectory,
+                expectedGeneration: generation,
+                using: appState
+            )
             appState.errorCenter.present(error, context: "Reinstall vfox SDK (\(sdkSpec))")
         }
     }
@@ -1517,6 +1555,13 @@ final class VfoxStore {
                 projectDirectory: projectURL,
                 interactiveRunner: appState.terminalRunner
             )
+            let generation = projectContextGeneration
+            let workingDirectory = selectedProjectURL?.path
+            try? await refreshLocalMatrix(
+                workingDirectory: workingDirectory,
+                expectedGeneration: generation,
+                using: appState
+            )
             if result.wasCancelled {
                 statusMessage = String(
                     localized: "vfox.project.install_all_cancelled",
@@ -1526,13 +1571,6 @@ final class VfoxStore {
                 return
             }
 
-            let generation = projectContextGeneration
-            let workingDirectory = selectedProjectURL?.path
-            try await refreshLocalMatrix(
-                workingDirectory: workingDirectory,
-                expectedGeneration: generation,
-                using: appState
-            )
             showNewTerminalReminder = true
             lastChangedSummary = String(
                 localized: "vfox.project.install_all_done",
@@ -1540,6 +1578,13 @@ final class VfoxStore {
                 table: "CoreViews"
             )
         } catch {
+            let generation = projectContextGeneration
+            let workingDirectory = selectedProjectURL?.path
+            try? await refreshLocalMatrix(
+                workingDirectory: workingDirectory,
+                expectedGeneration: generation,
+                using: appState
+            )
             appState.errorCenter.present(error, context: "Install Project SDKs (\(projectName))")
         }
     }

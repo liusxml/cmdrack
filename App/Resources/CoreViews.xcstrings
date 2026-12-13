@@ -2140,19 +2140,19 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Also remove cached download archives for installed packages"
+            "value": "Scrub cached downloads for uninstalled packages"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "同时清除已安装软件包的下载缓存包"
+            "value": "同时清理未安装软件包的最新下载缓存"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "同時清除已安裝套件的下載快取檔案"
+            "value": "同時清理未安裝套件的最新下載快取"
           }
         }
       }
@@ -2162,19 +2162,19 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Off by default. Enabling this deletes downloaded installer archives even for currently installed versions."
+            "value": "Off by default. Standard cleanup removes cached downloads older than 120 days. Enabling scrub also removes cached downloads for packages that are no longer installed, while keeping downloads for installed packages."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "默认关闭。开启后，即使对应版本当前已安装，也会删除其下载缓存包。"
+            "value": "默认关闭。常规清理会移除超过 120 天的下载缓存；开启后会一并清理已卸载软件包的最新下载缓存，但仍保留已安装软件包的下载缓存。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "預設關閉。開啟後，即使對應版本目前已安裝，也會刪除其下載快取檔案。"
+            "value": "預設關閉。常規清理會移除超過 120 天的下載快取；開啟後會一併清理已解除安裝套件的最新下載快取，但仍保留已安裝套件的下載快取。"
           }
         }
       }

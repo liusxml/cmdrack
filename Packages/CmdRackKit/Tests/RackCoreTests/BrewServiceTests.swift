@@ -2049,7 +2049,9 @@ struct BrewServiceTests {
                     durationMS: 15
                 )
             }
-            if spec.arguments == ["upgrade", "--vulnerable", "--dry-run", "--severity=high"] {
+            if spec.arguments == ["upgrade", "--vulnerable", "--dry-run", "--severity=high"]
+                || spec.arguments == ["upgrade", "--vulnerable", "--dry-run", "--severity=medium"]
+            {
                 return CommandOutput(
                     exitCode: 0,
                     stdout: Data("==> Would upgrade 1 vulnerable package:\nopenssl@3 3.4.0 -> 3.4.1\n".utf8),
@@ -2136,11 +2138,16 @@ struct BrewServiceTests {
         #expect(upgradeAllPlan.elevationReasons.contains("cask_pkg_artifact"))
         #expect(upgradeAllPlan.affectedPackages == ["uv", "zoom"])
 
-        // 3. planUpgradeVulnerable validates severity and passes --vulnerable --dry-run.
+        // 3. planUpgradeVulnerable validates Homebrew 7.0.21 severity (`low|medium|high|critical`) and rejects `moderate`.
         let vulnPlan = try await service.planUpgradeVulnerable(minSeverity: "HIGH")
         #expect(vulnPlan.action == .upgradeVulnerable)
         #expect(vulnPlan.arguments == ["upgrade", "--vulnerable", "--severity=high"])
         #expect(vulnPlan.affectedPackages == ["openssl@3"])
+        let mediumPlan = try await service.planUpgradeVulnerable(minSeverity: "medium")
+        #expect(mediumPlan.arguments == ["upgrade", "--vulnerable", "--severity=medium"])
+        await #expect(throws: RackError.self) {
+            _ = try await service.planUpgradeVulnerable(minSeverity: "moderate")
+        }
         await #expect(throws: RackError.self) {
             _ = try await service.planUpgradeVulnerable(minSeverity: "invalid_sev")
         }
@@ -2173,25 +2180,39 @@ struct BrewServiceTests {
         #expect(reinstallResult.exitCode == 0)
         #expect(!reinstallResult.wasCancelled)
 
-        // 5. pin & unpin support both --formula and --cask on Homebrew 7.0.21.
-        try await service.pin(target: "jq", kind: .formula)
-        try await service.unpin(target: "jq", kind: .formula)
-        try await service.pin(target: "zoom", kind: .cask)
-        try await service.unpin(target: "zoom", kind: .cask)
+        // 5. pin & unpin support both --formula and --cask on Homebrew 7.0.21 and return refresh outcomes.
+        let pinFormulaRes = try await service.pin(target: "jq", kind: .formula)
+        #expect(pinFormulaRes.pinned && pinFormulaRes.inventoryRefreshSucceeded)
+        let unpinFormulaRes = try await service.unpin(target: "jq", kind: .formula)
+        #expect(!unpinFormulaRes.pinned && unpinFormulaRes.inventoryRefreshSucceeded)
+        let pinCaskRes = try await service.pin(target: "zoom", kind: .cask)
+        #expect(pinCaskRes.pinned && pinCaskRes.inventoryRefreshSucceeded)
+        let unpinCaskRes = try await service.unpin(target: "zoom", kind: .cask)
+        #expect(!unpinCaskRes.pinned && unpinCaskRes.inventoryRefreshSucceeded)
         #expect(runner.recordedSpecs.contains { $0.arguments == ["pin", "--formula", "jq"] })
         #expect(runner.recordedSpecs.contains { $0.arguments == ["unpin", "--cask", "zoom"] })
 
-        // 6. previewMaintenance & runMaintenance respect safe default (scrub = false).
+        // 6. previewMaintenance & runMaintenance respect safe default (scrub = false) and set HOMEBREW_NO_AUTOREMOVE=1 on cleanup.
         let safePreview = try await service.previewMaintenance()
         #expect(!safePreview.scrubEnabled)
         #expect(safePreview.cleanupEntries.count == 2)
         #expect(safePreview.autoremovePackages == ["libyaml", "mpdecimal"])
         #expect(safePreview.hasActionableCleanup)
         #expect(safePreview.hasActionableAutoremove)
+        #expect(
+            runner.recordedSpecs.contains {
+                $0.arguments == ["cleanup", "-n"] && $0.environmentAdditions["HOMEBREW_NO_AUTOREMOVE"] == "1"
+            }
+        )
 
         let scrubPreview = try await service.previewMaintenance(scrub: true)
         #expect(scrubPreview.scrubEnabled)
         #expect(scrubPreview.cleanupEntries.count == 1)
+        #expect(
+            runner.recordedSpecs.contains {
+                $0.arguments == ["cleanup", "-n", "-s"] && $0.environmentAdditions["HOMEBREW_NO_AUTOREMOVE"] == "1"
+            }
+        )
 
         let noopResult = try await service.runMaintenance(cleanup: false, autoremove: false)
         #expect(!noopResult.ranCleanup && !noopResult.ranAutoremove)
@@ -2200,10 +2221,22 @@ struct BrewServiceTests {
         #expect(maintResult.ranCleanup)
         #expect(maintResult.ranAutoremove)
         #expect(!maintResult.wasCancelled)
-        #expect(runner.recordedSpecs.contains { $0.arguments == ["cleanup"] })
+        #expect(maintResult.inventoryRefreshSucceeded)
+        #expect(
+            runner.recordedSpecs.contains {
+                $0.arguments == ["cleanup"] && $0.environmentAdditions["HOMEBREW_NO_AUTOREMOVE"] == "1"
+            }
+        )
+        #expect(
+            runner.recordedSpecs.contains {
+                $0.arguments == ["autoremove"] && $0.environmentAdditions["HOMEBREW_NO_AUTOREMOVE"] == nil
+            }
+        )
         #expect(!runner.recordedSpecs.contains { $0.arguments == ["cleanup", "-s"] })
 
-        // Interactive maintenance cancellation stops cleanly before cleanup.
+        // Interactive maintenance cancellation reconciles inventory before returning and skips cleanup.
+        let infoCountBeforeCancel =
+            runner.recordedSpecs.filter { $0.arguments == ["info", "--installed", "--json=v2"] }.count
         let cancellingInteractive = BrewStubInteractiveRunner { _ in
             InteractiveCommandResult(exitCode: 130, wasCancelled: true, durationMS: 5)
         }
@@ -2214,6 +2247,29 @@ struct BrewServiceTests {
         )
         #expect(cancelledMaint.wasCancelled)
         #expect(!cancelledMaint.ranCleanup)
+        let infoCountAfterCancel =
+            runner.recordedSpecs.filter { $0.arguments == ["info", "--installed", "--json=v2"] }.count
+        #expect(infoCountAfterCancel == infoCountBeforeCancel + 1)
+
+        // Cancelled & failed execute(plan:) also reconcile partial inventory changes while preserving outcome.
+        let infoCountBeforeExecCancel = infoCountAfterCancel
+        let cancelledUpgrade = try await service.execute(plan: upgradeAllPlan, interactiveRunner: cancellingInteractive)
+        #expect(cancelledUpgrade.wasCancelled)
+        #expect(
+            runner.recordedSpecs.filter { $0.arguments == ["info", "--installed", "--json=v2"] }.count
+                == infoCountBeforeExecCancel + 1
+        )
+
+        let failingInteractive = BrewStubInteractiveRunner { _ in
+            InteractiveCommandResult(exitCode: 1, wasCancelled: false, durationMS: 5)
+        }
+        await #expect(throws: RackError.self) {
+            _ = try await service.execute(plan: upgradeAllPlan, interactiveRunner: failingInteractive)
+        }
+        #expect(
+            runner.recordedSpecs.filter { $0.arguments == ["info", "--installed", "--json=v2"] }.count
+                == infoCountBeforeExecCancel + 2
+        )
 
         let events = await drainBrewEvents(from: eventStream, finishing: eventBus)
         #expect(
@@ -2221,5 +2277,50 @@ struct BrewServiceTests {
                 if case .brewInventoryChanged = $0 { return true }
                 return false
             })
+    }
+
+    @Test("pin and runMaintenance report post-mutation inventory refresh failure separately")
+    func pinAndMaintenanceReportRefreshFailureSeparately() async throws {
+        let tempDir = try makeBrewTempDir(prefix: "brew-refresh-partial")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let paths = AppPaths.isolated(root: tempDir)
+        let dbManager = try DatabaseManager(paths: paths, readonly: false)
+        defer { try? dbManager.closeAll() }
+        let catalogStore = CatalogStore(databaseManager: dbManager)
+        let eventBus = RackEventBus()
+
+        let runner = BrewStubCommandRunner { spec throws(RackError) in
+            if spec.arguments == ["pin", "--formula", "jq"] || spec.arguments == ["autoremove"] {
+                return CommandOutput(exitCode: 0, stdout: Data(), stderr: Data(), durationMS: 5)
+            }
+            if spec.arguments == ["info", "--installed", "--json=v2"] {
+                throw .commandFailed(
+                    command: "brew info --installed --json=v2",
+                    exitCode: 1,
+                    stderrSummary: "simulated inventory read failure"
+                )
+            }
+            return CommandOutput(exitCode: 0, stdout: Data(), stderr: Data(), durationMS: 5)
+        }
+
+        let service = BrewService(
+            paths: paths,
+            commandRunner: runner,
+            httpFetcher: BrewStubHTTPFetcher { _, _ throws(RackError) in throw .networkError(detail: "unused") },
+            catalogStore: catalogStore,
+            engineCoordinator: EngineCoordinator(eventBus: eventBus),
+            writabilityChecker: { _ in true }
+        )
+
+        let pinRes = try await service.pin(target: "jq", kind: .formula)
+        #expect(pinRes.pinned)
+        #expect(!pinRes.inventoryRefreshSucceeded)
+        #expect(pinRes.inventoryRefreshError != nil)
+
+        let maintRes = try await service.runMaintenance(cleanup: false, autoremove: true)
+        #expect(maintRes.ranAutoremove)
+        #expect(!maintRes.inventoryRefreshSucceeded)
+        #expect(maintRes.inventoryRefreshError != nil)
     }
 }

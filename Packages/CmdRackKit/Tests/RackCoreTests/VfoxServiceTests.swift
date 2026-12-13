@@ -1725,13 +1725,14 @@ struct VfoxServiceTests {
             try await service.unuseProjectVersion(plugin: "nodejs", projectDirectory: missingDir)
         }
 
-        // 3. updatePlugin & updateAllPlugins invalidate cached remote versions.
+        // 3. updatePlugin & updateAllPlugins update per plugin and invalidate cached remote versions.
         try await service.updatePlugin("nodejs")
         #expect(runner.recordedSpecs.contains { $0.arguments == ["update", "nodejs"] })
         #expect(try catalogStore.vfoxVersionsCache(forKey: "nodejs|fp|reg", requireFresh: false, at: fixedNow) == nil)
 
         try await service.updateAllPlugins()
-        #expect(runner.recordedSpecs.contains { $0.arguments == ["update", "--all"] })
+        #expect(runner.recordedSpecs.contains { $0.arguments == ["update", "my-custom"] })
+        #expect(runner.recordedSpecs.filter { $0.arguments == ["update", "nodejs"] }.count >= 2)
 
         // 4. removePlugin passes `--yes` and clears custom-source provenance.
         try await service.removePlugin("my-custom")
@@ -1805,5 +1806,127 @@ struct VfoxServiceTests {
             return false
         }
         #expect(inventoryEvents.count >= 8)
+    }
+
+    @Test("updateAllPlugins aggregates partial errors, failed batch/adopt reconcile, and .vfox.toml parser works")
+    func partialFailureReconciliationAndManifestParsing() async throws {
+        let tempDir = try makeVfoxTempDir(prefix: "vfox-partial-reconcile")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let paths = AppPaths.isolated(root: tempDir)
+        let dbManager = try DatabaseManager(paths: paths, readonly: false)
+        defer { try? dbManager.closeAll() }
+        let catalogStore = CatalogStore(databaseManager: dbManager)
+        let eventBus = RackEventBus()
+        let eventStream = await eventBus.subscribe()
+        let fixedNow = Date(timeIntervalSince1970: 1_765_721_000)
+
+        let projectDir = tempDir.appendingPathComponent("manifest-project", isDirectory: true)
+        try FileManager.default.createDirectory(at: projectDir, withIntermediateDirectories: true)
+        let toml = """
+            # project toolchain
+            [tools]
+            nodejs = "22.14.0" # lts
+            python = '3.13.2'
+
+            [env]
+            APP_ENV = "dev"
+            """
+        try Data(toml.utf8).write(to: projectDir.appendingPathComponent(".vfox.toml"))
+
+        let manifest = VfoxService.readProjectManifest(in: projectDir)
+        #expect(manifest.hasManifestFile)
+        #expect(manifest.tools == ["nodejs": "22.14.0", "python": "3.13.2"])
+
+        let emptyDir = tempDir.appendingPathComponent("no-manifest", isDirectory: true)
+        try FileManager.default.createDirectory(at: emptyDir, withIntermediateDirectories: true)
+        #expect(!VfoxService.readProjectManifest(in: emptyDir).hasManifestFile)
+
+        _ = try createFakeInstalledPlugin(named: "nodejs", under: paths.vfoxPluginsDirURL)
+        _ = try createFakeInstalledPlugin(named: "broken", under: paths.vfoxPluginsDirURL)
+        try catalogStore.upsertVfoxVersionsCache(
+            VfoxVersionsCacheRecord(
+                cacheKey: "nodejs|fp|reg",
+                pluginName: "nodejs",
+                versions: [VfoxAvailableVersionDTO(version: "22.14.0")],
+                fetchedAt: fixedNow
+            )
+        )
+
+        let runner = VfoxStubCommandRunner { spec throws(RackError) in
+            if spec.arguments == ["update", "broken"] {
+                throw .commandFailed(command: "vfox update broken", exitCode: 1, stderrSummary: "registry 500")
+            }
+            if spec.arguments == ["install", "--all", "--yes"]
+                || spec.arguments == ["install", "--reinstall", "--yes", "nodejs@22.14.0"]
+                || spec.arguments == ["doctor", "--adopt"]
+            {
+                throw .commandFailed(
+                    command: "vfox \(spec.arguments.joined(separator: " "))",
+                    exitCode: 1,
+                    stderrSummary: "partial failure"
+                )
+            }
+            if spec.arguments == ["doctor", "--json"] {
+                return CommandOutput(
+                    exitCode: 0,
+                    stdout: Data(#"{"ok": true, "findings": []}"#.utf8),
+                    stderr: Data(),
+                    durationMS: 5
+                )
+            }
+            return CommandOutput(exitCode: 0, stdout: Data("ok\n".utf8), stderr: Data(), durationMS: 5)
+        }
+
+        let service = VfoxService(
+            paths: paths,
+            commandRunner: runner,
+            httpFetcher: VfoxStubHTTPFetcher(),
+            catalogStore: catalogStore,
+            engineCoordinator: EngineCoordinator(eventBus: eventBus),
+            nowProvider: { fixedNow }
+        )
+
+        // updateAllPlugins updates `nodejs` (clearing its cache) AND surfaces `broken` failure.
+        await #expect(throws: RackError.self) {
+            try await service.updateAllPlugins()
+        }
+        #expect(try catalogStore.vfoxVersionsCache(forKey: "nodejs|fp|reg", requireFresh: false, at: fixedNow) == nil)
+
+        // Failed installProjectSDKs & reinstallVersion (both non-interactive and interactive) invalidate inventory.
+        await #expect(throws: RackError.self) {
+            _ = try await service.installProjectSDKs(projectDirectory: projectDir)
+        }
+        await #expect(throws: RackError.self) {
+            _ = try await service.reinstallVersion(plugin: "nodejs", version: "22.14.0")
+        }
+        let failingInteractive = VfoxStubInteractiveRunner { _ in
+            InteractiveCommandResult(exitCode: 1, wasCancelled: false, durationMS: 5)
+        }
+        await #expect(throws: RackError.self) {
+            _ = try await service.reinstallVersion(
+                plugin: "nodejs",
+                version: "22.14.0",
+                interactiveRunner: failingInteractive
+            )
+        }
+
+        // Failed adoptDoctorReceipts still refreshes doctorReport() and invalidates inventory before rethrowing.
+        await #expect(throws: RackError.self) {
+            _ = try await service.adoptDoctorReceipts()
+        }
+        #expect(runner.recordedSpecs.contains { $0.arguments == ["doctor", "--json"] })
+
+        let events = await drainVfoxEvents(from: eventStream, finishing: eventBus)
+        let inventoryEvents = events.filter {
+            if case .vfoxInventoryChanged = $0 { return true }
+            return false
+        }
+        let doctorEvents = events.filter {
+            if case .diagnosticsUpdated(source: .vfoxDoctor, _, _) = $0 { return true }
+            return false
+        }
+        #expect(inventoryEvents.count >= 5)
+        #expect(doctorEvents.count == 1)
     }
 }

@@ -133,7 +133,7 @@ struct BrewPackageInspector: View {
         let needsElevation = detail?.requiresElevation == true || result.record.hasPkgArtifact
         let isDeprecated = result.record.deprecated || detail?.deprecated == true
         let isDisabled = result.record.disabled || detail?.disabled == true
-        let isPinned = detail?.pinned == true || result.pinned
+        let isPinned = detail?.pinned ?? result.pinned
         let pinnedVersion = detail?.pinnedVersion ?? result.pinnedVersion
 
         if needsElevation || isDeprecated || isDisabled || isPinned {
@@ -338,7 +338,7 @@ struct BrewPackageInspector: View {
 
     private func overflowMenu(result: BrewSearchResult) -> some View {
         let isBusy = store.isPlanningMutation || store.isExecutingMutation || isAppWriteTaskActive
-        let isPinned = store.selectedDetail?.pinned == true || result.pinned
+        let isPinned = store.selectedDetail?.pinned ?? result.pinned
 
         return Menu {
             if result.isInstalled {
