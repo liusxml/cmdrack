@@ -196,8 +196,7 @@ final class CmdRackUITests: XCTestCase {
             "Expected floating Quick Launcher input 'cmdrack.quicklaunch.panelInput' to appear."
         )
 
-        panelInput.click()
-        panelInput.typeText("ce")
+        clearAndType("ce", into: panelInput)
         panelInput.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
 
         XCTAssertTrue(
