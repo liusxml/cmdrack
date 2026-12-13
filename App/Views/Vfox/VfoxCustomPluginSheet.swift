@@ -23,7 +23,7 @@ struct VfoxCustomPluginSheet: View {
         RackSheetScaffold(
             title: String(
                 localized: "vfox.custom.title",
-                defaultValue: "Add Custom --source vfox Plugin",
+                defaultValue: "Add Custom vfox Plugin",
                 table: "CoreViews"
             ),
             systemImage: "plus.circle",

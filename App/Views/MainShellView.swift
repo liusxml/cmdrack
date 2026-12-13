@@ -371,7 +371,7 @@ struct MainShellView: View {
                 Label(
                     String(
                         localized: "vfox.action.config",
-                        defaultValue: "vfox Config",
+                        defaultValue: "vfox Config…",
                         table: "CoreViews"
                     ),
                     systemImage: "slider.horizontal.3"
@@ -390,7 +390,7 @@ struct MainShellView: View {
                     Label(
                         String(
                             localized: "vfox.action.custom_plugin",
-                            defaultValue: "Custom Source",
+                            defaultValue: "Custom Source…",
                             table: "CoreViews"
                         ),
                         systemImage: "plus.circle"
@@ -432,7 +432,7 @@ struct MainShellView: View {
                 Label(
                     String(
                         localized: "quicklaunch.action.add_alias",
-                        defaultValue: "Add Alias",
+                        defaultValue: "Add Alias…",
                         table: "AuxViews"
                     ),
                     systemImage: "plus"
@@ -455,7 +455,7 @@ struct MainShellView: View {
                     Label(
                         String(
                             localized: "terminal.action.remove_fence",
-                            defaultValue: "Remove .zshrc Fence",
+                            defaultValue: "Remove .zshrc Fence…",
                             table: "AuxViews"
                         ),
                         systemImage: "minus.circle"
@@ -469,7 +469,7 @@ struct MainShellView: View {
                     Label(
                         String(
                             localized: "terminal.action.apply_fence",
-                            defaultValue: "Apply .zshrc Fence",
+                            defaultValue: "Apply .zshrc Fence…",
                             table: "AuxViews"
                         ),
                         systemImage: "plus.rectangle.on.rectangle"

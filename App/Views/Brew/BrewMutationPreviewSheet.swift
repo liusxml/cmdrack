@@ -19,7 +19,7 @@ struct BrewMutationPreviewSheet: View {
         RackSheetScaffold(
             title: String(
                 localized: "brew.plan.sheet.title",
-                defaultValue: "Review Homebrew --dry-run Plan",
+                defaultValue: "Review Homebrew Execution Plan",
                 table: "CoreViews"
             ),
             subtitle:
@@ -174,7 +174,7 @@ struct BrewMutationPreviewSheet: View {
             Text(
                 String(
                     localized: "brew.plan.sheet.dry_run_output",
-                    defaultValue: "Live --dry-run Output",
+                    defaultValue: "Live Dry-Run Output",
                     table: "CoreViews"
                 )
             )

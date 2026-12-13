@@ -160,7 +160,7 @@ private struct OverviewVulnsRow: View {
             symbolColor: tone.foregroundColor,
             title: String(
                 localized: "overview.vulns.title",
-                defaultValue: "Homebrew Security Audit (brew vulns --json)",
+                defaultValue: "Homebrew Security Audit",
                 table: "CoreViews"
             ),
             summary: summaryText,

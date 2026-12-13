@@ -2338,19 +2338,19 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Add Alias"
+            "value": "Add Alias…"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "添加短别名"
+            "value": "添加别名…"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "新增短別名"
+            "value": "新增別名…"
           }
         }
       }
@@ -3900,19 +3900,19 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Apply .zshrc Fence"
+            "value": "Apply .zshrc Fence…"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "写入 .zshrc 围栏块"
+            "value": "应用 .zshrc 托管块…"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "寫入 .zshrc 圍欄區塊"
+            "value": "套用 .zshrc 託管區塊…"
           }
         }
       }
@@ -3922,19 +3922,19 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Remove .zshrc Fence"
+            "value": "Remove .zshrc Fence…"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "移除 .zshrc 围栏块"
+            "value": "移除 .zshrc 托管块…"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "移除 .zshrc 圍欄區塊"
+            "value": "移除 .zshrc 託管區塊…"
           }
         }
       }

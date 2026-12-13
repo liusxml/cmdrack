@@ -14,36 +14,100 @@ struct OnboardingSheetView: View {
 }
 
 private struct OnboardingSheetContent: View {
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+    @Environment(\.accessibilityDifferentiateWithoutColor) private var differentiateWithoutColor
+
     @Bindable var coordinator: OnboardingCoordinator
     let isCleaningManagedData: Bool
 
-    var body: some View {
-        VStack(spacing: 0) {
-            headerSection
-            Divider()
-            stageStepper
-            Divider()
-
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    stageBody
-
-                    if let notice = coordinator.stageNotice {
-                        statusBanner(message: notice, systemImage: "checkmark.circle.fill", tint: .green)
-                    }
-
-                    if let errorMessage = coordinator.stageErrorMessage {
-                        statusBanner(message: errorMessage, systemImage: "exclamationmark.triangle.fill", tint: .orange)
-                    }
-                }
-                .padding(24)
+    private var primarySheetAction: RackSheetPrimaryAction {
+        if coordinator.currentStage == .summary {
+            return RackSheetPrimaryAction(
+                String(localized: "onboarding.action.done", defaultValue: "Finish"),
+                accessibilityID: "cmdrack.onboarding.done"
+            ) {
+                coordinator.finishOnboarding()
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-            Divider()
-            footerBar
         }
-        .frame(width: 700, height: 560)
+        return RackSheetPrimaryAction(
+            String(localized: "onboarding.action.next", defaultValue: "Continue"),
+            accessibilityID: "cmdrack.onboarding.next",
+            isDisabled: !coordinator.canAdvanceCurrentStage
+        ) {
+            coordinator.advanceStage()
+        }
+    }
+
+    var body: some View {
+        RackSheetScaffold(
+            title: String(localized: "onboarding.header.title", defaultValue: "CmdRack Environment Setup"),
+            subtitle: String(
+                localized: "onboarding.header.subtitle",
+                defaultValue: "Idempotent verification for Xcode CLT, Homebrew, vfox, and Zsh startup order."
+            ),
+            systemImage: "shippingbox.fill",
+            tone: .accent,
+            scrollsBody: true,
+            sizing: RackSheetSizing(minWidth: 640, idealWidth: 700, minHeight: 480, idealHeight: 560),
+            cancel: RackSheetCancelAction(
+                String(localized: "onboarding.action.skip", defaultValue: "Skip Setup"),
+                accessibilityID: "cmdrack.onboarding.skip"
+            ) {
+                coordinator.skipOnboarding()
+            },
+            primary: primarySheetAction
+        ) {
+            VStack(alignment: .leading, spacing: RackSpacing.md) {
+                stageBody
+
+                if let notice = coordinator.stageNotice {
+                    RackInlineBanner(
+                        severity: .success,
+                        style: .insetCard,
+                        message: notice
+                    )
+                }
+
+                if let errorMessage = coordinator.stageErrorMessage {
+                    RackInlineBanner(
+                        severity: .warning,
+                        style: .insetCard,
+                        message: errorMessage
+                    )
+                }
+            }
+        }
+        .headerTrailing {
+            if coordinator.isProbing {
+                ProgressView()
+                    .controlSize(.small)
+            }
+        }
+        .subHeader {
+            stageStepper
+        }
+        .secondaryFooter {
+            if coordinator.currentStage != .networkProbe {
+                Button(String(localized: "common.back", defaultValue: "Back")) {
+                    coordinator.previousStage()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.regular)
+            }
+
+            Button {
+                Task { await coordinator.retryCurrentStageProbe() }
+            } label: {
+                Label(
+                    String(localized: "onboarding.action.retry", defaultValue: "Re-check"),
+                    systemImage: "arrow.clockwise"
+                )
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.regular)
+            .disabled(coordinator.isProbing)
+            .accessibilityIdentifier("cmdrack.onboarding.retry")
+        }
         .task {
             await coordinator.prepareForPresentation()
         }
@@ -52,69 +116,54 @@ private struct OnboardingSheetContent: View {
         }
     }
 
-    // MARK: - Header & 6-Stage Stepper
-
-    private var headerSection: some View {
-        HStack(spacing: 12) {
-            Image(systemName: "shippingbox.fill")
-                .font(.title2)
-                .foregroundStyle(Color.accentColor)
-                .accessibilityHidden(true)
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text(String(localized: "onboarding.header.title", defaultValue: "CmdRack Environment Setup"))
-                    .font(.headline)
-                Text(
-                    String(
-                        localized: "onboarding.header.subtitle",
-                        defaultValue: "Idempotent verification for Xcode CLT, Homebrew, vfox, and Zsh startup order."
-                    )
-                )
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            }
-
-            Spacer()
-
-            if coordinator.isProbing {
-                ProgressView()
-                    .controlSize(.small)
-            }
-        }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 14)
-    }
+    // MARK: - Tri-Lingual Adaptive 6-Stage Stepper
 
     private var stageStepper: some View {
-        HStack(spacing: 8) {
-            ForEach(OnboardingStage.allCases) { stage in
-                Button {
-                    coordinator.selectStage(stage)
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: iconForStage(stage))
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(colorForStage(stage))
-                        Text(stage.title)
-                            .font(.caption.weight(stage == coordinator.currentStage ? .semibold : .regular))
-                            .foregroundStyle(stage == coordinator.currentStage ? .primary : .secondary)
-                            .lineLimit(1)
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: RackSpacing.xs) {
+                ForEach(OnboardingStage.allCases) { stage in
+                    let isCurrent = stage == coordinator.currentStage
+                    Button {
+                        coordinator.selectStage(stage)
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: iconForStage(stage))
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(colorForStage(stage))
+                                .accessibilityHidden(true)
+                            Text(stage.title)
+                                .font(.caption.weight(isCurrent ? .semibold : .regular))
+                                .foregroundStyle(isCurrent ? .primary : .secondary)
+                                .lineLimit(1)
+                                .fixedSize()
+                        }
+                        .padding(.horizontal, RackSpacing.sm)
+                        .padding(.vertical, 6)
+                        .background(
+                            isCurrent
+                                ? RackSemanticTone.accent.backgroundTint(contrast: colorSchemeContrast)
+                                : Color.clear,
+                            in: Capsule()
+                        )
+                        .overlay {
+                            if isCurrent {
+                                Capsule().strokeBorder(
+                                    RackSemanticTone.accent.borderColor(
+                                        contrast: colorSchemeContrast,
+                                        differentiateWithoutColor: differentiateWithoutColor
+                                    ),
+                                    lineWidth: RackSurface.borderLineWidth(contrast: colorSchemeContrast)
+                                )
+                            }
+                        }
+                        .rackTouchHitTarget()
                     }
-                    .padding(.horizontal, 10)
-                    .frame(minHeight: 36)
-                    .background(
-                        stage == coordinator.currentStage
-                            ? Color.accentColor.opacity(0.14)
-                            : Color.clear,
-                        in: Capsule()
-                    )
-                    .contentShape(Rectangle())
+                    .buttonStyle(RackPlainPressButtonStyle())
                 }
-                .buttonStyle(.plain)
             }
+            .padding(.horizontal, RackSpacing.lg)
+            .padding(.vertical, RackSpacing.xxs)
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 8)
     }
 
     // MARK: - Stage Content
@@ -138,7 +187,7 @@ private struct OnboardingSheetContent: View {
     }
 
     private var networkStageView: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: RackSpacing.md) {
             stageHeading(
                 title: String(localized: "onboarding.network.title", defaultValue: "Network Connectivity & Proxy"),
                 subtitle: String(
@@ -149,9 +198,11 @@ private struct OnboardingSheetContent: View {
             )
 
             if let net = coordinator.probeReport?.network {
-                HStack(spacing: 10) {
+                HStack(spacing: RackSpacing.sm) {
                     Image(systemName: net.isOnline ? "checkmark.circle.fill" : "wifi.exclamationmark")
-                        .foregroundStyle(net.isOnline ? .green : .orange)
+                        .foregroundStyle(net.isOnline ? RackSemanticColor.success : RackSemanticColor.warning)
+                        .accessibilityHidden(true)
+
                     VStack(alignment: .leading, spacing: 2) {
                         Text(
                             net.isOnline
@@ -162,21 +213,22 @@ private struct OnboardingSheetContent: View {
                                     localized: "onboarding.network.offline",
                                     defaultValue: "Direct Connection Unreachable")
                         )
-                        .font(.body.weight(.medium))
+                        .font(RackTypography.rowTitle)
                         Text("\(net.probeURL.absoluteString) · \(net.latencyMS) ms")
-                            .font(.caption.monospaced())
+                            .font(RackTypography.code)
                             .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
                     }
-                    Spacer()
+
+                    Spacer(minLength: RackSpacing.xs)
                 }
-                .padding(12)
-                .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .rackSectionCardSurface(padding: RackSpacing.sm)
             }
 
             DisclosureGroup(
                 isExpanded: $coordinator.isProxyEditorExpanded,
                 content: {
-                    VStack(alignment: .leading, spacing: 12) {
+                    VStack(alignment: .leading, spacing: RackSpacing.sm) {
                         Picker(
                             String(localized: "settings.proxy.mode", defaultValue: "Proxy Mode"),
                             selection: $coordinator.proxyMode
@@ -203,6 +255,7 @@ private struct OnboardingSheetContent: View {
                             )
                             .font(.caption)
                             .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
                         } else if coordinator.proxyMode == .manual {
                             TextField(
                                 String(
@@ -234,9 +287,11 @@ private struct OnboardingSheetContent: View {
                             .textFieldStyle(.roundedBorder)
 
                             if let warning = coordinator.proxyValidationWarning {
-                                Text(warning)
-                                    .font(.caption)
-                                    .foregroundStyle(.red)
+                                RackInlineBanner(
+                                    severity: .error,
+                                    style: .insetCard,
+                                    message: warning
+                                )
                             }
                         }
 
@@ -249,17 +304,15 @@ private struct OnboardingSheetContent: View {
                                     defaultValue: "Save to Settings & Re-test"),
                                 systemImage: "network.badge.shield.half.filled"
                             )
-                            .frame(minHeight: 36)
-                            .padding(.horizontal, 8)
-                            .contentShape(Rectangle())
                         }
                         .buttonStyle(.borderedProminent)
+                        .controlSize(.regular)
                         .disabled(
                             coordinator.isPerformingAction
                                 || (coordinator.proxyMode == .manual && coordinator.proxyValidationWarning != nil)
                         )
                     }
-                    .padding(.top, 8)
+                    .padding(.top, RackSpacing.xs)
                 },
                 label: {
                     Text(
@@ -271,13 +324,12 @@ private struct OnboardingSheetContent: View {
                     .font(.subheadline.weight(.medium))
                 }
             )
-            .padding(12)
-            .background(.quaternary.opacity(0.25), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .rackSectionCardSurface(padding: RackSpacing.sm)
         }
     }
 
     private var xcodeCLTStageView: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: RackSpacing.md) {
             stageHeading(
                 title: String(localized: "onboarding.clt.title", defaultValue: "Xcode Command Line Tools"),
                 subtitle: String(
@@ -288,7 +340,7 @@ private struct OnboardingSheetContent: View {
             )
 
             if let clt = coordinator.probeReport?.xcodeCLT {
-                VStack(alignment: .leading, spacing: 8) {
+                VStack(alignment: .leading, spacing: RackSpacing.xs) {
                     probeCheckRow(
                         label: "xcode-select -p",
                         value: clt.developerDirectory
@@ -307,12 +359,11 @@ private struct OnboardingSheetContent: View {
                         ok: clt.gitVersion != nil
                     )
                 }
-                .padding(12)
-                .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .rackSectionCardSurface(padding: RackSpacing.sm)
             }
 
             if !coordinator.isCLTReady {
-                HStack(spacing: 12) {
+                HStack(spacing: RackSpacing.sm) {
                     Button {
                         Task { await coordinator.triggerXcodeCLTInstall() }
                     } label: {
@@ -322,11 +373,9 @@ private struct OnboardingSheetContent: View {
                                 defaultValue: "Install Xcode Command Line Tools"),
                             systemImage: "arrow.down.circle"
                         )
-                        .frame(minHeight: 36)
-                        .padding(.horizontal, 8)
-                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.borderedProminent)
+                    .controlSize(.regular)
                     .disabled(coordinator.isPerformingAction)
 
                     if coordinator.isPollingCLT {
@@ -342,7 +391,7 @@ private struct OnboardingSheetContent: View {
     }
 
     private var homebrewStageView: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: RackSpacing.md) {
             stageHeading(
                 title: String(localized: "onboarding.homebrew.title", defaultValue: "Homebrew (Apple Silicon)"),
                 subtitle: String(
@@ -353,7 +402,7 @@ private struct OnboardingSheetContent: View {
             )
 
             if let brew = coordinator.probeReport?.homebrew {
-                VStack(alignment: .leading, spacing: 8) {
+                VStack(alignment: .leading, spacing: RackSpacing.xs) {
                     probeCheckRow(
                         label: "Homebrew",
                         value: brew.version ?? String(localized: "common.not_installed", defaultValue: "Not installed"),
@@ -370,12 +419,11 @@ private struct OnboardingSheetContent: View {
                         ok: brew.isPrefixWritable
                     )
                 }
-                .padding(12)
-                .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .rackSectionCardSurface(padding: RackSpacing.sm)
             }
 
             if coordinator.isHomebrewPrefixReadOnly {
-                VStack(alignment: .leading, spacing: 10) {
+                VStack(alignment: .leading, spacing: RackSpacing.sm) {
                     Text(
                         String(
                             localized: "onboarding.homebrew.non_admin_guidance",
@@ -384,33 +432,40 @@ private struct OnboardingSheetContent: View {
                         )
                     )
                     .font(.callout)
+                    .fixedSize(horizontal: false, vertical: true)
 
-                    HStack(spacing: 8) {
-                        Text(coordinator.homebrewOwnershipRepairCommand)
-                            .font(.caption.monospaced())
-                            .textSelection(.enabled)
-                            .padding(8)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(
-                                Color(nsColor: .textBackgroundColor),
-                                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            )
+                    HStack(alignment: .center, spacing: RackSpacing.xs) {
+                        RackCodeContainer(
+                            text: coordinator.homebrewOwnershipRepairCommand,
+                            axes: .horizontal
+                        )
 
                         Button {
                             coordinator.copyToPasteboard(coordinator.homebrewOwnershipRepairCommand)
                         } label: {
                             Label(String(localized: "common.copy", defaultValue: "Copy"), systemImage: "doc.on.doc")
-                                .frame(minHeight: 36)
-                                .padding(.horizontal, 6)
-                                .contentShape(Rectangle())
                         }
+                        .buttonStyle(.bordered)
+                        .controlSize(.regular)
                     }
                 }
-                .padding(12)
-                .background(.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .padding(RackSpacing.sm)
+                .background(
+                    RackSemanticTone.warning.backgroundTint(contrast: colorSchemeContrast),
+                    in: RackRadius.controlShape
+                )
+                .overlay {
+                    RackRadius.controlShape.strokeBorder(
+                        RackSemanticTone.warning.borderColor(
+                            contrast: colorSchemeContrast,
+                            differentiateWithoutColor: differentiateWithoutColor
+                        ),
+                        lineWidth: RackSurface.borderLineWidth(contrast: colorSchemeContrast)
+                    )
+                }
             } else if !coordinator.isHomebrewReady {
-                VStack(alignment: .leading, spacing: 12) {
-                    HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: RackSpacing.sm) {
+                    HStack(spacing: RackSpacing.sm) {
                         Button {
                             Task { await coordinator.downloadVerifyAndOpenHomebrewInstaller() }
                         } label: {
@@ -421,11 +476,9 @@ private struct OnboardingSheetContent: View {
                                 ),
                                 systemImage: "checkmark.shield"
                             )
-                            .frame(minHeight: 36)
-                            .padding(.horizontal, 8)
-                            .contentShape(Rectangle())
                         }
                         .buttonStyle(.borderedProminent)
+                        .controlSize(.regular)
                         .disabled(coordinator.isPerformingAction)
 
                         if coordinator.isPollingHomebrew {
@@ -452,18 +505,13 @@ private struct OnboardingSheetContent: View {
                     DisclosureGroup(
                         isExpanded: $coordinator.showHomebrewTerminalFallback,
                         content: {
-                            VStack(alignment: .leading, spacing: 8) {
-                                Text(coordinator.officialHomebrewFallbackCommand)
-                                    .font(.caption.monospaced())
-                                    .textSelection(.enabled)
-                                    .padding(8)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .background(
-                                        Color(nsColor: .textBackgroundColor),
-                                        in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                    )
+                            VStack(alignment: .leading, spacing: RackSpacing.xs) {
+                                RackCodeContainer(
+                                    text: coordinator.officialHomebrewFallbackCommand,
+                                    axes: .horizontal
+                                )
 
-                                HStack(spacing: 10) {
+                                HStack(spacing: RackSpacing.xs) {
                                     Button {
                                         coordinator.copyToPasteboard(coordinator.officialHomebrewFallbackCommand)
                                     } label: {
@@ -471,10 +519,9 @@ private struct OnboardingSheetContent: View {
                                             String(localized: "common.copy_command", defaultValue: "Copy Command"),
                                             systemImage: "doc.on.doc"
                                         )
-                                        .frame(minHeight: 36)
-                                        .padding(.horizontal, 6)
-                                        .contentShape(Rectangle())
                                     }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.regular)
 
                                     Button {
                                         coordinator.openTerminalAppForFallback()
@@ -485,13 +532,12 @@ private struct OnboardingSheetContent: View {
                                                 defaultValue: "Open Terminal.app"),
                                             systemImage: "terminal"
                                         )
-                                        .frame(minHeight: 36)
-                                        .padding(.horizontal, 6)
-                                        .contentShape(Rectangle())
                                     }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.regular)
                                 }
                             }
-                            .padding(.top, 6)
+                            .padding(.top, RackSpacing.xs)
                         },
                         label: {
                             Text(
@@ -503,13 +549,14 @@ private struct OnboardingSheetContent: View {
                             .font(.subheadline.weight(.medium))
                         }
                     )
+                    .rackSectionCardSurface(padding: RackSpacing.sm)
                 }
             }
         }
     }
 
     private var vfoxStageView: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: RackSpacing.md) {
             stageHeading(
                 title: String(localized: "onboarding.vfox.title", defaultValue: "Install vfox Runtime Manager"),
                 subtitle: String(
@@ -525,8 +572,7 @@ private struct OnboardingSheetContent: View {
                     value: vfox.version ?? String(localized: "common.not_installed", defaultValue: "Not installed"),
                     ok: vfox.isInstalled
                 )
-                .padding(12)
-                .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .rackSectionCardSurface(padding: RackSpacing.sm)
             }
 
             if !coordinator.isVfoxReady {
@@ -537,11 +583,9 @@ private struct OnboardingSheetContent: View {
                         String(localized: "onboarding.vfox.install_button", defaultValue: "Install vfox via Homebrew"),
                         systemImage: "arrow.down.circle"
                     )
-                    .frame(minHeight: 36)
-                    .padding(.horizontal, 8)
-                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.borderedProminent)
+                .controlSize(.regular)
                 .disabled(
                     coordinator.isPerformingAction || !coordinator.isHomebrewReady || isCleaningManagedData)
             }
@@ -549,7 +593,7 @@ private struct OnboardingSheetContent: View {
     }
 
     private var shellSetupStageView: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: RackSpacing.md) {
             stageHeading(
                 title: String(
                     localized: "onboarding.shell.title", defaultValue: "Zsh Startup Chain & Recommended Defaults"),
@@ -561,7 +605,7 @@ private struct OnboardingSheetContent: View {
             )
 
             if let scan = coordinator.shellScanResult {
-                VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: RackSpacing.xs) {
                     probeCheckRow(
                         label: String(localized: "onboarding.shell.order_label", defaultValue: "Zsh Init Order"),
                         value: scan.diagnosticSummary,
@@ -575,8 +619,7 @@ private struct OnboardingSheetContent: View {
                         ok: scan.hasManagedFence
                     )
                 }
-                .padding(12)
-                .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .rackSectionCardSurface(padding: RackSpacing.sm)
             }
 
             Toggle(
@@ -597,7 +640,7 @@ private struct OnboardingSheetContent: View {
             )
 
             if coordinator.isTargetZshrcSymlink {
-                VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: RackSpacing.xs) {
                     Text(
                         String(
                             localized: "onboarding.shell.symlink_warning",
@@ -606,7 +649,8 @@ private struct OnboardingSheetContent: View {
                         )
                     )
                     .font(.caption)
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(RackSemanticTone.warning.foregroundColor)
+                    .fixedSize(horizontal: false, vertical: true)
 
                     Toggle(
                         String(
@@ -616,30 +660,34 @@ private struct OnboardingSheetContent: View {
                         isOn: $coordinator.allowSymlinkTargetWrite
                     )
                 }
-                .padding(10)
-                .background(.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .padding(RackSpacing.sm)
+                .background(
+                    RackSemanticTone.warning.backgroundTint(contrast: colorSchemeContrast),
+                    in: RackRadius.controlShape
+                )
+                .overlay {
+                    RackRadius.controlShape.strokeBorder(
+                        RackSemanticTone.warning.borderColor(
+                            contrast: colorSchemeContrast,
+                            differentiateWithoutColor: differentiateWithoutColor
+                        ),
+                        lineWidth: RackSurface.borderLineWidth(contrast: colorSchemeContrast)
+                    )
+                }
             }
 
             if let preview = coordinator.zshrcDiffPreview, preview.hasChanges {
-                VStack(alignment: .leading, spacing: 4) {
+                VStack(alignment: .leading, spacing: RackSpacing.xxs) {
                     Text(
                         String(
                             localized: "onboarding.shell.diff_heading", defaultValue: "Proposed .zshrc Change Preview")
                     )
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
-                    ScrollView {
-                        Text(preview.unifiedDiff)
-                            .font(.caption.monospaced())
-                            .textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(8)
+
+                    RackCodeContainer(axes: .horizontal) {
+                        RackUnifiedDiffView(diffText: preview.unifiedDiff)
                     }
-                    .frame(maxHeight: 110)
-                    .background(
-                        Color(nsColor: .textBackgroundColor),
-                        in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    )
                 }
             }
 
@@ -650,17 +698,15 @@ private struct OnboardingSheetContent: View {
                     String(localized: "onboarding.shell.apply_button", defaultValue: "Apply Configuration"),
                     systemImage: "checkmark.circle"
                 )
-                .frame(minHeight: 36)
-                .padding(.horizontal, 8)
-                .contentShape(Rectangle())
             }
             .buttonStyle(.borderedProminent)
+            .controlSize(.regular)
             .disabled(coordinator.isPerformingAction || isCleaningManagedData)
         }
     }
 
     private var summaryStageView: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: RackSpacing.md) {
             stageHeading(
                 title: String(localized: "onboarding.summary.title", defaultValue: "Ready to Use CmdRack"),
                 subtitle: String(
@@ -670,7 +716,7 @@ private struct OnboardingSheetContent: View {
                 )
             )
 
-            VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: RackSpacing.xs) {
                 probeCheckRow(
                     label: String(localized: "onboarding.stage.network", defaultValue: "Network"),
                     value: coordinator.isNetworkReady
@@ -703,85 +749,14 @@ private struct OnboardingSheetContent: View {
                     ok: coordinator.isShellReady
                 )
             }
-            .padding(14)
-            .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .rackSectionCardSurface(padding: RackSpacing.md)
         }
-    }
-
-    // MARK: - Footer Bar (Locked Accessibility Identifiers)
-
-    private var footerBar: some View {
-        HStack(spacing: 10) {
-            Button {
-                coordinator.skipOnboarding()
-            } label: {
-                Text(String(localized: "onboarding.action.skip", defaultValue: "Skip Setup"))
-                    .frame(minHeight: 36)
-                    .padding(.horizontal, 8)
-                    .contentShape(Rectangle())
-            }
-            .accessibilityIdentifier("cmdrack.onboarding.skip")
-
-            if coordinator.currentStage != .networkProbe {
-                Button {
-                    coordinator.previousStage()
-                } label: {
-                    Text(String(localized: "common.back", defaultValue: "Back"))
-                        .frame(minHeight: 36)
-                        .padding(.horizontal, 8)
-                        .contentShape(Rectangle())
-                }
-            }
-
-            Spacer()
-
-            Button {
-                Task { await coordinator.retryCurrentStageProbe() }
-            } label: {
-                Label(
-                    String(localized: "onboarding.action.retry", defaultValue: "Re-check"),
-                    systemImage: "arrow.clockwise"
-                )
-                .frame(minHeight: 36)
-                .padding(.horizontal, 8)
-                .contentShape(Rectangle())
-            }
-            .disabled(coordinator.isProbing)
-            .accessibilityIdentifier("cmdrack.onboarding.retry")
-
-            if coordinator.currentStage == .summary {
-                Button {
-                    coordinator.finishOnboarding()
-                } label: {
-                    Text(String(localized: "onboarding.action.done", defaultValue: "Finish"))
-                        .frame(minWidth: 84, minHeight: 36)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.borderedProminent)
-                .keyboardShortcut(.defaultAction)
-                .accessibilityIdentifier("cmdrack.onboarding.done")
-            } else {
-                Button {
-                    coordinator.advanceStage()
-                } label: {
-                    Text(String(localized: "onboarding.action.next", defaultValue: "Continue"))
-                        .frame(minWidth: 84, minHeight: 36)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.borderedProminent)
-                .keyboardShortcut(.defaultAction)
-                .disabled(!coordinator.canAdvanceCurrentStage)
-                .accessibilityIdentifier("cmdrack.onboarding.next")
-            }
-        }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 12)
     }
 
     // MARK: - Shared Helpers
 
     private func stageHeading(title: String, subtitle: String) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: RackSpacing.xxs) {
             Text(title)
                 .font(.title3.weight(.semibold))
             Text(subtitle)
@@ -792,9 +767,10 @@ private struct OnboardingSheetContent: View {
     }
 
     private func probeCheckRow(label: String, value: String, ok: Bool) -> some View {
-        HStack(alignment: .top, spacing: 10) {
+        HStack(alignment: .top, spacing: RackSpacing.sm) {
             Image(systemName: ok ? "checkmark.circle.fill" : "circle.dashed")
-                .foregroundStyle(ok ? .green : .secondary)
+                .foregroundStyle(ok ? RackSemanticColor.success : .secondary)
+                .accessibilityHidden(true)
             Text(label)
                 .font(.callout.weight(.medium))
                 .frame(width: 140, alignment: .leading)
@@ -804,19 +780,6 @@ private struct OnboardingSheetContent: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .textSelection(.enabled)
         }
-    }
-
-    private func statusBanner(message: String, systemImage: String, tint: Color) -> some View {
-        HStack(alignment: .top, spacing: 8) {
-            Image(systemName: systemImage)
-                .foregroundStyle(tint)
-            Text(message)
-                .font(.callout)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .padding(10)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 
     private func iconForStage(_ stage: OnboardingStage) -> String {
@@ -843,14 +806,14 @@ private struct OnboardingSheetContent: View {
             .homebrew where coordinator.isHomebrewReady,
             .vfox where coordinator.isVfoxReady,
             .shellSetup where coordinator.isShellReady:
-            .green
+            RackSemanticColor.success
         default:
             stage == coordinator.currentStage ? Color.accentColor : .secondary
         }
     }
 }
 
-#Preview {
+#Preview("Onboarding Setup") {
     OnboardingSheetView()
         .environment(AppState.preview())
 }
