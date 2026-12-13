@@ -213,7 +213,7 @@ final class TerminalStore {
     // MARK: - Internal Handles
 
     @ObservationIgnored private weak var appState: AppState?
-    @ObservationIgnored private let eventSubscription = AuxEventBusSubscription()
+    @ObservationIgnored private let eventSubscription = RackEventBusSubscription()
     @ObservationIgnored private var envDraftRevision = 0
     @ObservationIgnored private var aliasDraftRevision = 0
     @ObservationIgnored private var hasStarted = false
@@ -543,7 +543,7 @@ final class TerminalStore {
 
     func copyManagedFencedBlock() {
         lastBackupURL = nil
-        AuxPasteboard.copy(ShellConfigStore.managedFencedBlock + "\n")
+        RackPasteboard.copy(ShellConfigStore.managedFencedBlock + "\n")
         statusBannerMessage = String(
             localized: "terminal.status.fence_copied",
             defaultValue: "Copied the 4-line CmdRack fenced block to the clipboard.",
@@ -560,7 +560,7 @@ final class TerminalStore {
         case .managedShell:
             text = managedShellPreview
         }
-        AuxPasteboard.copy(text)
+        RackPasteboard.copy(text)
         statusBannerMessage = String(
             localized: "terminal.status.preview_copied",
             defaultValue: "Copied preview text to the clipboard.",

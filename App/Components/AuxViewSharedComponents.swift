@@ -1,62 +1,6 @@
 import AppKit
 import Foundation
-import RackCore
 import SwiftUI
-
-// MARK: - Shared Event Bus Subscription Helper
-
-/// Manages a single cancellable `RackEventBus` subscription on the main actor for module stores.
-@MainActor
-final class AuxEventBusSubscription {
-    private var task: Task<Void, Never>?
-
-    deinit {
-        task?.cancel()
-    }
-
-    var isActive: Bool {
-        task != nil
-    }
-
-    func ensureStarted(
-        on eventBus: RackEventBus,
-        force: Bool,
-        handler: @escaping @MainActor (RackDomainEvent) async -> Void
-    ) {
-        guard force || task == nil else { return }
-        start(on: eventBus, handler: handler)
-    }
-
-    func start(
-        on eventBus: RackEventBus,
-        handler: @escaping @MainActor (RackDomainEvent) async -> Void
-    ) {
-        task?.cancel()
-        task = Task { @MainActor in
-            let stream = await eventBus.subscribe()
-            for await event in stream {
-                guard !Task.isCancelled else { break }
-                await handler(event)
-            }
-        }
-    }
-
-    func stop() {
-        task?.cancel()
-        task = nil
-    }
-}
-
-// MARK: - Shared Pasteboard Utility
-
-@MainActor
-enum AuxPasteboard {
-    static func copy(_ text: String) {
-        let pasteboard = NSPasteboard.general
-        pasteboard.clearContents()
-        pasteboard.setString(text, forType: .string)
-    }
-}
 
 // MARK: - Shared Feedback Banners & Loading State
 
