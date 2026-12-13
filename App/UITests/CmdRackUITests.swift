@@ -1,4 +1,3 @@
-import AppKit
 import Foundation
 import XCTest
 
@@ -332,57 +331,9 @@ final class CmdRackUITests: XCTestCase {
     }
 
     private func clearAndType(_ text: String, into field: XCUIElement) {
-        let pasteboard = NSPasteboard.general
-        let savedItems: [[(NSPasteboard.PasteboardType, Data)]]? =
-            pasteboard.accessBehavior == .alwaysAllow
-            ? snapshotPasteboardItems(from: pasteboard)
-            : nil
-
-        pasteboard.prepareForNewContents(with: .currentHostOnly)
-        XCTAssertTrue(
-            pasteboard.setString(text, forType: .string),
-            "Expected local general pasteboard write to succeed."
-        )
-        let injectedChangeCount = pasteboard.changeCount
-
-        defer {
-            if pasteboard.changeCount == injectedChangeCount {
-                restorePasteboard(savedItems, to: pasteboard)
-            }
-        }
-
         field.click()
         field.typeKey("a", modifierFlags: .command)
-        field.typeKey("v", modifierFlags: .command)
-    }
-
-    private func snapshotPasteboardItems(from pasteboard: NSPasteboard) -> [[(NSPasteboard.PasteboardType, Data)]] {
-        (pasteboard.pasteboardItems ?? []).map { item in
-            item.types.compactMap { type in
-                guard let data = item.data(forType: type) else { return nil }
-                return (type, data)
-            }
-        }
-    }
-
-    private func restorePasteboard(
-        _ snapshot: [[(NSPasteboard.PasteboardType, Data)]]?,
-        to pasteboard: NSPasteboard
-    ) {
-        pasteboard.prepareForNewContents(with: .currentHostOnly)
-        guard let snapshot, !snapshot.isEmpty else { return }
-
-        let restoredItems: [NSPasteboardItem] = snapshot.compactMap { entries in
-            guard !entries.isEmpty else { return nil }
-            let item = NSPasteboardItem()
-            for (type, data) in entries {
-                item.setData(data, forType: type)
-            }
-            return item
-        }
-        if !restoredItems.isEmpty {
-            _ = pasteboard.writeObjects(restoredItems)
-        }
+        field.typeText(text)
     }
 
     private func scrollUntilHittable(

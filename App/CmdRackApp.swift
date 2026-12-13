@@ -9,9 +9,76 @@ final class CmdRackAppDelegate: NSObject, NSApplicationDelegate {
     var isWaitingForElevatedProcessExit: @MainActor () -> Bool = { false }
     var onCancelActiveTask: (@MainActor () async -> Void)?
     var onDidBecomeActive: (@MainActor () -> Void)?
+    private var uiTestObservedNotifications: [Notification.Name] = []
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        if ProcessInfo.processInfo.environment["CMDRACK_UI_TEST_MODE"] == "1" {
+            installUITestRomanInputSourceGuard()
+        }
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        for name in uiTestObservedNotifications {
+            NotificationCenter.default.removeObserver(self, name: name, object: nil)
+        }
+        uiTestObservedNotifications.removeAll()
+    }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         false
+    }
+
+    private func installUITestRomanInputSourceGuard() {
+        let names: [Notification.Name] = [
+            NSWindow.didBecomeKeyNotification,
+            NSTextView.didChangeSelectionNotification,
+            NSText.didBeginEditingNotification,
+        ]
+        for name in names {
+            NotificationCenter.default.addObserver(
+                self,
+                selector: #selector(handleUITestInputSourceNotification(_:)),
+                name: name,
+                object: nil
+            )
+        }
+        uiTestObservedNotifications = names
+        applyRomanInputSourceForUITests(window: NSApp.keyWindow, textView: nil)
+    }
+
+    @objc
+    private func handleUITestInputSourceNotification(_ notification: Notification) {
+        applyRomanInputSourceForUITests(
+            window: notification.object as? NSWindow,
+            textView: notification.object as? NSTextView
+        )
+    }
+
+    private func applyRomanInputSourceForUITests(window: NSWindow?, textView: NSTextView?) {
+        let romanLocales = [NSAllRomanInputSourcesLocaleIdentifier]
+        let candidates: [NSTextView] = [
+            textView,
+            window?.firstResponder as? NSTextView,
+            window?.fieldEditor(false, for: nil) as? NSTextView,
+            NSApp.keyWindow?.firstResponder as? NSTextView,
+            NSApp.keyWindow?.fieldEditor(false, for: nil) as? NSTextView,
+        ].compactMap(\.self)
+
+        for editor in candidates {
+            var changed = false
+            if editor.allowedInputSourceLocales != romanLocales {
+                editor.allowedInputSourceLocales = romanLocales
+                changed = true
+            }
+            if let context = editor.inputContext, context.allowedInputSourceLocales != romanLocales {
+                context.allowedInputSourceLocales = romanLocales
+                changed = true
+            }
+            if changed, let context = editor.inputContext {
+                context.deactivate()
+                context.activate()
+            }
+        }
     }
 
     func applicationDidBecomeActive(_ notification: Notification) {
