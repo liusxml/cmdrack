@@ -20,17 +20,21 @@ struct TerminalDrawerView: View {
                 .padding(.vertical, 6)
 
             if appState.isTerminalDrawerExpanded {
-                if runner.isElevationPromptActive {
-                    elevationPromptBanner(runner: runner)
-                }
-
-                // Content surface: strictly NO Liquid Glass over terminal output.
-                TerminalHostRepresentable(terminalView: runner.terminalView)
-                    .frame(minHeight: 220, idealHeight: 250, maxHeight: 320)
-                    .background(Color(nsColor: .textBackgroundColor))
-                    .overlay(alignment: .top) {
-                        Divider()
+                VStack(spacing: 0) {
+                    if runner.isElevationPromptActive {
+                        elevationPromptBanner(runner: runner)
                     }
+
+                    // Content surface: strictly NO Liquid Glass over terminal output.
+                    TerminalHostRepresentable(terminalView: runner.terminalView)
+                        .frame(minHeight: 220, idealHeight: 250, maxHeight: 320)
+                        .background(Color(nsColor: .textBackgroundColor))
+                        .overlay(alignment: .top) {
+                            Divider()
+                        }
+                }
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("cmdrack.drawer.content")
             }
         }
         .onChange(of: runner.isElevationPromptActive) { _, isActive in

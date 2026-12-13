@@ -75,16 +75,22 @@ final class CmdRackUITests: XCTestCase {
             "Expected bottom terminal drawer toggle 'cmdrack.drawer.toggle' to exist."
         )
 
+        let drawerContent = element(in: app, identifier: "cmdrack.drawer.content")
+        XCTAssertFalse(
+            drawerContent.exists,
+            "Expected terminal drawer content to start collapsed before toggling."
+        )
+
         toolbarDrawerButton.click()
         XCTAssertTrue(
-            drawerToggleButton.waitForExistence(timeout: 3),
-            "Expected bottom drawer header toggle to remain visible after expanding."
+            drawerContent.waitForExistence(timeout: 5),
+            "Expected expanded terminal drawer content 'cmdrack.drawer.content' after clicking toolbar toggle."
         )
 
         drawerToggleButton.click()
         XCTAssertTrue(
-            drawerToggleButton.exists,
-            "Expected bottom drawer header toggle to remain visible after collapsing."
+            waitForDisappearance(of: drawerContent, timeout: 5),
+            "Expected terminal drawer content 'cmdrack.drawer.content' to disappear after collapsing."
         )
     }
 

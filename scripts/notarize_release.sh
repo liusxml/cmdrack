@@ -168,7 +168,7 @@ DMG_PATH="$OUTPUT_DIR/CmdRack.dmg"
 DMG_STAGE_DIR=""
 
 cleanup() {
-    if [[ -n "$DMG_STAGE_DIR" && -d "$DMG_STAGE_DIR" ]]; then
+    if [[ "$DRY_RUN" -eq 0 && -n "$DMG_STAGE_DIR" && -d "$DMG_STAGE_DIR" ]]; then
         rm -rf "$DMG_STAGE_DIR"
     fi
 }
@@ -245,17 +245,18 @@ run_cmd codesign --verify --deep --strict --verbose=2 "$APP_BUNDLE"
 # 5. Package compressed UDZO DMG and sign the DMG container
 log_step "5/8 Creating and signing CmdRack.dmg"
 if [[ "$DRY_RUN" -eq 1 ]]; then
-    DMG_STAGE_DIR="<tmp-dmg-stage>"
-    echo "[dry-run] Stage $APP_BUNDLE and /Applications symlink in $DMG_STAGE_DIR"
+    DMG_SRC_ARG="<tmp-dmg-stage>"
+    echo "[dry-run] Stage $APP_BUNDLE and /Applications symlink in $DMG_SRC_ARG"
 else
     DMG_STAGE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/cmdrack-dmg-stage.XXXXXX")"
+    DMG_SRC_ARG="$DMG_STAGE_DIR"
     ditto "$APP_BUNDLE" "$DMG_STAGE_DIR/CmdRack.app"
     ln -s /Applications "$DMG_STAGE_DIR/Applications"
 fi
 
 run_cmd hdiutil create \
     -volname "$DMG_VOLUME_NAME" \
-    -srcfolder "$DMG_STAGE_DIR" \
+    -srcfolder "$DMG_SRC_ARG" \
     -ov \
     -format UDZO \
     "$DMG_PATH"
