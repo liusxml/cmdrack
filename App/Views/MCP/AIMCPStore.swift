@@ -304,13 +304,15 @@ final class AIMCPStore {
                 break
             }
         }
-        if !hasStarted {
+        // Always revalidate disk-backed MCP logs and AI client config files on activation
+        // (external MCP clients can append to mcp.jsonl or edit configs without a GUI event)
+        // while preserving retained filter selections.
+        needsRefresh = false
+        await refresh()
+        if !Task.isCancelled {
             hasStarted = true
-            needsRefresh = false
-            await refresh()
-        } else if needsRefresh {
-            needsRefresh = false
-            await refresh()
+        } else {
+            needsRefresh = true
         }
     }
 

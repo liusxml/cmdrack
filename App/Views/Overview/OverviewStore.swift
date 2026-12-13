@@ -53,6 +53,7 @@ final class OverviewStore {
     @ObservationIgnored private var eventTask: Task<Void, Never>?
     @ObservationIgnored private var hasStarted = false
     @ObservationIgnored private var needsRefresh = false
+    @ObservationIgnored private var loadGeneration: UInt64 = 0
 
     // MARK: - Computed Readiness Summaries
 
@@ -95,12 +96,19 @@ final class OverviewStore {
             subscribeToEventBus(appState: appState)
         }
         if !hasStarted {
-            hasStarted = true
             needsRefresh = false
             await loadDashboard(forceLiveProbe: true)
+            if !Task.isCancelled {
+                hasStarted = true
+            } else {
+                needsRefresh = true
+            }
         } else if needsRefresh {
             needsRefresh = false
             await loadDashboard(forceLiveProbe: false)
+            if Task.isCancelled {
+                needsRefresh = true
+            }
         }
     }
 
@@ -146,6 +154,7 @@ final class OverviewStore {
     }
 
     func stop() {
+        loadGeneration &+= 1
         eventTask?.cancel()
         eventTask = nil
     }
@@ -162,6 +171,8 @@ final class OverviewStore {
 
     private func loadDashboard(forceLiveProbe: Bool) async {
         guard let appState else { return }
+        loadGeneration &+= 1
+        let generation = loadGeneration
 
         if !hasLoadedOnce {
             isLoading = true
@@ -185,8 +196,9 @@ final class OverviewStore {
         isLoading = false
 
         if forceLiveProbe {
-            await runLiveProbesAndOutdatedCheck(from: appState)
+            await runLiveProbesAndOutdatedCheck(from: appState, expectedGeneration: generation)
         }
+        guard !Task.isCancelled, generation == loadGeneration else { return }
         lastUpdatedAt = Date()
         publishSidebarBadges(to: appState)
     }
@@ -246,20 +258,31 @@ final class OverviewStore {
         proxyConfig = try? appState.proxySyncService.currentEffectiveProxyConfig()
     }
 
-    private func runLiveProbesAndOutdatedCheck(from appState: AppState) async {
+    private func runLiveProbesAndOutdatedCheck(
+        from appState: AppState,
+        expectedGeneration: UInt64
+    ) async {
         isProbing = true
-        defer { isProbing = false }
+        defer {
+            if expectedGeneration == loadGeneration {
+                isProbing = false
+            }
+        }
 
         let report = await appState.environmentProbeService.probeAll()
+        guard !Task.isCancelled, expectedGeneration == loadGeneration else { return }
         probeReport = report
 
         if report.homebrew.isReady {
             if let summary = try? await appState.brewService.outdatedSummary() {
+                guard !Task.isCancelled, expectedGeneration == loadGeneration else { return }
                 outdatedSummary = summary
                 outdatedCount = summary.totalCount
             }
             if installedFormulaCount == 0 && installedCaskCount == 0, !appState.hasActiveWriteTask {
+                guard !Task.isCancelled, expectedGeneration == loadGeneration else { return }
                 _ = try? await appState.brewService.refreshInstalledInventory()
+                guard !Task.isCancelled, expectedGeneration == loadGeneration else { return }
                 loadCachedSnapshots(from: appState)
             }
         }

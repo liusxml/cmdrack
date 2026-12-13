@@ -5,6 +5,7 @@ import SwiftUI
 struct TerminalToolsView: View {
     @Environment(AppState.self) private var appState
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @Bindable var store: TerminalStore
     @FocusState private var focusedField: EditorFocusField?
@@ -72,14 +73,24 @@ struct TerminalToolsView: View {
                     )
                 )
             } else {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 18) {
-                        startupChainDiagnosticCard
-                        configPreviewCard
-                        envAndAliasEditorCard
-                        modernPresetsCard
+                ScrollViewReader { scrollProxy in
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 18) {
+                            startupChainDiagnosticCard
+                                .id(TerminalFocusSection.startupChain)
+                            configPreviewCard
+                            envAndAliasEditorCard
+                            modernPresetsCard
+                                .id(TerminalFocusSection.presets)
+                        }
+                        .padding(20)
                     }
-                    .padding(20)
+                    .onAppear {
+                        consumeRequestedFocusSection(using: scrollProxy)
+                    }
+                    .onChange(of: store.requestedFocusSection) { _, _ in
+                        consumeRequestedFocusSection(using: scrollProxy)
+                    }
                 }
             }
         }
@@ -102,6 +113,26 @@ struct TerminalToolsView: View {
     }
 
     // MARK: - Header Control Chrome (Liquid Glass on Chrome Only)
+
+    private func consumeRequestedFocusSection(using scrollProxy: ScrollViewProxy) {
+        guard let target = store.requestedFocusSection else { return }
+        store.requestedFocusSection = nil
+        if reduceMotion {
+            scrollProxy.scrollTo(target, anchor: .top)
+        } else {
+            withAnimation(.easeInOut(duration: 0.2)) {
+                scrollProxy.scrollTo(target, anchor: .top)
+            }
+        }
+        switch target {
+        case .environmentVariables:
+            focusedField = .envName
+        case .aliases:
+            focusedField = .aliasName
+        case .startupChain, .presets:
+            break
+        }
+    }
 
     private var headerChrome: some View {
         HStack(alignment: .center, spacing: 14) {
@@ -653,11 +684,13 @@ struct TerminalToolsView: View {
 
             // Environment Variables Subsection
             envVariablesSubsection
+                .id(TerminalFocusSection.environmentVariables)
 
             Divider()
 
             // Aliases Subsection
             aliasesSubsection
+                .id(TerminalFocusSection.aliases)
         }
         .auxSectionCard()
     }

@@ -1157,19 +1157,38 @@ final class AppState {
     // MARK: - Foreground mtime Snapshot Helpers
 
     private func captureMonitoredModificationDates() -> [String: Date] {
+        let vfoxHomeCacheURL = paths.vfoxPluginsDirURL
+            .deletingLastPathComponent()
+            .appendingPathComponent("cache", isDirectory: true)
+        let vfoxDefaultCacheURL = paths.vfoxConfigRootDirURL.appendingPathComponent("cache", isDirectory: true)
+        let vfoxLegacyCacheURL = paths.vfoxLegacyPluginsDirURL
+            .deletingLastPathComponent()
+            .appendingPathComponent("cache", isDirectory: true)
+        let vfoxDefaultSDKsURL = paths.vfoxSDKsDirURL(configuredSDKPath: nil)
+
         let monitoredURLs: [URL] = [
             paths.homebrewCellarURL,
             paths.homebrewCaskroomURL,
             paths.authoritativeBrewEnvURL,
+            paths.vfoxConfigRootDirURL,
             paths.vfoxConfigFileURL,
+            paths.vfoxConfigRootDirURL.appendingPathComponent(".tool-versions", isDirectory: false),
+            paths.homeDirectoryURL.appendingPathComponent(".tool-versions", isDirectory: false),
             paths.vfoxPluginsDirURL,
+            paths.vfoxLegacyPluginsDirURL,
+            vfoxHomeCacheURL,
+            vfoxDefaultCacheURL,
+            vfoxLegacyCacheURL,
+            vfoxDefaultSDKsURL,
             paths.targetZshrcURL,
+            paths.mcpLogFileURL,
+            paths.claudeDesktopConfigURL,
             paths.defaultApplicationsDirectoryURL,
             paths.homeDirectoryURL.appendingPathComponent("Applications", isDirectory: true),
         ]
 
         var result: [String: Date] = [:]
-        result.reserveCapacity(monitoredURLs.count + 64)
+        result.reserveCapacity(monitoredURLs.count + 96)
         for url in monitoredURLs {
             if let values = try? url.resourceValues(forKeys: [.contentModificationDateKey]),
                 let modified = values.contentModificationDate
@@ -1178,10 +1197,26 @@ final class AppState {
             }
         }
 
-        // Also capture immediate subdirectories under Cellar and Caskroom so external upgrades
-        // of existing formulae/casks (which mutate `Cellar/<formula>` without touching `Cellar`)
-        // trigger an automatic inventory refresh on foreground activation.
-        for nestedRoot in [paths.homebrewCellarURL, paths.homebrewCaskroomURL] {
+        // Also capture immediate subdirectories under Homebrew Cellar/Caskroom and vfox SDK/cache
+        // roots so external installs or upgrades of existing formulae/casks/SDK plugins (which
+        // mutate `<root>/<name>` without touching `<root>`) trigger an automatic refresh on activation.
+        var nestedRoots: [URL] = []
+        var seenNestedPaths: Set<String> = []
+        for candidate in [
+            paths.homebrewCellarURL,
+            paths.homebrewCaskroomURL,
+            vfoxHomeCacheURL,
+            vfoxDefaultCacheURL,
+            vfoxLegacyCacheURL,
+            vfoxDefaultSDKsURL,
+        ] {
+            let standardizedPath = candidate.standardizedFileURL.path
+            if seenNestedPaths.insert(standardizedPath).inserted {
+                nestedRoots.append(candidate)
+            }
+        }
+
+        for nestedRoot in nestedRoots {
             guard
                 let children = try? FileManager.default.contentsOfDirectory(
                     at: nestedRoot,

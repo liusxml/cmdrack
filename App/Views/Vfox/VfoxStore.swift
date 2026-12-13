@@ -185,14 +185,22 @@ final class VfoxStore {
             subscribeToEventBus(appState: appState)
         }
         if !hasStarted {
-            hasStarted = true
             needsRefresh = false
             await loadAll()
+            if !Task.isCancelled {
+                hasStarted = true
+            } else {
+                needsRefresh = true
+            }
         } else if needsRefresh {
             needsRefresh = false
             await loadAll()
+            if Task.isCancelled {
+                needsRefresh = true
+            }
         } else {
             consumePendingPluginSelection()
+            await reconcileLocalMatrixOnActivation()
         }
     }
 
@@ -206,10 +214,14 @@ final class VfoxStore {
 
     func resetForCleanup(rebindTo appState: AppState) {
         stop()
+        projectContextGeneration &+= 1
+        configLoadGeneration &+= 1
         self.appState = appState
         hasStarted = false
         needsRefresh = true
         hasLoadedCatalog = false
+        isLoading = false
+        isLoadingVfoxConfig = false
         pendingPluginSelection = nil
         catalogPlugins = []
         pluginSearchQuery = ""
@@ -240,6 +252,8 @@ final class VfoxStore {
     }
 
     func stop() {
+        projectContextGeneration &+= 1
+        configLoadGeneration &+= 1
         eventTask?.cancel()
         eventTask = nil
         versionsTask?.cancel()
@@ -315,13 +329,26 @@ final class VfoxStore {
             let updated = try await appState.vfoxService.localSDKMatrix(
                 workingDirectory: workingDirectory
             )
-            if generation == projectContextGeneration {
+            if Task.isCancelled {
+                needsRefresh = true
+            } else if generation == projectContextGeneration {
                 localMatrix = updated
             }
         } catch {
-            if generation == projectContextGeneration {
+            if Task.isCancelled {
+                needsRefresh = true
+            } else if generation == projectContextGeneration {
                 recoverableErrorMessage = CredentialRedactor.redact(error.localizedDescription())
             }
+        }
+
+        if Task.isCancelled {
+            needsRefresh = true
+        }
+
+        guard generation == projectContextGeneration else {
+            isLoading = false
+            return
         }
 
         rebuildPluginRows()
@@ -329,6 +356,33 @@ final class VfoxStore {
         isLoading = false
         if !consumePendingPluginSelection() {
             ensureValidSelection()
+        }
+    }
+
+    private func reconcileLocalMatrixOnActivation() async {
+        guard let appState, !appState.isUITestMode, !appState.isPreviewMode else { return }
+        let generation = projectContextGeneration
+        let workingDirectory = selectedProjectURL?.path
+        do {
+            let updated = try await appState.vfoxService.localSDKMatrix(
+                workingDirectory: workingDirectory
+            )
+            if Task.isCancelled {
+                needsRefresh = true
+                return
+            }
+            guard generation == projectContextGeneration else { return }
+            if updated != localMatrix {
+                localMatrix = updated
+                rebuildPluginRows()
+                if !consumePendingPluginSelection() {
+                    ensureValidSelection()
+                }
+            }
+        } catch {
+            if Task.isCancelled {
+                needsRefresh = true
+            }
         }
     }
 

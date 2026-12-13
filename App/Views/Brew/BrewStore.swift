@@ -169,6 +169,7 @@ final class BrewStore {
     @ObservationIgnored private var needsRefresh = false
     @ObservationIgnored private var isApplyingNavigationIntent = false
     @ObservationIgnored private var pendingSelectedToken: String?
+    @ObservationIgnored private var planGeneration: UInt64 = 0
 
     // MARK: - Derived Properties
 
@@ -302,6 +303,8 @@ final class BrewStore {
     }
 
     func stop() {
+        planGeneration &+= 1
+        isPlanningMutation = false
         eventTask?.cancel()
         eventTask = nil
         searchDebounceTask?.cancel()
@@ -618,9 +621,15 @@ final class BrewStore {
     ) async {
         guard let appState, !isPlanningMutation else { return }
 
+        planGeneration &+= 1
+        let generation = planGeneration
         isPlanningMutation = true
         recoverableErrorMessage = nil
-        defer { isPlanningMutation = false }
+        defer {
+            if generation == planGeneration {
+                isPlanningMutation = false
+            }
+        }
 
         if appState.isUITestMode || appState.isPreviewMode {
             let offlinePlan = buildOfflineDryRunPlan(
@@ -630,6 +639,7 @@ final class BrewStore {
                 bypassRuntimeGuardrail: bypassRuntimeGuardrail,
                 appState: appState
             )
+            guard generation == planGeneration, !Task.isCancelled else { return }
             if let expectedPresentationID, presentedPlan?.id != expectedPresentationID {
                 return
             }
@@ -644,11 +654,13 @@ final class BrewStore {
                 target: target,
                 bypassRuntimeGuardrail: bypassRuntimeGuardrail
             )
+            guard generation == planGeneration, !Task.isCancelled else { return }
             if let expectedPresentationID, presentedPlan?.id != expectedPresentationID {
                 return
             }
             presentedPlan = PresentedBrewMutationPlan(plan: plan)
         } catch {
+            guard generation == planGeneration, !Task.isCancelled else { return }
             if let expectedPresentationID, presentedPlan?.id != expectedPresentationID {
                 return
             }

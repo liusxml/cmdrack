@@ -218,6 +218,7 @@ final class TerminalStore {
     @ObservationIgnored private var aliasDraftRevision = 0
     @ObservationIgnored private var hasStarted = false
     @ObservationIgnored private var needsRefresh = false
+    @ObservationIgnored private var presetPlanGeneration: UInt64 = 0
 
     // MARK: - Derived Property Caching
 
@@ -306,12 +307,19 @@ final class TerminalStore {
             }
         }
         if !hasStarted {
-            hasStarted = true
             needsRefresh = false
             await refresh()
+            if !Task.isCancelled {
+                hasStarted = true
+            } else {
+                needsRefresh = true
+            }
         } else if needsRefresh {
             needsRefresh = false
             await refresh()
+            if Task.isCancelled {
+                needsRefresh = true
+            }
         }
     }
 
@@ -369,6 +377,8 @@ final class TerminalStore {
     }
 
     func stopListening() {
+        presetPlanGeneration &+= 1
+        planningPresetID = nil
         eventSubscription.stop()
     }
 
@@ -562,9 +572,15 @@ final class TerminalStore {
 
     func preparePresetInstall(for preset: ShellToolPreset) async {
         guard let appState, planningPresetID == nil else { return }
+        presetPlanGeneration &+= 1
+        let generation = presetPlanGeneration
         planningPresetID = preset.id
         errorBannerMessage = nil
-        defer { planningPresetID = nil }
+        defer {
+            if generation == presetPlanGeneration {
+                planningPresetID = nil
+            }
+        }
 
         if appState.isUITestMode || appState.isPreviewMode {
             var offlinePlans: [BrewMutationPlan] = [
@@ -595,6 +611,7 @@ final class TerminalStore {
                     )
                 )
             }
+            guard generation == presetPlanGeneration, !Task.isCancelled else { return }
             pendingPresetInstall = PendingPresetInstallPlan(
                 preset: preset,
                 starshipStyle: starshipStyle,
@@ -622,6 +639,7 @@ final class TerminalStore {
                 plans.append(fontPlan)
             }
 
+            guard generation == presetPlanGeneration, !Task.isCancelled else { return }
             pendingPresetInstall = PendingPresetInstallPlan(
                 preset: preset,
                 starshipStyle: starshipStyle,
@@ -629,6 +647,7 @@ final class TerminalStore {
                 registerShellInit: preset.shellInitSnippet != nil
             )
         } catch {
+            guard generation == presetPlanGeneration, !Task.isCancelled else { return }
             errorBannerMessage = error.localizedDescription()
             appState.errorCenter.present(error, context: "Plan Preset Installation")
         }
