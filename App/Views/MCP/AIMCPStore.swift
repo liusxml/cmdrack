@@ -79,6 +79,7 @@ final class AIMCPStore {
 
     // MCP Audit Log
     private(set) var auditLogEntries: [MCPLogEntry] = []
+    private(set) var auditLogErrorMessage: String?
     var auditToolFilter = "all"
     var auditStatusFilter: MCPAuditStatusFilter = .all
 
@@ -91,11 +92,7 @@ final class AIMCPStore {
     // MARK: - Internal Handles
 
     @ObservationIgnored private weak var appState: AppState?
-    @ObservationIgnored private var eventBusTask: Task<Void, Never>?
-
-    deinit {
-        eventBusTask?.cancel()
-    }
+    @ObservationIgnored private let eventSubscription = AuxEventBusSubscription()
 
     // MARK: - Computed Properties
 
@@ -124,7 +121,9 @@ final class AIMCPStore {
             return "cmdrack"
         }
         if let bundle = effectiveBundleURLForRegistration {
-            return AIClientConfigAdapter.embeddedCLIURL(forAppBundleURL: bundle).path
+            return ShellConfigStore.posixSingleQuoted(
+                AIClientConfigAdapter.embeddedCLIURL(forAppBundleURL: bundle).path
+            )
         }
         return "cmdrack"
     }
@@ -260,32 +259,20 @@ final class AIMCPStore {
     func bind(to appState: AppState) async {
         let needsBind = self.appState !== appState
         self.appState = appState
-
-        if needsBind || eventBusTask == nil {
-            startListening(to: appState.eventBus)
+        eventSubscription.ensureStarted(on: appState.eventBus, force: needsBind) { [weak self] event in
+            guard let self else { return }
+            switch event {
+            case .diagnosticsUpdated, .brewInventoryChanged, .vfoxInventoryChanged, .shellConfigChanged:
+                await self.refresh()
+            default:
+                break
+            }
         }
         await refresh()
     }
 
     func stopListening() {
-        eventBusTask?.cancel()
-        eventBusTask = nil
-    }
-
-    private func startListening(to eventBus: RackEventBus) {
-        eventBusTask?.cancel()
-        eventBusTask = Task { @MainActor [weak self] in
-            let stream = await eventBus.subscribe()
-            for await event in stream {
-                guard !Task.isCancelled, let self else { break }
-                switch event {
-                case .diagnosticsUpdated, .brewInventoryChanged, .vfoxInventoryChanged, .shellConfigChanged:
-                    await self.refresh()
-                default:
-                    break
-                }
-            }
-        }
+        eventSubscription.stop()
     }
 
     // MARK: - Refresh Audit, Symlink, Snippets & MCP Log
@@ -329,8 +316,9 @@ final class AIMCPStore {
         do {
             let entries = try appState.diagnosticsLogger.readMCPAuditEntries(limit: 200)
             auditLogEntries = entries.reversed()
+            auditLogErrorMessage = nil
         } catch {
-            errorBannerMessage = error.localizedDescription()
+            auditLogErrorMessage = error.localizedDescription()
         }
     }
 
@@ -389,7 +377,7 @@ final class AIMCPStore {
 
     func copySkillMarkdown() {
         lastExportedSkillURL = nil
-        copyToPasteboard(skillMarkdown)
+        AuxPasteboard.copy(skillMarkdown)
         statusBannerMessage = String(
             localized: "mcp.status.skill_copied",
             defaultValue: "Copied Coding Agent SKILL.md to the clipboard.",
@@ -447,7 +435,8 @@ final class AIMCPStore {
 
             let configURL = appState.paths.claudeDesktopConfigURL
             let isSymlink = (try? configURL.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == true
-            let resolvedTarget = isSymlink ? configURL.resolvingSymlinksInPath().path : nil
+            let resolvedTarget =
+                isSymlink ? configURL.resolvingSymlinksInPath().standardizedFileURL.path : nil
 
             pendingClaudeSheet = PendingClaudeDesktopSheet(
                 kind: kind,
@@ -476,11 +465,13 @@ final class AIMCPStore {
                 }
                 result = try appState.aiClientConfigAdapter.registerClaudeDesktop(
                     appBundleURL: bundleURL,
-                    allowSymlinkTargetWrite: allowClaudeSymlinkTargetWrite
+                    allowSymlinkTargetWrite: allowClaudeSymlinkTargetWrite,
+                    expectedSymlinkTarget: pending.symlinkTarget
                 )
             case .unregister:
                 result = try appState.aiClientConfigAdapter.unregisterClaudeDesktop(
-                    allowSymlinkTargetWrite: allowClaudeSymlinkTargetWrite
+                    allowSymlinkTargetWrite: allowClaudeSymlinkTargetWrite,
+                    expectedSymlinkTarget: pending.symlinkTarget
                 )
             }
 
@@ -523,13 +514,32 @@ final class AIMCPStore {
             }
         } catch {
             if case let .configSymlinkDetected(path, target) = error {
+                allowClaudeSymlinkTargetWrite = false
+                let refreshedPreview: ClaudeDesktopConfigPreview
+                switch pending.kind {
+                case .register:
+                    if let bundleURL = effectiveBundleURLForRegistration,
+                        let updatedPreview = try? appState.aiClientConfigAdapter.previewClaudeDesktopRegistration(
+                            appBundleURL: bundleURL
+                        )
+                    {
+                        refreshedPreview = updatedPreview
+                    } else {
+                        refreshedPreview = pending.preview
+                    }
+                case .unregister:
+                    if let updatedPreview = try? appState.aiClientConfigAdapter.previewClaudeDesktopRemoval() {
+                        refreshedPreview = updatedPreview
+                    } else {
+                        refreshedPreview = pending.preview
+                    }
+                }
                 pendingClaudeSheet = PendingClaudeDesktopSheet(
                     kind: pending.kind,
-                    preview: pending.preview,
+                    preview: refreshedPreview,
                     symlinkPath: path,
                     symlinkTarget: target
                 )
-                allowClaudeSymlinkTargetWrite = false
             } else {
                 errorBannerMessage = error.localizedDescription()
                 appState.errorCenter.present(error, context: "Update Claude Desktop MCP Config")
@@ -541,7 +551,7 @@ final class AIMCPStore {
 
     func copySnippet(_ text: String, clientName: String) {
         lastExportedSkillURL = nil
-        copyToPasteboard(text)
+        AuxPasteboard.copy(text)
         statusBannerMessage = String(
             localized: "mcp.status.snippet_copied",
             defaultValue: "Copied \(clientName) MCP configuration snippet to the clipboard.",
@@ -559,7 +569,7 @@ final class AIMCPStore {
                 "[\(ts)] \(entry.tool) \(status) \(entry.durationMS)ms cid=\(entry.correlationID.uuidString.lowercased()) \(summary)"
         }
         let payload = CredentialRedactor.redact(lines.joined(separator: "\n"))
-        copyToPasteboard(payload)
+        AuxPasteboard.copy(payload)
         statusBannerMessage = String(
             localized: "mcp.status.audit_copied",
             defaultValue: "Copied sanitized MCP audit log summary to the clipboard.",
@@ -595,11 +605,5 @@ final class AIMCPStore {
     func dismissStatusBanner() {
         statusBannerMessage = nil
         lastExportedSkillURL = nil
-    }
-
-    private func copyToPasteboard(_ text: String) {
-        let pasteboard = NSPasteboard.general
-        pasteboard.clearContents()
-        pasteboard.setString(text, forType: .string)
     }
 }

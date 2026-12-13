@@ -22,15 +22,55 @@ struct TerminalToolsView: View {
             if let syntaxError = store.syntaxValidationError {
                 syntaxErrorBanner(stderr: syntaxError)
             }
+            if let inventoryWarning = store.inventoryRefreshWarningMessage {
+                AuxWarningBanner(
+                    message: inventoryWarning,
+                    actionTitle: String(
+                        localized: "terminal.action.retry_inventory",
+                        defaultValue: "Refresh Homebrew",
+                        table: "AuxViews"
+                    ),
+                    isActionDisabled: store.isRefreshingInventory || appState.hasActiveWriteTask,
+                    onAction: {
+                        Task { await store.retryInventoryRefreshOnly() }
+                    },
+                    onDismiss: {
+                        store.dismissInventoryRefreshWarning()
+                    }
+                )
+            }
             if let errorMessage = store.errorBannerMessage {
-                errorBanner(message: errorMessage)
+                AuxErrorBanner(message: errorMessage) {
+                    Task { await store.refresh() }
+                }
             }
             if let statusMessage = store.statusBannerMessage {
-                statusBanner(message: statusMessage)
+                AuxStatusBanner(
+                    message: statusMessage,
+                    actionTitle: store.lastBackupURL == nil
+                        ? nil
+                        : String(
+                            localized: "terminal.action.reveal_backup",
+                            defaultValue: "Reveal Backup",
+                            table: "AuxViews"
+                        ),
+                    onAction: store.lastBackupURL.map { backupURL in
+                        { store.revealInFinder(path: backupURL.path) }
+                    },
+                    onDismiss: {
+                        store.dismissStatusBanner()
+                    }
+                )
             }
 
             if store.isLoading && store.scanResult == nil {
-                loadingState
+                AuxLoadingStateView(
+                    message: String(
+                        localized: "terminal.loading",
+                        defaultValue: "Scanning Zsh startup chain and managed shell configuration…",
+                        table: "AuxViews"
+                    )
+                )
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 18) {
@@ -98,17 +138,15 @@ struct TerminalToolsView: View {
                     Button {
                         Task { await store.syncManagedShellNow() }
                     } label: {
-                        Label(
+                        AuxTouchLabel(
                             String(
                                 localized: "terminal.action.sync_shell",
                                 defaultValue: "Sync shell.zsh",
                                 table: "AuxViews"
                             ),
-                            systemImage: "checkmark.shield"
+                            systemImage: "checkmark.shield",
+                            horizontalPadding: 12
                         )
-                        .frame(minHeight: 36)
-                        .padding(.horizontal, 12)
-                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.borderedProminent)
                     .disabled(store.isSavingShell)
@@ -118,39 +156,35 @@ struct TerminalToolsView: View {
                         Button {
                             store.requestFenceConfirmation(kind: .remove)
                         } label: {
-                            Label(
+                            AuxTouchLabel(
                                 String(
                                     localized: "terminal.action.remove_fence",
                                     defaultValue: "Remove .zshrc Fence",
                                     table: "AuxViews"
                                 ),
-                                systemImage: "minus.circle"
+                                systemImage: "minus.circle",
+                                horizontalPadding: 10
                             )
-                            .frame(minHeight: 36)
-                            .padding(.horizontal, 10)
-                            .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .modifier(TerminalChromePill(reduceTransparency: reduceTransparency))
+                        .auxChromePill(reduceTransparency: reduceTransparency)
                         .accessibilityIdentifier("cmdrack.terminal.removeFence")
                     } else {
                         Button {
                             store.requestFenceConfirmation(kind: .apply)
                         } label: {
-                            Label(
+                            AuxTouchLabel(
                                 String(
                                     localized: "terminal.action.apply_fence",
                                     defaultValue: "Apply .zshrc Fence",
                                     table: "AuxViews"
                                 ),
-                                systemImage: "plus.rectangle.on.rectangle"
+                                systemImage: "plus.rectangle.on.rectangle",
+                                horizontalPadding: 10
                             )
-                            .frame(minHeight: 36)
-                            .padding(.horizontal, 10)
-                            .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .modifier(TerminalChromePill(reduceTransparency: reduceTransparency))
+                        .auxChromePill(reduceTransparency: reduceTransparency)
                         .accessibilityIdentifier("cmdrack.terminal.applyFence")
                     }
                 }
@@ -160,21 +194,31 @@ struct TerminalToolsView: View {
         .padding(.vertical, 14)
     }
 
-    // MARK: - Banners & Loading State
+    // MARK: - Syntax Error Banner
 
     private func syntaxErrorBanner(stderr: String) -> some View {
-        HStack(alignment: .top, spacing: 10) {
+        let title: String =
+            switch store.syntaxValidationErrorTarget {
+            case .managedShellScript:
+                String(
+                    localized: "terminal.syntax_error.title",
+                    defaultValue: "/bin/zsh -n syntax validation failed — existing shell.zsh was kept untouched.",
+                    table: "AuxViews"
+                )
+            case .targetZshrc:
+                String(
+                    localized: "terminal.syntax_error.zshrc_title",
+                    defaultValue: "/bin/zsh -n syntax validation failed — target .zshrc was kept untouched.",
+                    table: "AuxViews"
+                )
+            }
+
+        return HStack(alignment: .top, spacing: 10) {
             Image(systemName: "xmark.octagon.fill")
                 .foregroundStyle(.red)
             VStack(alignment: .leading, spacing: 3) {
-                Text(
-                    String(
-                        localized: "terminal.syntax_error.title",
-                        defaultValue: "/bin/zsh -n syntax validation failed — existing shell.zsh was kept untouched.",
-                        table: "AuxViews"
-                    )
-                )
-                .font(.callout.weight(.semibold))
+                Text(title)
+                    .font(.callout.weight(.semibold))
                 Text(stderr)
                     .font(.caption.monospaced())
                     .foregroundStyle(.secondary)
@@ -194,85 +238,6 @@ struct TerminalToolsView: View {
         .padding(.horizontal, 20)
         .padding(.vertical, 10)
         .background(.red.opacity(0.12))
-    }
-
-    private func errorBanner(message: String) -> some View {
-        HStack(spacing: 10) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .foregroundStyle(.red)
-            Text(message)
-                .font(.callout)
-                .lineLimit(2)
-            Spacer()
-            Button {
-                Task { await store.refresh() }
-            } label: {
-                Text(String(localized: "aux.common.retry", defaultValue: "Retry", table: "AuxViews"))
-                    .frame(minHeight: 36)
-                    .padding(.horizontal, 8)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.bordered)
-        }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 8)
-        .background(.red.opacity(0.1))
-    }
-
-    private func statusBanner(message: String) -> some View {
-        HStack(spacing: 10) {
-            Image(systemName: "checkmark.circle.fill")
-                .foregroundStyle(.green)
-            Text(message)
-                .font(.callout)
-                .lineLimit(2)
-            Spacer()
-            if let backupURL = store.lastBackupURL {
-                Button {
-                    store.revealInFinder(path: backupURL.path)
-                } label: {
-                    Text(
-                        String(
-                            localized: "terminal.action.reveal_backup",
-                            defaultValue: "Reveal Backup",
-                            table: "AuxViews"
-                        )
-                    )
-                    .frame(minHeight: 36)
-                    .padding(.horizontal, 8)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.bordered)
-            }
-            Button {
-                store.dismissStatusBanner()
-            } label: {
-                Image(systemName: "xmark")
-                    .frame(width: 36, height: 36)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(String(localized: "aux.common.dismiss", defaultValue: "Dismiss", table: "AuxViews"))
-        }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 6)
-        .background(.green.opacity(0.1))
-    }
-
-    private var loadingState: some View {
-        VStack(spacing: 12) {
-            ProgressView()
-            Text(
-                String(
-                    localized: "terminal.loading",
-                    defaultValue: "Scanning Zsh startup chain and managed shell configuration…",
-                    table: "AuxViews"
-                )
-            )
-            .font(.callout)
-            .foregroundStyle(.secondary)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     // MARK: - Section 1: Zsh Startup-Chain Order Diagnostic Card
@@ -397,8 +362,7 @@ struct TerminalToolsView: View {
                 }
             }
         }
-        .padding(16)
-        .background(.quaternary.opacity(0.24), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .auxSectionCard()
     }
 
     private func startupFileChip(snapshot: ZshStartupFileSnapshot) -> some View {
@@ -568,13 +532,10 @@ struct TerminalToolsView: View {
                 Button {
                     store.copyCurrentPreviewContent()
                 } label: {
-                    Label(
+                    AuxTouchLabel(
                         String(localized: "aux.common.copy", defaultValue: "Copy", table: "AuxViews"),
                         systemImage: "doc.on.doc"
                     )
-                    .frame(minHeight: 36)
-                    .padding(.horizontal, 8)
-                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.bordered)
 
@@ -583,7 +544,7 @@ struct TerminalToolsView: View {
                         store.selectedPreviewTab == .zshrc ? store.targetZshrcPath : store.managedShellPath
                     store.revealInFinder(path: target)
                 } label: {
-                    Label(
+                    AuxTouchLabel(
                         String(
                             localized: "aux.common.reveal_in_finder",
                             defaultValue: "Reveal in Finder",
@@ -591,9 +552,6 @@ struct TerminalToolsView: View {
                         ),
                         systemImage: "folder"
                     )
-                    .frame(minHeight: 36)
-                    .padding(.horizontal, 8)
-                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.bordered)
             }
@@ -649,18 +607,9 @@ struct TerminalToolsView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
-            .frame(height: 170)
-            .background(
-                Color(nsColor: .textBackgroundColor),
-                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-            )
-            .overlay {
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .strokeBorder(.separator, lineWidth: 0.75)
-            }
+            .auxCodeContainer(height: 170)
         }
-        .padding(16)
-        .background(.quaternary.opacity(0.24), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .auxSectionCard()
     }
 
     // MARK: - Section 3: Environment Variables & Aliases Editor
@@ -714,8 +663,7 @@ struct TerminalToolsView: View {
             // Aliases Subsection
             aliasesSubsection
         }
-        .padding(16)
-        .background(.quaternary.opacity(0.24), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .auxSectionCard()
     }
 
     private var envVariablesSubsection: some View {
@@ -736,7 +684,7 @@ struct TerminalToolsView: View {
                     store.beginNewEnvEntry()
                     focusedField = .envName
                 } label: {
-                    Label(
+                    AuxTouchLabel(
                         String(
                             localized: "terminal.env.add_button",
                             defaultValue: "New Variable",
@@ -744,9 +692,6 @@ struct TerminalToolsView: View {
                         ),
                         systemImage: "plus"
                     )
-                    .frame(minHeight: 36)
-                    .padding(.horizontal, 8)
-                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.bordered)
                 .accessibilityIdentifier("cmdrack.terminal.addEnv")
@@ -868,7 +813,7 @@ struct TerminalToolsView: View {
                     store.beginNewAliasEntry()
                     focusedField = .aliasName
                 } label: {
-                    Label(
+                    AuxTouchLabel(
                         String(
                             localized: "terminal.alias.add_button",
                             defaultValue: "New Alias",
@@ -876,9 +821,6 @@ struct TerminalToolsView: View {
                         ),
                         systemImage: "plus"
                     )
-                    .frame(minHeight: 36)
-                    .padding(.horizontal, 8)
-                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.bordered)
                 .accessibilityIdentifier("cmdrack.terminal.addAlias")
@@ -987,9 +929,7 @@ struct TerminalToolsView: View {
     }
 
     private func shellEntryRow(entry: ShellEntry, prefix: String, onEdit: @escaping () -> Void) -> some View {
-        let renderedLine = CredentialRedactor.redact(
-            "\(prefix)\(entry.name)=\(ShellConfigStore.posixSingleQuoted(entry.value))"
-        )
+        let renderedLine = TerminalStore.formatDisplayLine(for: entry, prefix: prefix)
         return HStack(spacing: 10) {
             Text(renderedLine)
                 .font(.caption.monospaced())
@@ -1080,8 +1020,7 @@ struct TerminalToolsView: View {
                 }
             }
         }
-        .padding(16)
-        .background(.quaternary.opacity(0.24), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .auxSectionCard()
     }
 
     private func presetCard(for preset: ShellToolPreset) -> some View {
@@ -1366,7 +1305,7 @@ private struct ZshrcFenceDiffSheet: View {
                     Button {
                         store.copyManagedFencedBlock()
                     } label: {
-                        Label(
+                        AuxTouchLabel(
                             String(
                                 localized: "terminal.fence_sheet.copy_fence",
                                 defaultValue: "Copy 4-Line Fenced Block Instead",
@@ -1374,9 +1313,6 @@ private struct ZshrcFenceDiffSheet: View {
                             ),
                             systemImage: "doc.on.doc"
                         )
-                        .frame(minHeight: 36)
-                        .padding(.horizontal, 8)
-                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.bordered)
                 }
@@ -1398,7 +1334,7 @@ private struct ZshrcFenceDiffSheet: View {
 
                 ScrollView([.vertical, .horizontal]) {
                     if pending.preview.hasChanges {
-                        UnifiedDiffCodeView(diffText: CredentialRedactor.redact(pending.preview.unifiedDiff))
+                        AuxUnifiedDiffCodeView(diffText: CredentialRedactor.redact(pending.preview.unifiedDiff))
                     } else {
                         Text(
                             String(
@@ -1412,15 +1348,7 @@ private struct ZshrcFenceDiffSheet: View {
                         .padding(10)
                     }
                 }
-                .frame(height: 210)
-                .background(
-                    Color(nsColor: .textBackgroundColor),
-                    in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-                )
-                .overlay {
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .strokeBorder(.separator, lineWidth: 0.75)
-                }
+                .auxCodeContainer(height: 210)
             }
 
             Divider()
@@ -1543,15 +1471,7 @@ private struct PresetInstallPlanSheet: View {
                     .padding(10)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .frame(height: 190)
-            .background(
-                Color(nsColor: .textBackgroundColor),
-                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-            )
-            .overlay {
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .strokeBorder(.separator, lineWidth: 0.75)
-            }
+            .auxCodeContainer(height: 190)
 
             Divider()
 
@@ -1571,17 +1491,15 @@ private struct PresetInstallPlanSheet: View {
                 Button {
                     store.confirmPendingPresetInstall()
                 } label: {
-                    Label(
+                    AuxTouchLabel(
                         String(
                             localized: "terminal.preset_sheet.confirm",
                             defaultValue: "Install in Terminal Drawer",
                             table: "AuxViews"
                         ),
-                        systemImage: "play.fill"
+                        systemImage: "play.fill",
+                        horizontalPadding: 12
                     )
-                    .frame(minHeight: 36)
-                    .padding(.horizontal, 12)
-                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(store.isInstallingPreset)
@@ -1589,67 +1507,6 @@ private struct PresetInstallPlanSheet: View {
         }
         .padding(20)
         .frame(width: 600)
-    }
-}
-
-// MARK: - Unified Diff Renderer & Chrome Pill
-
-private struct UnifiedDiffCodeView: View {
-    let diffText: String
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            ForEach(Array(diffText.components(separatedBy: "\n").enumerated()), id: \.offset) { _, line in
-                Text(line.isEmpty ? " " : line)
-                    .font(.caption.monospaced())
-                    .foregroundStyle(color(for: line))
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 8)
-                    .background(background(for: line))
-            }
-        }
-        .padding(.vertical, 6)
-        .textSelection(.enabled)
-    }
-
-    private func color(for line: String) -> Color {
-        if line.hasPrefix("+") && !line.hasPrefix("+++") {
-            return .green
-        }
-        if line.hasPrefix("-") && !line.hasPrefix("---") {
-            return .red
-        }
-        if line.hasPrefix("@@") {
-            return .accentColor
-        }
-        return .primary
-    }
-
-    private func background(for line: String) -> Color {
-        if line.hasPrefix("+") && !line.hasPrefix("+++") {
-            return .green.opacity(0.1)
-        }
-        if line.hasPrefix("-") && !line.hasPrefix("---") {
-            return .red.opacity(0.1)
-        }
-        return .clear
-    }
-}
-
-private struct TerminalChromePill: ViewModifier {
-    let reduceTransparency: Bool
-
-    func body(content: Content) -> some View {
-        if reduceTransparency {
-            content
-                .background(
-                    Color(nsColor: .controlBackgroundColor),
-                    in: RoundedRectangle(cornerRadius: 10, style: .continuous)
-                )
-        } else {
-            content
-                .glassEffect(.regular.interactive(), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        }
     }
 }
 

@@ -1010,4 +1010,85 @@ struct AIClientConfigAdapterTests {
         #expect(try UnsafeDarwinBridge.unlinkSymlinkIfMatching(atPath: linkURL.path, expected: rightIdentity) == true)
         #expect(try UnsafeDarwinBridge.unlinkSymlinkIfMatching(atPath: linkURL.path, expected: rightIdentity) == false)
     }
+
+    @Test("Validates expectedSymlinkTarget under Claude Desktop config lock and rejects symlink retargeting")
+    func claudeDesktopExpectedSymlinkTargetGuard() throws {
+        let (root, paths) = try makeIsolatedWorkspace(prefix: "claude-symlink-target")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let userApps = paths.homeDirectoryURL.appendingPathComponent("Applications", isDirectory: true)
+        let (bundleURL, _) = try createFakeCmdRackBundle(in: userApps)
+        let adapter = AIClientConfigAdapter(paths: paths)
+
+        try FileManager.default.createDirectory(
+            at: paths.claudeDesktopConfigURL.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        let targetA = root.appendingPathComponent("claude-a.json")
+        let targetB = root.appendingPathComponent("claude-b.json")
+        try #"{"theme":"dark"}"#.write(to: targetA, atomically: true, encoding: .utf8)
+        try #"{"theme":"light"}"#.write(to: targetB, atomically: true, encoding: .utf8)
+        try FileManager.default.createSymbolicLink(
+            atPath: paths.claudeDesktopConfigURL.path,
+            withDestinationPath: targetA.path
+        )
+
+        // 1. Mismatched expectedSymlinkTarget rejects with `.configSymlinkDetected` without modifying either target.
+        do {
+            _ = try adapter.registerClaudeDesktop(
+                appBundleURL: bundleURL,
+                allowSymlinkTargetWrite: true,
+                expectedSymlinkTarget: targetB.path
+            )
+            Issue.record("Expected configSymlinkDetected when expectedSymlinkTarget does not match live target.")
+        } catch let .configSymlinkDetected(_, actualTarget) {
+            #expect(actualTarget == targetA.path)
+        }
+        #expect(try String(contentsOf: targetA, encoding: .utf8) == #"{"theme":"dark"}"#)
+        #expect(try String(contentsOf: targetB, encoding: .utf8) == #"{"theme":"light"}"#)
+
+        // 2. Symlink retargeted mid-commit (between prepare and commit) also rejects cleanly!
+        do {
+            _ = try adapter.registerClaudeDesktop(
+                appBundleURL: bundleURL,
+                allowSymlinkTargetWrite: true,
+                expectedSymlinkTarget: targetA.path,
+                onBeforeCommitForTesting: {
+                    try? FileManager.default.removeItem(at: paths.claudeDesktopConfigURL)
+                    try? FileManager.default.createSymbolicLink(
+                        atPath: paths.claudeDesktopConfigURL.path,
+                        withDestinationPath: targetB.path
+                    )
+                }
+            )
+            Issue.record("Expected configSymlinkDetected when symlink retargets before commit.")
+        } catch let .configSymlinkDetected(_, actualTarget) {
+            #expect(actualTarget == targetB.path)
+        }
+        #expect(try String(contentsOf: targetA, encoding: .utf8) == #"{"theme":"dark"}"#)
+        #expect(try String(contentsOf: targetB, encoding: .utf8) == #"{"theme":"light"}"#)
+
+        // 3. Matching expectedSymlinkTarget succeeds for both register and unregister.
+        let registered = try adapter.registerClaudeDesktop(
+            appBundleURL: bundleURL,
+            allowSymlinkTargetWrite: true,
+            expectedSymlinkTarget: targetB.path
+        )
+        guard case let .applied(writtenURL, _, _, changed) = registered else {
+            Issue.record("Expected .applied when expectedSymlinkTarget matches.")
+            return
+        }
+        #expect(changed == true)
+        #expect(writtenURL.standardizedFileURL.path == targetB.resolvingSymlinksInPath().standardizedFileURL.path)
+
+        let unregistered = try adapter.unregisterClaudeDesktop(
+            allowSymlinkTargetWrite: true,
+            expectedSymlinkTarget: targetB.path
+        )
+        guard case let .applied(_, _, _, removed) = unregistered else {
+            Issue.record("Expected .applied on matching symlink unregister.")
+            return
+        }
+        #expect(removed == true)
+    }
 }

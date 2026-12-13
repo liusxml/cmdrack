@@ -323,11 +323,13 @@ public struct AIClientConfigAdapter: Sendable {
     public func registerClaudeDesktop(
         appBundleURL: URL,
         allowSymlinkTargetWrite: Bool = false,
+        expectedSymlinkTarget: String? = nil,
         now: Date = Date()
     ) throws(RackError) -> ClaudeDesktopConfigApplyResult {
         try registerClaudeDesktop(
             appBundleURL: appBundleURL,
             allowSymlinkTargetWrite: allowSymlinkTargetWrite,
+            expectedSymlinkTarget: expectedSymlinkTarget,
             now: now,
             onBeforeCommitForTesting: nil
         )
@@ -336,6 +338,7 @@ public struct AIClientConfigAdapter: Sendable {
     internal func registerClaudeDesktop(
         appBundleURL: URL,
         allowSymlinkTargetWrite: Bool = false,
+        expectedSymlinkTarget: String? = nil,
         now: Date = Date(),
         onBeforeCommitForTesting: (() -> Void)?
     ) throws(RackError) -> ClaudeDesktopConfigApplyResult {
@@ -345,6 +348,7 @@ public struct AIClientConfigAdapter: Sendable {
         return try applyClaudeDesktopMutation(
             cliPathToRegister: cliURL.path,
             allowSymlinkTargetWrite: allowSymlinkTargetWrite,
+            expectedSymlinkTarget: expectedSymlinkTarget,
             now: now,
             onBeforeCommitForTesting: onBeforeCommitForTesting
         )
@@ -354,11 +358,13 @@ public struct AIClientConfigAdapter: Sendable {
     /// and backing up the previous file first.
     public func unregisterClaudeDesktop(
         allowSymlinkTargetWrite: Bool = false,
+        expectedSymlinkTarget: String? = nil,
         now: Date = Date()
     ) throws(RackError) -> ClaudeDesktopConfigApplyResult {
         try applyClaudeDesktopMutation(
             cliPathToRegister: nil,
             allowSymlinkTargetWrite: allowSymlinkTargetWrite,
+            expectedSymlinkTarget: expectedSymlinkTarget,
             now: now,
             onBeforeCommitForTesting: nil
         )
@@ -878,25 +884,19 @@ public struct AIClientConfigAdapter: Sendable {
     private func applyClaudeDesktopMutation(
         cliPathToRegister: String?,
         allowSymlinkTargetWrite: Bool,
+        expectedSymlinkTarget: String?,
         now: Date,
         onBeforeCommitForTesting: (() -> Void)?
     ) throws(RackError) -> ClaudeDesktopConfigApplyResult {
         let configuredURL = paths.claudeDesktopConfigURL
-        let status = UnsafeDarwinBridge.inspectPath(configuredURL.path)
 
-        let writeURL: URL
-        if status.exists && status.isSymlink {
-            let destination =
-                (try? UnsafeDarwinBridge.readSymlinkDestination(atPath: configuredURL.path)) ?? "<unknown>"
-            guard allowSymlinkTargetWrite else {
-                throw .configSymlinkDetected(path: configuredURL.path, target: destination)
-            }
-            writeURL = configuredURL.resolvingSymlinksInPath().standardizedFileURL
-        } else {
-            writeURL = configuredURL
-        }
-
-        return try Self.pathLocks.withLock(for: writeURL) { () throws(RackError) -> ClaudeDesktopConfigApplyResult in
+        return try Self.pathLocks.withLock(for: configuredURL) {
+            () throws(RackError) -> ClaudeDesktopConfigApplyResult in
+            let writeURL = try ShellConfigStore.resolveAuthorizedConfigWriteURL(
+                configuredURL: configuredURL,
+                allowSymlinkTargetWrite: allowSymlinkTargetWrite,
+                expectedSymlinkTarget: expectedSymlinkTarget
+            )
             let prepared = try prepareClaudeDesktopMutationWithSnapshot(
                 at: writeURL,
                 cliPathToRegister: cliPathToRegister
@@ -911,8 +911,19 @@ public struct AIClientConfigAdapter: Sendable {
 
                 onBeforeCommitForTesting?()
 
-                // Re-verify live bytes match snapshot right before backup & atomic commit so
-                // concurrent out-of-process edits are never silently overwritten.
+                // Re-verify symlink target and live bytes right before backup & atomic commit so
+                // concurrent symlink retargeting or external edits are never silently overwritten.
+                let liveWriteURL = try ShellConfigStore.resolveAuthorizedConfigWriteURL(
+                    configuredURL: configuredURL,
+                    allowSymlinkTargetWrite: allowSymlinkTargetWrite,
+                    expectedSymlinkTarget: expectedSymlinkTarget
+                )
+                guard liveWriteURL == writeURL else {
+                    let currentDestination =
+                        (try? UnsafeDarwinBridge.readSymlinkDestination(atPath: configuredURL.path))
+                        ?? liveWriteURL.path
+                    throw .configSymlinkDetected(path: configuredURL.path, target: currentDestination)
+                }
                 let liveData = try Self.readOptionalFileBytes(at: writeURL)
                 guard liveData == prepared.snapshotData else {
                     throw .ioError(

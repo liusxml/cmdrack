@@ -18,13 +18,34 @@ struct QuickLaunchView: View {
             Divider()
 
             if store.hasPendingShellSync {
-                pendingShellSyncBanner
+                AuxWarningBanner(
+                    message: String(
+                        localized: "quicklaunch.banner.pending_shell_sync",
+                        defaultValue:
+                            "Aliases were saved, but syncing Zsh functions to ~/.config/cmdrack/shell.zsh is pending.",
+                        table: "AuxViews"
+                    ),
+                    actionTitle: String(
+                        localized: "quicklaunch.action.retry_shell_sync",
+                        defaultValue: "Retry Sync",
+                        table: "AuxViews"
+                    ),
+                    isActionDisabled: store.isSaving
+                ) {
+                    Task { await store.retryPendingShellSync() }
+                }
             }
             if let errorMessage = store.errorBannerMessage {
-                errorBanner(message: errorMessage)
+                AuxErrorBanner(message: errorMessage) {
+                    Task {
+                        await store.refresh(rescanApplications: !(appState.isPreviewMode || appState.isUITestMode))
+                    }
+                }
             }
             if let statusMessage = store.statusBannerMessage {
-                statusBanner(message: statusMessage)
+                AuxStatusBanner(message: statusMessage) {
+                    store.dismissStatusBanner()
+                }
             }
 
             contentBody
@@ -133,17 +154,15 @@ struct QuickLaunchView: View {
                         Button {
                             appState.toggleQuickLauncher()
                         } label: {
-                            Label(
+                            AuxTouchLabel(
                                 String(
                                     localized: "quicklaunch.action.test_launcher",
                                     defaultValue: "Test Floating Quick Launcher",
                                     table: "AuxViews"
                                 ),
-                                systemImage: "bolt.circle.fill"
+                                systemImage: "bolt.circle.fill",
+                                horizontalPadding: 12
                             )
-                            .frame(minHeight: 36)
-                            .padding(.horizontal, 12)
-                            .contentShape(Rectangle())
                         }
                         .buttonStyle(.borderedProminent)
                         .accessibilityIdentifier("cmdrack.quicklaunch.testLauncher")
@@ -151,20 +170,18 @@ struct QuickLaunchView: View {
                         Button {
                             store.openAddSheet()
                         } label: {
-                            Label(
+                            AuxTouchLabel(
                                 String(
                                     localized: "quicklaunch.action.add_alias",
                                     defaultValue: "Add Alias",
                                     table: "AuxViews"
                                 ),
-                                systemImage: "plus"
+                                systemImage: "plus",
+                                horizontalPadding: 10
                             )
-                            .frame(minHeight: 36)
-                            .padding(.horizontal, 10)
-                            .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .modifier(QuickLaunchChromePill(reduceTransparency: reduceTransparency))
+                        .auxChromePill(reduceTransparency: reduceTransparency)
                         .accessibilityIdentifier("cmdrack.quicklaunch.add")
                     }
                 }
@@ -229,7 +246,7 @@ struct QuickLaunchView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .modifier(QuickLaunchChromePill(reduceTransparency: reduceTransparency))
+        .auxChromePill(reduceTransparency: reduceTransparency)
         .help(
             String(
                 localized: "quicklaunch.hotkey.help",
@@ -322,7 +339,7 @@ struct QuickLaunchView: View {
             Button {
                 Task { await store.pruneOrphanedAutoAliases() }
             } label: {
-                Label(
+                AuxTouchLabel(
                     String(
                         localized: "quicklaunch.action.prune_orphans",
                         defaultValue: "Prune Stale",
@@ -330,9 +347,6 @@ struct QuickLaunchView: View {
                     ),
                     systemImage: "sparkles"
                 )
-                .frame(minHeight: 36)
-                .padding(.horizontal, 8)
-                .contentShape(Rectangle())
             }
             .buttonStyle(.bordered)
             .disabled(store.isSaving || store.autoCaskCount == 0)
@@ -348,112 +362,18 @@ struct QuickLaunchView: View {
         .padding(.vertical, 10)
     }
 
-    // MARK: - Banners
-
-    private var pendingShellSyncBanner: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .foregroundStyle(.orange)
-            Text(
-                String(
-                    localized: "quicklaunch.banner.pending_shell_sync",
-                    defaultValue:
-                        "Aliases were saved, but syncing Zsh functions to ~/.config/cmdrack/shell.zsh is pending.",
-                    table: "AuxViews"
-                )
-            )
-            .font(.callout)
-            .lineLimit(2)
-            Spacer()
-            Button {
-                Task { await store.retryPendingShellSync() }
-            } label: {
-                Text(
-                    String(
-                        localized: "quicklaunch.action.retry_shell_sync",
-                        defaultValue: "Retry Sync",
-                        table: "AuxViews"
-                    )
-                )
-                .frame(minHeight: 36)
-                .padding(.horizontal, 8)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.bordered)
-            .disabled(store.isSaving)
-        }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 8)
-        .background(.orange.opacity(0.12))
-    }
-
-    private func errorBanner(message: String) -> some View {
-        HStack(spacing: 10) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .foregroundStyle(.red)
-            Text(message)
-                .font(.callout)
-                .lineLimit(2)
-            Spacer()
-            Button {
-                Task {
-                    await store.refresh(rescanApplications: !(appState.isPreviewMode || appState.isUITestMode))
-                }
-            } label: {
-                Text(String(localized: "aux.common.retry", defaultValue: "Retry", table: "AuxViews"))
-                    .frame(minHeight: 36)
-                    .padding(.horizontal, 8)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.bordered)
-        }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 8)
-        .background(.red.opacity(0.1))
-    }
-
-    private func statusBanner(message: String) -> some View {
-        HStack(spacing: 10) {
-            Image(systemName: "checkmark.circle.fill")
-                .foregroundStyle(.green)
-            Text(message)
-                .font(.callout)
-                .lineLimit(2)
-            Spacer()
-            Button {
-                store.dismissStatusBanner()
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.caption.weight(.semibold))
-                    .frame(width: 36, height: 36)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(String(localized: "aux.common.dismiss", defaultValue: "Dismiss", table: "AuxViews"))
-        }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 6)
-        .background(.green.opacity(0.1))
-    }
-
     // MARK: - Main Content (Dense List — Strictly No Liquid Glass)
 
     @ViewBuilder
     private var contentBody: some View {
         if store.isLoading && store.aliases.isEmpty {
-            VStack(spacing: 12) {
-                ProgressView()
-                Text(
-                    String(
-                        localized: "quicklaunch.loading",
-                        defaultValue: "Loading short-alias registry and scanning applications…",
-                        table: "AuxViews"
-                    )
+            AuxLoadingStateView(
+                message: String(
+                    localized: "quicklaunch.loading",
+                    defaultValue: "Loading short-alias registry and scanning applications…",
+                    table: "AuxViews"
                 )
-                .font(.callout)
-                .foregroundStyle(.secondary)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            )
         } else if store.filteredAliases.isEmpty {
             emptyStateView
         } else {
@@ -655,92 +575,46 @@ private struct QuickLaunchAliasRow: View {
                 .disabled(isBusy || !entry.enabled)
 
                 HStack(spacing: 4) {
-                    Button(action: onLaunch) {
-                        Image(systemName: "play.fill")
-                            .frame(width: 36, height: 36)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.bordered)
-                    .disabled(!appExists)
-                    .help(
-                        String(
+                    rowIconButton(
+                        systemImage: "play.fill",
+                        disabled: !appExists,
+                        help: String(
                             localized: "quicklaunch.row.launch_help",
                             defaultValue: "Launch Application",
                             table: "AuxViews"
-                        )
+                        ),
+                        action: onLaunch
                     )
-                    .accessibilityLabel(
-                        String(
-                            localized: "quicklaunch.row.launch_help",
-                            defaultValue: "Launch Application",
-                            table: "AuxViews"
-                        )
-                    )
-
-                    Button(action: onEdit) {
-                        Image(systemName: "pencil")
-                            .frame(width: 36, height: 36)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.bordered)
-                    .disabled(isBusy)
-                    .help(
-                        String(
+                    rowIconButton(
+                        systemImage: "pencil",
+                        disabled: isBusy,
+                        help: String(
                             localized: "quicklaunch.row.edit_help",
                             defaultValue: "Edit Alias",
                             table: "AuxViews"
-                        )
+                        ),
+                        action: onEdit
                     )
-                    .accessibilityLabel(
-                        String(
-                            localized: "quicklaunch.row.edit_help",
-                            defaultValue: "Edit Alias",
-                            table: "AuxViews"
-                        )
-                    )
-
-                    Button(action: onReveal) {
-                        Image(systemName: "folder")
-                            .frame(width: 36, height: 36)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.bordered)
-                    .disabled(!appExists)
-                    .help(
-                        String(
+                    rowIconButton(
+                        systemImage: "folder",
+                        disabled: !appExists,
+                        help: String(
                             localized: "aux.common.reveal_in_finder",
                             defaultValue: "Reveal in Finder",
                             table: "AuxViews"
-                        )
+                        ),
+                        action: onReveal
                     )
-                    .accessibilityLabel(
-                        String(
-                            localized: "aux.common.reveal_in_finder",
-                            defaultValue: "Reveal in Finder",
-                            table: "AuxViews"
-                        )
-                    )
-
-                    Button(role: .destructive, action: onDelete) {
-                        Image(systemName: "trash")
-                            .frame(width: 36, height: 36)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.bordered)
-                    .disabled(isBusy)
-                    .help(
-                        String(
+                    rowIconButton(
+                        systemImage: "trash",
+                        role: .destructive,
+                        disabled: isBusy,
+                        help: String(
                             localized: "quicklaunch.row.delete_help",
                             defaultValue: "Delete Alias",
                             table: "AuxViews"
-                        )
-                    )
-                    .accessibilityLabel(
-                        String(
-                            localized: "quicklaunch.row.delete_help",
-                            defaultValue: "Delete Alias",
-                            table: "AuxViews"
-                        )
+                        ),
+                        action: onDelete
                     )
                 }
             }
@@ -748,6 +622,24 @@ private struct QuickLaunchAliasRow: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
         .background(.quaternary.opacity(0.28), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+    }
+
+    private func rowIconButton(
+        systemImage: String,
+        role: ButtonRole? = nil,
+        disabled: Bool,
+        help: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(role: role, action: action) {
+            Image(systemName: systemImage)
+                .frame(width: 36, height: 36)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.bordered)
+        .disabled(disabled)
+        .help(help)
+        .accessibilityLabel(help)
     }
 
     private var originBadge: some View {
@@ -968,7 +860,7 @@ private struct QuickLaunchAliasEditorSheet: View {
                 Button {
                     store.chooseApplicationWithOpenPanel()
                 } label: {
-                    Label(
+                    AuxTouchLabel(
                         String(
                             localized: "quicklaunch.editor.browse_app",
                             defaultValue: "Choose .app…",
@@ -976,9 +868,6 @@ private struct QuickLaunchAliasEditorSheet: View {
                         ),
                         systemImage: "folder.badge.plus"
                     )
-                    .frame(minHeight: 36)
-                    .padding(.horizontal, 8)
-                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.bordered)
                 .accessibilityIdentifier("cmdrack.quicklaunch.browseApp")
@@ -1056,15 +945,7 @@ private struct QuickLaunchAliasEditorSheet: View {
                 }
                 .padding(6)
             }
-            .frame(height: 150)
-            .background(
-                Color(nsColor: .textBackgroundColor),
-                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-            )
-            .overlay {
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .strokeBorder(.separator, lineWidth: 0.75)
-            }
+            .auxCodeContainer(height: 150)
         }
     }
 
@@ -1088,25 +969,6 @@ private struct QuickLaunchAliasEditorSheet: View {
         }
         .padding(10)
         .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-    }
-}
-
-// MARK: - Chrome Pill Style (Liquid Glass + Reduce Transparency Fallback)
-
-private struct QuickLaunchChromePill: ViewModifier {
-    let reduceTransparency: Bool
-
-    func body(content: Content) -> some View {
-        if reduceTransparency {
-            content
-                .background(
-                    Color(nsColor: .controlBackgroundColor),
-                    in: RoundedRectangle(cornerRadius: 10, style: .continuous)
-                )
-        } else {
-            content
-                .glassEffect(.regular.interactive(), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        }
     }
 }
 

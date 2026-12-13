@@ -923,4 +923,199 @@ struct ShellConfigStoreTests {
         #expect(trailingLFDiff.contains(#"\ No newline at end of file"#))
         #expect(trailingLFDiff.contains("+export A=1"))
     }
+
+    @Test("Validates expectedSymlinkTarget under .zshrc lock and rejects symlink retargeting")
+    func zshrcExpectedSymlinkTargetGuard() async throws {
+        let (root, paths) = try makeIsolatedWorkspace(prefix: "zshrc-symlink-target")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let targetA = root.appendingPathComponent("dot-a.zshrc")
+        let targetB = root.appendingPathComponent("dot-b.zshrc")
+        try "export ZSH_TARGET=a\n".write(to: targetA, atomically: true, encoding: .utf8)
+        try "export ZSH_TARGET=b\n".write(to: targetB, atomically: true, encoding: .utf8)
+        try FileManager.default.createSymbolicLink(
+            atPath: paths.targetZshrcURL.path,
+            withDestinationPath: targetA.path
+        )
+
+        let store = ShellConfigStore(paths: paths, commandRunner: StructuredPipeRunner(paths: paths))
+
+        // 1. Mismatched expectedSymlinkTarget rejects with `.configSymlinkDetected`.
+        do {
+            _ = try await store.injectManagedFenceIntoZshrc(
+                allowSymlinkTargetWrite: true,
+                expectedSymlinkTarget: targetB.path
+            )
+            Issue.record("Expected configSymlinkDetected on mismatched expectedSymlinkTarget.")
+        } catch let .configSymlinkDetected(_, actualTarget) {
+            #expect(actualTarget == targetA.path)
+        }
+        #expect(try String(contentsOf: targetA, encoding: .utf8) == "export ZSH_TARGET=a\n")
+
+        // 2. Retargeting symlink during `/bin/zsh -n` validation rejects before commit.
+        do {
+            _ = try await store.mutateTargetZshrc(
+                allowSymlinkTargetWrite: true,
+                expectedSymlinkTarget: targetA.path,
+                now: Date(),
+                onAfterSyntaxCheckForTesting: {
+                    try? FileManager.default.removeItem(at: paths.targetZshrcURL)
+                    try? FileManager.default.createSymbolicLink(
+                        atPath: paths.targetZshrcURL.path,
+                        withDestinationPath: targetB.path
+                    )
+                },
+                transform: { original in original + "\nexport ADDED=1\n" }
+            )
+            Issue.record("Expected configSymlinkDetected when symlink retargets during validation.")
+        } catch let .configSymlinkDetected(_, actualTarget) {
+            #expect(actualTarget == targetB.path)
+        }
+        #expect(try String(contentsOf: targetA, encoding: .utf8) == "export ZSH_TARGET=a\n")
+        #expect(try String(contentsOf: targetB, encoding: .utf8) == "export ZSH_TARGET=b\n")
+
+        // 3. Matching expectedSymlinkTarget succeeds for inject and remove.
+        let injected = try await store.injectManagedFenceIntoZshrc(
+            allowSymlinkTargetWrite: true,
+            expectedSymlinkTarget: targetB.path
+        )
+        #expect(injected.changed == true)
+        #expect(try String(contentsOf: targetB, encoding: .utf8).contains(ShellConfigStore.fenceStartMarker))
+
+        let removed = try await store.removeManagedFenceFromZshrc(
+            allowSymlinkTargetWrite: true,
+            expectedSymlinkTarget: targetB.path
+        )
+        #expect(removed.changed == true)
+        #expect(!(try String(contentsOf: targetB, encoding: .utf8).contains(ShellConfigStore.fenceStartMarker)))
+    }
+
+    @Test("Serializes atomic shell-entry mutations with StateStore commit and rolls back shell.zsh on DB failure")
+    func atomicShellEntryMutationSerializationAndRollback() async throws {
+        let (root, paths) = try makeIsolatedWorkspace(prefix: "atomic-shell-mutation")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let dbManager = try DatabaseManager(paths: paths, readonly: false)
+        defer { try? dbManager.closeAll() }
+        let stateStore = StateStore(databaseManager: dbManager)
+        let eventBus = RackEventBus()
+
+        // 1. Missing StateStore rejects with `.databaseError`.
+        let headlessStore = ShellConfigStore(paths: paths, commandRunner: StructuredPipeRunner(paths: paths))
+        do {
+            _ = try await headlessStore.applyManagedShellEntryMutation(
+                upsert: ShellEntry(kind: .env, name: "FOO", value: "bar")
+            )
+            Issue.record("Expected databaseError when StateStore is nil.")
+        } catch .databaseError {
+            // Expected.
+        }
+
+        // 2. Rollback when shell.zsh did not exist before mutation -> removes newly written file.
+        let store = ShellConfigStore(
+            paths: paths,
+            commandRunner: StructuredPipeRunner(paths: paths),
+            eventBus: eventBus,
+            stateStore: stateStore
+        )
+        do {
+            _ = try await store.applyManagedShellEntryMutation(
+                upsert: ShellEntry(kind: .env, name: "FIRST_VAR", value: "1"),
+                onBeforeStateCommitForTesting: { () throws(RackError) -> Void in
+                    throw .databaseError(detail: "Simulated DB failure on initial create")
+                }
+            )
+            Issue.record("Expected simulated databaseError.")
+        } catch .databaseError {
+            // Expected.
+        }
+        #expect(!FileManager.default.fileExists(atPath: paths.managedShellFileURL.path))
+        #expect(try stateStore.listShellEntries(enabledOnly: false).isEmpty)
+
+        // 3. Normal atomic upsert + update + rollback on existing shell.zsh preserves bytes and permissions.
+        let envEntry = ShellEntry(id: "env-1", kind: .env, name: "APP_ENV", value: "dev", sortOrder: 0)
+        let firstWrite = try await store.applyManagedShellEntryMutation(upsert: envEntry)
+        #expect(firstWrite.changed == true)
+        let originalBytes = try Data(contentsOf: paths.managedShellFileURL)
+        try UnsafeDarwinBridge.setPermissionsOrThrow(0o640, atPath: paths.managedShellFileURL.path)
+
+        do {
+            _ = try await store.applyManagedShellEntryMutation(
+                upsert: ShellEntry(id: "env-1", kind: .env, name: "APP_ENV", value: "prod", sortOrder: 0),
+                onBeforeStateCommitForTesting: { () throws(RackError) -> Void in
+                    throw .databaseError(detail: "Simulated DB failure on update")
+                }
+            )
+            Issue.record("Expected simulated databaseError on update.")
+        } catch .databaseError {
+            // Expected.
+        }
+        #expect(try Data(contentsOf: paths.managedShellFileURL) == originalBytes)
+        #expect(UnsafeDarwinBridge.inspectPath(paths.managedShellFileURL.path).permissions == 0o640)
+        #expect(try stateStore.listShellEntries(enabledOnly: false).first?.value == "dev")
+
+        // 4. Concurrent syncManagedShellFromStateStore waits for atomic mutation + DB commit (no lost entry!).
+        actor SlowGateRunner: CommandRunning {
+            private var callCount = 0
+            private var firstStarted = false
+            private var released = false
+            private var startWaiter: CheckedContinuation<Void, Never>?
+            private var releaseWaiter: CheckedContinuation<Void, Never>?
+
+            func waitForFirst() async {
+                if firstStarted { return }
+                await withCheckedContinuation { startWaiter = $0 }
+            }
+
+            func releaseFirst() {
+                released = true
+                releaseWaiter?.resume()
+                releaseWaiter = nil
+            }
+
+            func run(_ spec: CommandSpec) async throws(RackError) -> CommandOutput {
+                callCount += 1
+                if callCount == 1 {
+                    firstStarted = true
+                    startWaiter?.resume()
+                    startWaiter = nil
+                    if !released {
+                        await withCheckedContinuation { releaseWaiter = $0 }
+                    }
+                }
+                return CommandOutput(exitCode: 0, stdout: Data(), stderr: Data(), durationMS: 1)
+            }
+        }
+
+        let slowRunner = SlowGateRunner()
+        let serializedStore = ShellConfigStore(
+            paths: paths,
+            commandRunner: slowRunner,
+            eventBus: eventBus,
+            stateStore: stateStore
+        )
+        let newAlias = ShellEntry(id: "alias-1", kind: .alias, name: "ll", value: "eza -la", sortOrder: 1)
+        let mutationTask = Task {
+            try await serializedStore.applyManagedShellEntryMutation(upsert: newAlias)
+        }
+        await slowRunner.waitForFirst()
+        let concurrentSyncTask = Task {
+            try await serializedStore.syncManagedShellFromStateStore()
+        }
+        try await Task.sleep(for: .milliseconds(25))
+        await slowRunner.releaseFirst()
+
+        _ = try await mutationTask.value
+        _ = try await concurrentSyncTask.value
+
+        let finalShell = try String(contentsOf: paths.managedShellFileURL, encoding: .utf8)
+        #expect(finalShell.contains("alias ll='eza -la'"))
+        #expect(finalShell.contains("export APP_ENV='dev'"))
+
+        // 5. Atomic delete removes entry from both shell.zsh and StateStore.
+        _ = try await store.applyManagedShellEntryMutation(deleteID: "alias-1")
+        let afterDelete = try String(contentsOf: paths.managedShellFileURL, encoding: .utf8)
+        #expect(!afterDelete.contains("alias ll='eza -la'"))
+        #expect(try stateStore.listShellEntries(kind: .alias).isEmpty)
+    }
 }

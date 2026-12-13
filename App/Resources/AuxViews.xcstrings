@@ -3389,6 +3389,28 @@
         }
       }
     },
+    "quicklaunch.status.saved_pending_sync": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Saved short alias '%@', but syncing shell.zsh failed. Use Retry Sync to update terminal functions."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已保存短别名“%@”，但同步 shell.zsh 失败。请点击“重试同步”以更新终端函数。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已儲存短別名「%@」，但同步 shell.zsh 失敗。請點擊「重試同步」以更新終端函式。"
+          }
+        }
+      }
+    },
     "quicklaunch.status.shell_resynced": {
       "localizations": {
         "en": {
@@ -3627,6 +3649,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "移除 .zshrc 圍欄區塊"
+          }
+        }
+      }
+    },
+    "terminal.action.retry_inventory": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Refresh Homebrew"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "刷新 Homebrew"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重新整理 Homebrew"
           }
         }
       }
@@ -5611,6 +5655,28 @@
         }
       }
     },
+    "terminal.status.inventory_refreshed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Refreshed Homebrew installed inventory."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已刷新 Homebrew 已装清单。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已重新整理 Homebrew 已裝清單。"
+          }
+        }
+      }
+    },
     "terminal.status.preset_cancelled": {
       "localizations": {
         "en": {
@@ -5704,19 +5770,19 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Installed %@, but refreshing Homebrew inventory failed. Press Refresh to update installed badges."
+            "value": "Installed %@, but refreshing Homebrew inventory failed. Refresh Homebrew inventory to update installed badges."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "已安装 %@，但刷新 Homebrew 已装清单失败，请点击刷新更新状态标记。"
+            "value": "已安装 %@，但刷新 Homebrew 已装清单失败，请刷新 Homebrew 清单以更新已安装状态。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "已安裝 %@，但重新整理 Homebrew 已裝清單失敗，請點擊重新整理更新狀態標記。"
+            "value": "已安裝 %@，但重新整理 Homebrew 已裝清單失敗，請重新整理 Homebrew 清單以更新已安裝狀態。"
           }
         }
       }
@@ -5783,6 +5849,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "/bin/zsh -n 靜態語法校驗失敗——現有 shell.zsh 保持原樣未做修改。"
+          }
+        }
+      }
+    },
+    "terminal.syntax_error.zshrc_title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "/bin/zsh -n syntax validation failed — target .zshrc was kept untouched."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "/bin/zsh -n 静态语法校验失败——目标 .zshrc 保持原样未做修改。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "/bin/zsh -n 靜態語法校驗失敗——目標 .zshrc 保持原樣未做修改。"
           }
         }
       }

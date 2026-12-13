@@ -43,7 +43,16 @@ final class QuickLaunchStore {
 
     // MARK: - Add / Edit Sheet State
 
-    var isEditorSheetPresented = false
+    var isEditorSheetPresented = false {
+        didSet {
+            if !isEditorSheetPresented && oldValue {
+                validationTask?.cancel()
+                validationTask = nil
+                editorSessionID = UUID()
+                editingAlias = nil
+            }
+        }
+    }
     private(set) var editingAlias: LaunchAlias?
     var draftAliasText = "" {
         didSet {
@@ -65,12 +74,12 @@ final class QuickLaunchStore {
     // MARK: - Internal Handles
 
     @ObservationIgnored private weak var appState: AppState?
-    @ObservationIgnored private var eventBusTask: Task<Void, Never>?
+    @ObservationIgnored private let eventSubscription = AuxEventBusSubscription()
     @ObservationIgnored private var validationTask: Task<Void, Never>?
+    @ObservationIgnored private var editorSessionID = UUID()
     @ObservationIgnored private var iconCache: [String: NSImage] = [:]
 
     deinit {
-        eventBusTask?.cancel()
         validationTask?.cancel()
     }
 
@@ -188,35 +197,23 @@ final class QuickLaunchStore {
     func bind(to appState: AppState) async {
         let needsBind = self.appState !== appState
         self.appState = appState
-
-        if needsBind || eventBusTask == nil {
-            startListening(to: appState.eventBus)
+        eventSubscription.ensureStarted(on: appState.eventBus, force: needsBind) { [weak self] event in
+            guard let self else { return }
+            switch event {
+            case .caskInventoryChanged, .shellConfigChanged, .brewInventoryChanged:
+                let rescan = !(self.appState?.isPreviewMode == true || self.appState?.isUITestMode == true)
+                await self.refresh(rescanApplications: rescan)
+            default:
+                break
+            }
         }
         await refresh(rescanApplications: !(appState.isPreviewMode || appState.isUITestMode))
     }
 
     func stopListening() {
-        eventBusTask?.cancel()
-        eventBusTask = nil
+        eventSubscription.stop()
         validationTask?.cancel()
         validationTask = nil
-    }
-
-    private func startListening(to eventBus: RackEventBus) {
-        eventBusTask?.cancel()
-        eventBusTask = Task { @MainActor [weak self] in
-            let stream = await eventBus.subscribe()
-            for await event in stream {
-                guard !Task.isCancelled, let self else { break }
-                switch event {
-                case .caskInventoryChanged, .shellConfigChanged, .brewInventoryChanged:
-                    let rescan = !(self.appState?.isPreviewMode == true || self.appState?.isUITestMode == true)
-                    await self.refresh(rescanApplications: rescan)
-                default:
-                    break
-                }
-            }
-        }
     }
 
     // MARK: - Loading & Refresh
@@ -280,6 +277,9 @@ final class QuickLaunchStore {
     // MARK: - Alias CRUD & Toggles
 
     func openAddSheet() {
+        validationTask?.cancel()
+        validationTask = nil
+        editorSessionID = UUID()
         editingAlias = nil
         draftAliasText = ""
         draftTargetPath = ""
@@ -293,6 +293,9 @@ final class QuickLaunchStore {
     }
 
     func openEditSheet(for alias: LaunchAlias) {
+        validationTask?.cancel()
+        validationTask = nil
+        editorSessionID = UUID()
         editingAlias = alias
         draftAliasText = alias.alias
         draftTargetPath = alias.targetPath
@@ -308,8 +311,10 @@ final class QuickLaunchStore {
 
     func dismissEditorSheet() {
         validationTask?.cancel()
-        isEditorSheetPresented = false
+        validationTask = nil
+        editorSessionID = UUID()
         editingAlias = nil
+        isEditorSheetPresented = false
     }
 
     func selectDiscoveredApp(_ app: InstalledAppRecord) {
@@ -351,18 +356,27 @@ final class QuickLaunchStore {
 
     func validateDraftAliasNow() async {
         guard let appState else { return }
+        let sessionID = editorSessionID
         let candidate = draftAliasText
         let excludingID = editingAlias?.id
 
         do {
             let issue = try await appState.quickLaunchEngine.validateAlias(candidate, excludingID: excludingID)
-            guard draftAliasText == candidate && editingAlias?.id == excludingID else {
+            guard editorSessionID == sessionID,
+                isEditorSheetPresented,
+                draftAliasText == candidate,
+                editingAlias?.id == excludingID
+            else {
                 return
             }
             validationIssue = issue
             isAliasValidated = (issue == nil)
         } catch {
-            guard draftAliasText == candidate && editingAlias?.id == excludingID else {
+            guard editorSessionID == sessionID,
+                isEditorSheetPresented,
+                draftAliasText == candidate,
+                editingAlias?.id == excludingID
+            else {
                 return
             }
             isAliasValidated = false
@@ -371,21 +385,43 @@ final class QuickLaunchStore {
     }
 
     func saveDraftAlias() async {
-        guard let appState else { return }
-        await validateDraftAliasNow()
-        guard canSaveDraft else { return }
+        guard let appState, !isSaving else { return }
+
+        let sessionID = editorSessionID
+        let capturedEditing = editingAlias
+        let capturedAlias = normalizedDraftAlias
+        let capturedTargetPath = draftTargetPath
+        let capturedTargetDisplayName = draftTargetDisplayName
+        let capturedBundleID = draftBundleID
+        let capturedSyncTerminal = draftSyncTerminalFunc
 
         isSaving = true
-        errorBannerMessage = nil
-        statusBannerMessage = nil
         defer { isSaving = false }
 
+        await validateDraftAliasNow()
+        guard editorSessionID == sessionID,
+            isEditorSheetPresented,
+            editingAlias?.id == capturedEditing?.id,
+            normalizedDraftAlias == capturedAlias,
+            draftTargetPath == capturedTargetPath,
+            draftSyncTerminalFunc == capturedSyncTerminal,
+            isTargetPathValid,
+            isAliasValidated,
+            validationIssue == nil,
+            !capturedAlias.isEmpty
+        else {
+            return
+        }
+
+        errorBannerMessage = nil
+        statusBannerMessage = nil
+
         do {
-            if let existing = editingAlias {
+            if let existing = capturedEditing {
                 let updated = try await appState.quickLaunchEngine.updateAlias(
                     id: existing.id,
-                    newAlias: normalizedDraftAlias,
-                    syncTerminalFunc: draftSyncTerminalFunc,
+                    newAlias: capturedAlias,
+                    syncTerminalFunc: capturedSyncTerminal,
                     syncShellConfig: true
                 )
                 statusBannerMessage = String(
@@ -395,29 +431,61 @@ final class QuickLaunchStore {
                 )
             } else {
                 let created = try await appState.quickLaunchEngine.createManualAlias(
-                    alias: normalizedDraftAlias,
-                    targetPath: draftTargetPath,
-                    bundleID: draftBundleID,
-                    syncTerminalFunc: draftSyncTerminalFunc,
+                    alias: capturedAlias,
+                    targetPath: capturedTargetPath,
+                    bundleID: capturedBundleID,
+                    syncTerminalFunc: capturedSyncTerminal,
                     syncShellConfig: true
                 )
                 statusBannerMessage = String(
                     localized: "quicklaunch.status.created",
-                    defaultValue: "Added short alias '\(created.alias)' for \(draftTargetDisplayName).",
+                    defaultValue: "Added short alias '\(created.alias)' for \(capturedTargetDisplayName).",
                     table: "AuxViews"
                 )
             }
 
-            dismissEditorSheet()
+            if editorSessionID == sessionID {
+                dismissEditorSheet()
+            }
             await refresh(rescanApplications: false)
         } catch {
+            await reloadRegistryPreservingBanners()
+            let mutationCommitted: Bool =
+                if let existing = capturedEditing {
+                    aliases.contains {
+                        $0.id == existing.id
+                            && $0.alias.lowercased() == capturedAlias
+                            && $0.syncTerminalFunc == capturedSyncTerminal
+                    }
+                } else {
+                    aliases.contains {
+                        $0.alias.lowercased() == capturedAlias && $0.targetPath == capturedTargetPath
+                    }
+                }
+
             errorBannerMessage = error.localizedDescription()
-            appState.errorCenter.present(error, context: "Save Quick Launch Alias")
+            if mutationCommitted && hasPendingShellSync {
+                if editorSessionID == sessionID {
+                    dismissEditorSheet()
+                }
+                statusBannerMessage = String(
+                    localized: "quicklaunch.status.saved_pending_sync",
+                    defaultValue:
+                        "Saved short alias '\(capturedAlias)', but syncing shell.zsh failed. Use Retry Sync to update terminal functions.",
+                    table: "AuxViews"
+                )
+                appState.errorCenter.present(error, context: "Sync Quick Launch Functions to shell.zsh") {
+                    [weak self] in
+                    await self?.retryPendingShellSync()
+                }
+            } else {
+                appState.errorCenter.present(error, context: "Save Quick Launch Alias")
+            }
         }
     }
 
     func setAliasEnabled(_ alias: LaunchAlias, enabled: Bool) async {
-        guard let appState else { return }
+        guard let appState, !isSaving else { return }
         isSaving = true
         errorBannerMessage = nil
         defer { isSaving = false }
@@ -430,13 +498,12 @@ final class QuickLaunchStore {
             )
             await refresh(rescanApplications: false)
         } catch {
-            errorBannerMessage = error.localizedDescription()
-            appState.errorCenter.present(error, context: "Toggle Quick Launch Alias")
+            await handleMutationError(error, context: "Toggle Quick Launch Alias", appState: appState)
         }
     }
 
     func setSyncTerminalFunction(_ alias: LaunchAlias, sync: Bool) async {
-        guard let appState else { return }
+        guard let appState, !isSaving else { return }
         isSaving = true
         errorBannerMessage = nil
         defer { isSaving = false }
@@ -461,13 +528,12 @@ final class QuickLaunchStore {
                 )
             await refresh(rescanApplications: false)
         } catch {
-            errorBannerMessage = error.localizedDescription()
-            appState.errorCenter.present(error, context: "Sync Quick Launch Terminal Function")
+            await handleMutationError(error, context: "Sync Quick Launch Terminal Function", appState: appState)
         }
     }
 
     func confirmDeletePendingAlias() async {
-        guard let appState, let target = aliasPendingDeletion else { return }
+        guard let appState, !isSaving, let target = aliasPendingDeletion else { return }
         aliasPendingDeletion = nil
         isSaving = true
         errorBannerMessage = nil
@@ -482,13 +548,12 @@ final class QuickLaunchStore {
             )
             await refresh(rescanApplications: false)
         } catch {
-            errorBannerMessage = error.localizedDescription()
-            appState.errorCenter.present(error, context: "Delete Quick Launch Alias")
+            await handleMutationError(error, context: "Delete Quick Launch Alias", appState: appState)
         }
     }
 
     func pruneOrphanedAutoAliases() async {
-        guard let appState else { return }
+        guard let appState, !isSaving else { return }
         isSaving = true
         errorBannerMessage = nil
         defer { isSaving = false }
@@ -511,22 +576,21 @@ final class QuickLaunchStore {
             }
             await refresh(rescanApplications: !(appState.isPreviewMode || appState.isUITestMode))
         } catch {
-            errorBannerMessage = error.localizedDescription()
-            appState.errorCenter.present(error, context: "Prune Orphaned Aliases")
+            await handleMutationError(error, context: "Prune Orphaned Aliases", appState: appState)
         }
     }
 
     // MARK: - App Launch, Icons & Finder Helpers
 
     func retryPendingShellSync() async {
-        guard let appState else { return }
+        guard let appState, !isSaving else { return }
         isSaving = true
         errorBannerMessage = nil
         defer { isSaving = false }
 
         do {
-            _ = try await appState.shellConfigStore.syncManagedShellFromStateStore()
-            hasPendingShellSync = false
+            _ = try await appState.quickLaunchEngine.retryPendingShellSync()
+            hasPendingShellSync = await appState.quickLaunchEngine.hasPendingShellSync
             statusBannerMessage = String(
                 localized: "quicklaunch.status.shell_resynced",
                 defaultValue: "Synced quick-launch Zsh functions to ~/.config/cmdrack/shell.zsh.",
@@ -534,8 +598,11 @@ final class QuickLaunchStore {
             )
             await refresh(rescanApplications: false)
         } catch {
+            hasPendingShellSync = await appState.quickLaunchEngine.hasPendingShellSync
             errorBannerMessage = error.localizedDescription()
-            appState.errorCenter.present(error, context: "Sync Quick Launch Functions to shell.zsh")
+            appState.errorCenter.present(error, context: "Sync Quick Launch Functions to shell.zsh") { [weak self] in
+                await self?.retryPendingShellSync()
+            }
         }
     }
 
@@ -581,7 +648,38 @@ final class QuickLaunchStore {
         return stem.isEmpty ? targetPath : stem
     }
 
-    // MARK: - Private Validation Scheduling
+    // MARK: - Private Validation & State Reload Helpers
+
+    private func handleMutationError(_ error: RackError, context: String, appState: AppState) async {
+        await reloadRegistryPreservingBanners()
+        errorBannerMessage = error.localizedDescription()
+        if hasPendingShellSync {
+            appState.errorCenter.present(error, context: "Sync Quick Launch Functions to shell.zsh") { [weak self] in
+                await self?.retryPendingShellSync()
+            }
+        } else {
+            appState.errorCenter.present(error, context: context)
+        }
+    }
+
+    private func reloadRegistryPreservingBanners() async {
+        guard let appState else { return }
+        do {
+            let loadedAliases = try await appState.quickLaunchEngine.listAliases(enabledOnly: false)
+            let currentIndex = await appState.quickLaunchEngine.currentIndex()
+            let loadedApps = currentIndex.search(query: "", limit: 1000).map(\.app).sorted {
+                $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
+            }
+            let rebuiltIndex = QuickLaunchIndex(apps: loadedApps, aliases: loadedAliases)
+            await appState.quickLaunchEngine.loadIndex(apps: loadedApps, aliases: loadedAliases)
+            appState.quickLauncherController.updateIndex(rebuiltIndex)
+            aliases = loadedAliases
+            discoveredApps = loadedApps
+            hasPendingShellSync = await appState.quickLaunchEngine.hasPendingShellSync
+        } catch {
+            hasPendingShellSync = await appState.quickLaunchEngine.hasPendingShellSync
+        }
+    }
 
     private func scheduleDraftValidation() {
         validationTask?.cancel()

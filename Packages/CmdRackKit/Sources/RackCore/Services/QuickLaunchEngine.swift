@@ -1194,6 +1194,19 @@ public actor QuickLaunchEngine {
         }
     }
 
+    /// Retries syncing quick-launch Zsh functions to `$HOME/.config/cmdrack/shell.zsh` and clears
+    /// `hasPendingShellSync` only when the write succeeds.
+    @discardableResult
+    public func retryPendingShellSync(now: Date = Date()) async throws(RackError) -> Bool {
+        guard let shellConfigStore else {
+            pendingShellSync = false
+            return false
+        }
+        try await syncShellFunctions(using: shellConfigStore, now: now)
+        pendingShellSync = false
+        return true
+    }
+
     // MARK: - Private Helpers
 
     private func enforceValidAlias(_ normalized: String, excludingID: String?) throws(RackError) {

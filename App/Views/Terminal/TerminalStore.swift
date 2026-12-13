@@ -52,6 +52,11 @@ enum FenceMutationKind: String, Sendable, Equatable {
     case remove
 }
 
+enum ShellSyntaxValidationTarget: Sendable, Equatable {
+    case managedShellScript
+    case targetZshrc
+}
+
 struct PendingFenceConfirmation: Identifiable, Sendable, Equatable {
     let id = UUID()
     let kind: FenceMutationKind
@@ -153,17 +158,27 @@ final class TerminalStore {
     // Inline Env Editor Draft
     private(set) var editingEnvEntryID: String?
     var envNameDraft = "" {
-        didSet { validateEnvNameDraft() }
+        didSet {
+            envDraftRevision &+= 1
+            validateEnvNameDraft()
+        }
     }
-    var envValueDraft = ""
+    var envValueDraft = "" {
+        didSet { envDraftRevision &+= 1 }
+    }
     private(set) var envValidationMessage: String?
 
     // Inline Alias Editor Draft
     private(set) var editingAliasEntryID: String?
     var aliasNameDraft = "" {
-        didSet { validateAliasNameDraft() }
+        didSet {
+            aliasDraftRevision &+= 1
+            validateAliasNameDraft()
+        }
     }
-    var aliasValueDraft = ""
+    var aliasValueDraft = "" {
+        didSet { aliasDraftRevision &+= 1 }
+    }
     private(set) var aliasValidationMessage: String?
 
     // MARK: - Fence Diff Confirmation & Syntax Feedback
@@ -174,8 +189,11 @@ final class TerminalStore {
 
     private(set) var isLoading = false
     private(set) var isSavingShell = false
+    private(set) var isRefreshingInventory = false
     private(set) var syntaxValidationError: String?
+    private(set) var syntaxValidationErrorTarget: ShellSyntaxValidationTarget = .managedShellScript
     private(set) var syntaxValidationSucceededAt: Date?
+    private(set) var inventoryRefreshWarningMessage: String?
     private(set) var statusBannerMessage: String?
     private(set) var lastBackupURL: URL?
     private(set) var errorBannerMessage: String?
@@ -183,11 +201,9 @@ final class TerminalStore {
     // MARK: - Internal Handles
 
     @ObservationIgnored private weak var appState: AppState?
-    @ObservationIgnored private var eventBusTask: Task<Void, Never>?
-
-    deinit {
-        eventBusTask?.cancel()
-    }
+    @ObservationIgnored private let eventSubscription = AuxEventBusSubscription()
+    @ObservationIgnored private var envDraftRevision = 0
+    @ObservationIgnored private var aliasDraftRevision = 0
 
     // MARK: - Computed Properties
 
@@ -257,32 +273,20 @@ final class TerminalStore {
     func bind(to appState: AppState) async {
         let needsBind = self.appState !== appState
         self.appState = appState
-
-        if needsBind || eventBusTask == nil {
-            startListening(to: appState.eventBus)
+        eventSubscription.ensureStarted(on: appState.eventBus, force: needsBind) { [weak self] event in
+            guard let self else { return }
+            switch event {
+            case .shellConfigChanged, .brewInventoryChanged, .caskInventoryChanged, .vfoxInventoryChanged:
+                await self.refresh()
+            default:
+                break
+            }
         }
         await refresh()
     }
 
     func stopListening() {
-        eventBusTask?.cancel()
-        eventBusTask = nil
-    }
-
-    private func startListening(to eventBus: RackEventBus) {
-        eventBusTask?.cancel()
-        eventBusTask = Task { @MainActor [weak self] in
-            let stream = await eventBus.subscribe()
-            for await event in stream {
-                guard !Task.isCancelled, let self else { break }
-                switch event {
-                case .shellConfigChanged, .brewInventoryChanged, .caskInventoryChanged, .vfoxInventoryChanged:
-                    await self.refresh()
-                default:
-                    break
-                }
-            }
-        }
+        eventSubscription.stop()
     }
 
     // MARK: - Refresh
@@ -313,7 +317,28 @@ final class TerminalStore {
                 launchAliases: launchAliases
             )
             managedShellHasPendingChanges = preview.hasChanges
-            managedShellPreview = CredentialRedactor.redact(preview.proposedContent)
+            let maskedEntries = entries.map { entry in
+                let safeValue: String =
+                    if entry.kind == .env && Self.isSensitiveEnvVarName(entry.name) {
+                        "[REDACTED]"
+                    } else {
+                        CredentialRedactor.redact(entry.value)
+                    }
+                return ShellEntry(
+                    id: entry.id,
+                    kind: entry.kind,
+                    name: entry.name,
+                    value: safeValue,
+                    presetID: entry.presetID,
+                    enabled: entry.enabled,
+                    sortOrder: entry.sortOrder
+                )
+            }
+            let displayScript = try appState.shellConfigStore.renderManagedShellScript(
+                entries: maskedEntries,
+                launchAliases: launchAliases
+            )
+            managedShellPreview = CredentialRedactor.redact(displayScript)
         } catch {
             errorBannerMessage = error.localizedDescription()
             appState.errorCenter.present(error, context: "Inspect Terminal Configuration") { [weak self] in
@@ -337,12 +362,15 @@ final class TerminalStore {
                 case .remove:
                     try appState.shellConfigStore.previewManagedFenceRemoval()
                 }
-            let zshrcSnap = targetZshrcSnapshot
+            let zshrcURL = appState.paths.targetZshrcURL
+            let isSymlink = (try? zshrcURL.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == true
+            let resolvedTarget =
+                isSymlink ? zshrcURL.resolvingSymlinksInPath().standardizedFileURL.path : nil
             pendingFenceConfirmation = PendingFenceConfirmation(
                 kind: kind,
                 preview: preview,
-                symlinkPath: zshrcSnap?.isSymlink == true ? zshrcSnap?.filePath : nil,
-                symlinkTarget: zshrcSnap?.isSymlink == true ? (zshrcSnap?.symlinkTarget ?? "<unknown>") : nil
+                symlinkPath: isSymlink ? zshrcURL.path : nil,
+                symlinkTarget: resolvedTarget
             )
         } catch {
             errorBannerMessage = error.localizedDescription()
@@ -357,12 +385,17 @@ final class TerminalStore {
         syntaxValidationError = nil
         defer { isApplyingFence = false }
 
+        var activeSyntaxTarget: ShellSyntaxValidationTarget = .targetZshrc
         do {
             if pending.kind == .apply {
                 // Ensure `~/.config/cmdrack/shell.zsh` exists and passes `/bin/zsh -n` first.
+                activeSyntaxTarget = .managedShellScript
                 _ = try await appState.shellConfigStore.syncManagedShellFromStateStore()
+
+                activeSyntaxTarget = .targetZshrc
                 let result = try await appState.shellConfigStore.injectManagedFenceIntoZshrc(
-                    allowSymlinkTargetWrite: allowSymlinkTargetWrite
+                    allowSymlinkTargetWrite: allowSymlinkTargetWrite,
+                    expectedSymlinkTarget: pending.symlinkTarget
                 )
                 lastBackupURL = result.backupURL
                 statusBannerMessage = String(
@@ -371,8 +404,10 @@ final class TerminalStore {
                     table: "AuxViews"
                 )
             } else {
+                activeSyntaxTarget = .targetZshrc
                 let result = try await appState.shellConfigStore.removeManagedFenceFromZshrc(
-                    allowSymlinkTargetWrite: allowSymlinkTargetWrite
+                    allowSymlinkTargetWrite: allowSymlinkTargetWrite,
+                    expectedSymlinkTarget: pending.symlinkTarget
                 )
                 lastBackupURL = result.backupURL
                 statusBannerMessage = String(
@@ -388,14 +423,22 @@ final class TerminalStore {
         } catch {
             switch error {
             case let .configSymlinkDetected(path, target):
+                allowSymlinkTargetWrite = false
+                let refreshedPreview: TextChangePreview =
+                    switch pending.kind {
+                    case .apply:
+                        (try? appState.shellConfigStore.previewManagedFenceInjection()) ?? pending.preview
+                    case .remove:
+                        (try? appState.shellConfigStore.previewManagedFenceRemoval()) ?? pending.preview
+                    }
                 pendingFenceConfirmation = PendingFenceConfirmation(
                     kind: pending.kind,
-                    preview: pending.preview,
+                    preview: refreshedPreview,
                     symlinkPath: path,
                     symlinkTarget: target
                 )
-                allowSymlinkTargetWrite = false
             case let .shellSyntaxInvalid(stderr):
+                syntaxValidationErrorTarget = activeSyntaxTarget
                 syntaxValidationError = stderr
                 errorBannerMessage = error.localizedDescription()
             default:
@@ -407,7 +450,7 @@ final class TerminalStore {
 
     func copyManagedFencedBlock() {
         lastBackupURL = nil
-        copyToPasteboard(ShellConfigStore.managedFencedBlock + "\n")
+        AuxPasteboard.copy(ShellConfigStore.managedFencedBlock + "\n")
         statusBannerMessage = String(
             localized: "terminal.status.fence_copied",
             defaultValue: "Copied the 4-line CmdRack fenced block to the clipboard.",
@@ -424,7 +467,7 @@ final class TerminalStore {
         case .managedShell:
             text = managedShellPreview
         }
-        copyToPasteboard(text)
+        AuxPasteboard.copy(text)
         statusBannerMessage = String(
             localized: "terminal.status.preview_copied",
             defaultValue: "Copied preview text to the clipboard.",
@@ -569,22 +612,23 @@ final class TerminalStore {
                 }
 
                 let refreshFailures = await recorder.inventoryRefreshFailures
+                await self.refresh()
                 if !refreshFailures.isEmpty {
                     let tokens = refreshFailures.map(\.token).joined(separator: ", ")
-                    self.errorBannerMessage = String(
+                    self.inventoryRefreshWarningMessage = String(
                         localized: "terminal.status.preset_inventory_refresh_warning",
                         defaultValue:
-                            "Installed \(tokens), but refreshing Homebrew inventory failed. Press Refresh to update installed badges.",
+                            "Installed \(tokens), but refreshing Homebrew inventory failed. Refresh Homebrew inventory to update installed badges.",
                         table: "AuxViews"
                     )
                 } else {
+                    self.inventoryRefreshWarningMessage = nil
                     self.statusBannerMessage = String(
                         localized: "terminal.status.preset_installed",
                         defaultValue: "Installed \(pending.preset.displayName) via Homebrew and synced shell.zsh.",
                         table: "AuxViews"
                     )
                 }
-                await self.refresh()
             } catch {
                 if await recorder.wasCancelled {
                     self.statusBannerMessage = String(
@@ -599,6 +643,43 @@ final class TerminalStore {
                 appState.errorCenter.present(error, context: "Install Terminal Preset")
             }
         }
+    }
+
+    func retryInventoryRefreshOnly() async {
+        guard let appState, !isRefreshingInventory else { return }
+        guard !appState.hasActiveWriteTask else {
+            let busyTask =
+                appState.activeTask?.title ?? appState.activePlanExecution?.currentStepDescription ?? "Active task"
+            appState.errorCenter.present(
+                .engineBusy(engine: EngineKind.brew.rawValue, activeTask: busyTask),
+                context: "Refresh Homebrew Inventory"
+            )
+            return
+        }
+
+        isRefreshingInventory = true
+        errorBannerMessage = nil
+        defer { isRefreshingInventory = false }
+
+        do {
+            _ = try await appState.brewService.refreshInstalledInventory()
+            inventoryRefreshWarningMessage = nil
+            statusBannerMessage = String(
+                localized: "terminal.status.inventory_refreshed",
+                defaultValue: "Refreshed Homebrew installed inventory.",
+                table: "AuxViews"
+            )
+            await refresh()
+        } catch {
+            inventoryRefreshWarningMessage = error.localizedDescription()
+            appState.errorCenter.present(error, context: "Refresh Homebrew Inventory") { [weak self] in
+                await self?.retryInventoryRefreshOnly()
+            }
+        }
+    }
+
+    func dismissInventoryRefreshWarning() {
+        inventoryRefreshWarningMessage = nil
     }
 
     func togglePresetInitEntry(for preset: ShellToolPreset, enabled: Bool) async {
@@ -638,6 +719,7 @@ final class TerminalStore {
     // MARK: - Environment Variable Editor
 
     func beginNewEnvEntry() {
+        envDraftRevision &+= 1
         editingEnvEntryID = nil
         envNameDraft = ""
         envValueDraft = ""
@@ -645,6 +727,7 @@ final class TerminalStore {
     }
 
     func beginEditingEnvEntry(_ entry: ShellEntry) {
+        envDraftRevision &+= 1
         editingEnvEntryID = entry.id
         envNameDraft = entry.name
         envValueDraft = entry.value
@@ -691,7 +774,7 @@ final class TerminalStore {
     }
 
     func saveEnvDraft() async {
-        guard let appState else { return }
+        guard let appState, !isSavingShell else { return }
         validateEnvNameDraft()
         let trimmedName = envNameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedName.isEmpty, envValidationMessage == nil else {
@@ -705,6 +788,7 @@ final class TerminalStore {
             return
         }
 
+        let savedRevision = envDraftRevision
         let existing = editingEnvEntryID.flatMap { id in shellEntries.first(where: { $0.id == id }) }
         let entry = ShellEntry(
             id: existing?.id ?? UUID().uuidString,
@@ -726,7 +810,7 @@ final class TerminalStore {
                 table: "AuxViews"
             )
         )
-        if succeeded {
+        if succeeded && envDraftRevision == savedRevision {
             beginNewEnvEntry()
         }
     }
@@ -734,6 +818,7 @@ final class TerminalStore {
     // MARK: - Alias Editor
 
     func beginNewAliasEntry() {
+        aliasDraftRevision &+= 1
         editingAliasEntryID = nil
         aliasNameDraft = ""
         aliasValueDraft = ""
@@ -741,6 +826,7 @@ final class TerminalStore {
     }
 
     func beginEditingAliasEntry(_ entry: ShellEntry) {
+        aliasDraftRevision &+= 1
         editingAliasEntryID = entry.id
         aliasNameDraft = entry.name
         aliasValueDraft = entry.value
@@ -776,7 +862,7 @@ final class TerminalStore {
     }
 
     func saveAliasDraft() async {
-        guard let appState else { return }
+        guard let appState, !isSavingShell else { return }
         validateAliasNameDraft()
         let trimmedName = aliasNameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedValue = aliasValueDraft.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -792,6 +878,7 @@ final class TerminalStore {
             return
         }
 
+        let savedRevision = aliasDraftRevision
         let existing = editingAliasEntryID.flatMap { id in shellEntries.first(where: { $0.id == id }) }
         let entry = ShellEntry(
             id: existing?.id ?? UUID().uuidString,
@@ -813,7 +900,7 @@ final class TerminalStore {
                 table: "AuxViews"
             )
         )
-        if succeeded {
+        if succeeded && aliasDraftRevision == savedRevision {
             beginNewAliasEntry()
         }
     }
@@ -844,14 +931,8 @@ final class TerminalStore {
     }
 
     func deleteEntry(_ entry: ShellEntry) async {
-        guard let appState else { return }
-        if editingEnvEntryID == entry.id {
-            beginNewEnvEntry()
-        }
-        if editingAliasEntryID == entry.id {
-            beginNewAliasEntry()
-        }
-        await commitShellEntryMutation(
+        guard let appState, !isSavingShell else { return }
+        let succeeded = await commitShellEntryMutation(
             nil,
             deleteID: entry.id,
             appState: appState,
@@ -861,6 +942,14 @@ final class TerminalStore {
                 table: "AuxViews"
             )
         )
+        if succeeded {
+            if editingEnvEntryID == entry.id {
+                beginNewEnvEntry()
+            }
+            if editingAliasEntryID == entry.id {
+                beginNewAliasEntry()
+            }
+        }
     }
 
     func syncManagedShellNow() async {
@@ -905,10 +994,50 @@ final class TerminalStore {
         }
     }
 
+    // MARK: - Display Redaction Helpers
+
+    private static let sensitiveEnvVarExactNames: Set<String> = [
+        "HOMEBREW_GITHUB_API_TOKEN",
+        "HOMEBREW_DOCKER_REGISTRY_TOKEN",
+        "HOMEBREW_GITHUB_PACKAGES_TOKEN",
+        "GITHUB_TOKEN",
+    ]
+
+    private static let sensitiveEnvVarSuffixes: [String] = [
+        "_TOKEN",
+        "_SECRET",
+        "_PASSWORD",
+        "_PASSWD",
+        "_API_KEY",
+        "_PRIVATE_KEY",
+        "_ACCESS_KEY",
+        "_AUTH_KEY",
+    ]
+
+    static func isSensitiveEnvVarName(_ name: String) -> Bool {
+        let upper = name.uppercased()
+        if sensitiveEnvVarExactNames.contains(upper) {
+            return true
+        }
+        return sensitiveEnvVarSuffixes.contains { upper.hasSuffix($0) }
+    }
+
+    /// Masks sensitive environment variable values BEFORE POSIX single-quoting so values containing
+    /// apostrophes (`'`) can never break downstream single-quote redaction regexes.
+    static func formatDisplayLine(for entry: ShellEntry, prefix: String) -> String {
+        if entry.kind == .env && isSensitiveEnvVarName(entry.name) {
+            return "\(prefix)\(entry.name)='[REDACTED]'"
+        }
+        let safeValue = CredentialRedactor.redact(entry.value)
+        return CredentialRedactor.redact(
+            "\(prefix)\(entry.name)=\(ShellConfigStore.posixSingleQuoted(safeValue))"
+        )
+    }
+
     // MARK: - Private Atomic Write & Validation Helpers
 
-    /// Validates and writes `shell.zsh` (including `/bin/zsh -n` static check) BEFORE mutating `state.db`.
-    /// On syntax error, both existing `shell.zsh` on disk and `state.db` remain completely untouched.
+    /// Delegates validation (`/bin/zsh -n`), atomic `shell.zsh` write, `state.db` commit, and rollback
+    /// to `ShellConfigStore.applyManagedShellEntryMutation` inside its per-path FIFO serializer.
     @discardableResult
     private func commitShellEntryMutation(
         _ upsertEntry: ShellEntry?,
@@ -916,38 +1045,17 @@ final class TerminalStore {
         appState: AppState,
         successMessage: String
     ) async -> Bool {
+        guard !isSavingShell else { return false }
         isSavingShell = true
         errorBannerMessage = nil
         syntaxValidationError = nil
         defer { isSavingShell = false }
 
         do {
-            var proposedEntries = try appState.stateStore.listShellEntries(enabledOnly: false)
-            if let deleteID {
-                proposedEntries.removeAll { $0.id == deleteID }
-            }
-            if let upsertEntry {
-                if let existingIndex = proposedEntries.firstIndex(where: { $0.id == upsertEntry.id }) {
-                    proposedEntries[existingIndex] = upsertEntry
-                } else {
-                    proposedEntries.append(upsertEntry)
-                }
-            }
-
-            let launchAliases = try appState.stateStore.listLaunchAliases(enabledOnly: true)
-            let writeResult = try await appState.shellConfigStore.writeManagedShellScript(
-                entries: proposedEntries,
-                launchAliases: launchAliases
+            let writeResult = try await appState.shellConfigStore.applyManagedShellEntryMutation(
+                upsert: upsertEntry,
+                deleteID: deleteID
             )
-
-            // Only commit state.db after `/bin/zsh -n` and atomic write succeeded.
-            if let deleteID {
-                try appState.stateStore.deleteShellEntry(id: deleteID)
-            }
-            if let upsertEntry {
-                try appState.stateStore.upsertShellEntry(upsertEntry)
-            }
-
             lastBackupURL = writeResult.backupURL
             syntaxValidationSucceededAt = Date()
             statusBannerMessage = successMessage
@@ -962,6 +1070,7 @@ final class TerminalStore {
     private func handleShellWriteError(_ error: RackError, appState: AppState) {
         switch error {
         case let .shellSyntaxInvalid(stderr):
+            syntaxValidationErrorTarget = .managedShellScript
             syntaxValidationError = stderr
         case .invalidEnvVarName, .forbiddenEnvVarOverwrite:
             envValidationMessage = error.localizedDescription()
@@ -1040,11 +1149,5 @@ final class TerminalStore {
         } catch {
             throw .ioError(path: starshipConfigURL.path, detail: error.localizedDescription)
         }
-    }
-
-    private func copyToPasteboard(_ text: String) {
-        let pasteboard = NSPasteboard.general
-        pasteboard.clearContents()
-        pasteboard.setString(text, forType: .string)
     }
 }

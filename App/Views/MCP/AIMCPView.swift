@@ -14,14 +14,42 @@ struct AIMCPView: View {
             Divider()
 
             if let errorMessage = store.errorBannerMessage {
-                errorBanner(message: errorMessage)
+                AuxErrorBanner(message: errorMessage) {
+                    Task { await store.refresh() }
+                }
             }
             if let statusMessage = store.statusBannerMessage {
-                statusBanner(message: statusMessage)
+                AuxStatusBanner(
+                    message: statusMessage,
+                    actionTitle: store.lastExportedSkillURL == nil
+                        ? nil
+                        : String(
+                            localized: "aux.common.reveal_in_finder",
+                            defaultValue: "Reveal in Finder",
+                            table: "AuxViews"
+                        ),
+                    onAction: store.lastExportedSkillURL.map { exportedURL in
+                        {
+                            store.revealPathOrDirectoryInFinder(
+                                fileURL: exportedURL,
+                                directoryURL: exportedURL.deletingLastPathComponent()
+                            )
+                        }
+                    },
+                    onDismiss: {
+                        store.dismissStatusBanner()
+                    }
+                )
             }
 
             if store.isLoading && store.clientSnippets.isEmpty {
-                loadingState
+                AuxLoadingStateView(
+                    message: String(
+                        localized: "mcp.loading",
+                        defaultValue: "Auditing app install location, AI client configs, and MCP logs…",
+                        table: "AuxViews"
+                    )
+                )
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 18) {
@@ -91,17 +119,15 @@ struct AIMCPView: View {
                     Button {
                         store.exportSkillMarkdownWithSavePanel()
                     } label: {
-                        Label(
+                        AuxTouchLabel(
                             String(
                                 localized: "mcp.action.export_skill",
                                 defaultValue: "Export SKILL.md…",
                                 table: "AuxViews"
                             ),
-                            systemImage: "square.and.arrow.up"
+                            systemImage: "square.and.arrow.up",
+                            horizontalPadding: 12
                         )
-                        .frame(minHeight: 36)
-                        .padding(.horizontal, 12)
-                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.borderedProminent)
                     .accessibilityIdentifier("cmdrack.mcp.exportSkill")
@@ -109,16 +135,14 @@ struct AIMCPView: View {
                     Button {
                         Task { await store.refresh() }
                     } label: {
-                        Label(
+                        AuxTouchLabel(
                             String(localized: "mcp.action.reaudit", defaultValue: "Re-Audit", table: "AuxViews"),
-                            systemImage: "arrow.clockwise"
+                            systemImage: "arrow.clockwise",
+                            horizontalPadding: 10
                         )
-                        .frame(minHeight: 36)
-                        .padding(.horizontal, 10)
-                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .modifier(AIMCPChromePill(reduceTransparency: reduceTransparency))
+                    .auxChromePill(reduceTransparency: reduceTransparency)
                     .disabled(store.isLoading)
                 }
             }
@@ -197,88 +221,6 @@ struct AIMCPView: View {
         }
     }
 
-    private func errorBanner(message: String) -> some View {
-        HStack(spacing: 10) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .foregroundStyle(.red)
-            Text(message)
-                .font(.callout)
-                .lineLimit(2)
-            Spacer()
-            Button {
-                Task { await store.refresh() }
-            } label: {
-                Text(String(localized: "aux.common.retry", defaultValue: "Retry", table: "AuxViews"))
-                    .frame(minHeight: 36)
-                    .padding(.horizontal, 8)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.bordered)
-        }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 8)
-        .background(.red.opacity(0.1))
-    }
-
-    private func statusBanner(message: String) -> some View {
-        HStack(spacing: 10) {
-            Image(systemName: "checkmark.circle.fill")
-                .foregroundStyle(.green)
-            Text(message)
-                .font(.callout)
-                .lineLimit(2)
-            Spacer()
-            if let exportedURL = store.lastExportedSkillURL {
-                Button {
-                    store.revealPathOrDirectoryInFinder(
-                        fileURL: exportedURL,
-                        directoryURL: exportedURL.deletingLastPathComponent()
-                    )
-                } label: {
-                    Text(
-                        String(
-                            localized: "aux.common.reveal_in_finder",
-                            defaultValue: "Reveal in Finder",
-                            table: "AuxViews"
-                        )
-                    )
-                    .frame(minHeight: 36)
-                    .padding(.horizontal, 8)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.bordered)
-            }
-            Button {
-                store.dismissStatusBanner()
-            } label: {
-                Image(systemName: "xmark")
-                    .frame(width: 36, height: 36)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(String(localized: "aux.common.dismiss", defaultValue: "Dismiss", table: "AuxViews"))
-        }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 6)
-        .background(.green.opacity(0.1))
-    }
-
-    private var loadingState: some View {
-        VStack(spacing: 12) {
-            ProgressView()
-            Text(
-                String(
-                    localized: "mcp.loading",
-                    defaultValue: "Auditing app install location, AI client configs, and MCP logs…",
-                    table: "AuxViews"
-                )
-            )
-            .font(.callout)
-            .foregroundStyle(.secondary)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-
     // MARK: - Section 1: App Install Location Health & Registered Client Audit
 
     private var installHealthAndAuditCard: some View {
@@ -351,7 +293,7 @@ struct AIMCPView: View {
                     Button {
                         store.openApplicationsFolder()
                     } label: {
-                        Label(
+                        AuxTouchLabel(
                             String(
                                 localized: "mcp.health.open_applications",
                                 defaultValue: "Open /Applications",
@@ -359,9 +301,6 @@ struct AIMCPView: View {
                             ),
                             systemImage: "folder"
                         )
-                        .frame(minHeight: 36)
-                        .padding(.horizontal, 8)
-                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.bordered)
                 }
@@ -405,8 +344,7 @@ struct AIMCPView: View {
                 }
             }
         }
-        .padding(16)
-        .background(.quaternary.opacity(0.24), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .auxSectionCard()
     }
 
     private func clientAuditRow(_ entry: RegisteredClientAuditEntry) -> some View {
@@ -613,7 +551,7 @@ struct AIMCPView: View {
                     Button {
                         store.copySkillMarkdown()
                     } label: {
-                        Label(
+                        AuxTouchLabel(
                             String(
                                 localized: "mcp.skill.copy",
                                 defaultValue: "Copy SKILL.md",
@@ -621,16 +559,13 @@ struct AIMCPView: View {
                             ),
                             systemImage: "doc.on.doc"
                         )
-                        .frame(minHeight: 36)
-                        .padding(.horizontal, 8)
-                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.bordered)
 
                     Button {
                         store.exportSkillMarkdownWithSavePanel()
                     } label: {
-                        Label(
+                        AuxTouchLabel(
                             String(
                                 localized: "mcp.skill.export",
                                 defaultValue: "Export…",
@@ -638,9 +573,6 @@ struct AIMCPView: View {
                             ),
                             systemImage: "square.and.arrow.up"
                         )
-                        .frame(minHeight: 36)
-                        .padding(.horizontal, 8)
-                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.bordered)
                 }
@@ -652,19 +584,10 @@ struct AIMCPView: View {
                         .padding(10)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .frame(height: 155)
-                .background(
-                    Color(nsColor: .textBackgroundColor),
-                    in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-                )
-                .overlay {
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .strokeBorder(.separator, lineWidth: 0.75)
-                }
+                .auxCodeContainer(height: 155)
             }
         }
-        .padding(16)
-        .background(.quaternary.opacity(0.24), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .auxSectionCard()
     }
 
     private var symlinkDescriptionText: String {
@@ -918,7 +841,7 @@ struct AIMCPView: View {
                                 directoryURL: snippet.suggestedConfigDirectoryURL
                             )
                         } label: {
-                            Label(
+                            AuxTouchLabel(
                                 String(
                                     localized: "aux.common.reveal_in_finder",
                                     defaultValue: "Reveal in Finder",
@@ -926,9 +849,6 @@ struct AIMCPView: View {
                                 ),
                                 systemImage: "folder"
                             )
-                            .frame(minHeight: 36)
-                            .padding(.horizontal, 8)
-                            .contentShape(Rectangle())
                         }
                         .buttonStyle(.bordered)
                     }
@@ -940,20 +860,11 @@ struct AIMCPView: View {
                             .padding(10)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    .frame(height: 112)
-                    .background(
-                        Color(nsColor: .textBackgroundColor),
-                        in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    )
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .strokeBorder(.separator, lineWidth: 0.75)
-                    }
+                    .auxCodeContainer(height: 112)
                 }
             }
         }
-        .padding(16)
-        .background(.quaternary.opacity(0.24), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .auxSectionCard()
     }
 
     private func formatBadgeLabel(for format: AIClientSnippetFormat) -> String {
@@ -1052,8 +963,7 @@ struct AIMCPView: View {
                 }
             }
         }
-        .padding(16)
-        .background(.quaternary.opacity(0.24), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .auxSectionCard()
     }
 
     // MARK: - Section 5: mcp.jsonl Sanitized Audit Log Viewer
@@ -1110,26 +1020,20 @@ struct AIMCPView: View {
                 Button {
                     store.refreshAuditLogOnly()
                 } label: {
-                    Label(
+                    AuxTouchLabel(
                         String(localized: "mcp.audit.refresh", defaultValue: "Refresh Log", table: "AuxViews"),
                         systemImage: "arrow.clockwise"
                     )
-                    .frame(minHeight: 36)
-                    .padding(.horizontal, 8)
-                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.bordered)
 
                 Button {
                     store.copyAuditLogSummary()
                 } label: {
-                    Label(
+                    AuxTouchLabel(
                         String(localized: "mcp.audit.copy_log", defaultValue: "Copy Log", table: "AuxViews"),
                         systemImage: "doc.on.doc"
                     )
-                    .frame(minHeight: 36)
-                    .padding(.horizontal, 8)
-                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.bordered)
                 .disabled(store.filteredAuditLogEntries.isEmpty)
@@ -1137,7 +1041,7 @@ struct AIMCPView: View {
                 Button {
                     store.revealMCPLogInFinder()
                 } label: {
-                    Label(
+                    AuxTouchLabel(
                         String(
                             localized: "aux.common.reveal_in_finder",
                             defaultValue: "Reveal in Finder",
@@ -1145,11 +1049,15 @@ struct AIMCPView: View {
                         ),
                         systemImage: "folder"
                     )
-                    .frame(minHeight: 36)
-                    .padding(.horizontal, 8)
-                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.bordered)
+            }
+
+            if let auditError = store.auditLogErrorMessage {
+                AuxErrorBanner(message: auditError) {
+                    store.refreshAuditLogOnly()
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
             }
 
             if store.filteredAuditLogEntries.isEmpty {
@@ -1178,8 +1086,7 @@ struct AIMCPView: View {
                 }
             }
         }
-        .padding(16)
-        .background(.quaternary.opacity(0.24), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .auxSectionCard()
     }
 
     private func auditEntryRow(_ entry: MCPLogEntry) -> some View {
@@ -1333,7 +1240,7 @@ private struct ClaudeDesktopConfigSheet: View {
 
                     ScrollView([.vertical, .horizontal]) {
                         if change.hasChanges {
-                            MCPDiffCodeView(diffText: change.unifiedDiff)
+                            AuxUnifiedDiffCodeView(diffText: change.unifiedDiff)
                         } else {
                             Text(
                                 String(
@@ -1347,15 +1254,7 @@ private struct ClaudeDesktopConfigSheet: View {
                             .padding(10)
                         }
                     }
-                    .frame(height: 220)
-                    .background(
-                        Color(nsColor: .textBackgroundColor),
-                        in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    )
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .strokeBorder(.separator, lineWidth: 0.75)
-                    }
+                    .auxCodeContainer(height: 220)
                 }
 
             case let .degradedToSnippet(reason, snippet, configURL):
@@ -1375,31 +1274,21 @@ private struct ClaudeDesktopConfigSheet: View {
                             .padding(10)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    .frame(height: 160)
-                    .background(
-                        Color(nsColor: .textBackgroundColor),
-                        in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    )
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .strokeBorder(.separator, lineWidth: 0.75)
-                    }
+                    .auxCodeContainer(height: 160)
 
                     HStack(spacing: 10) {
                         Button {
                             store.copySnippet(snippet.snippet, clientName: "Claude Desktop")
                         } label: {
-                            Label(
+                            AuxTouchLabel(
                                 String(
                                     localized: "mcp.snippets.copy_snippet",
                                     defaultValue: "Copy Snippet",
                                     table: "AuxViews"
                                 ),
-                                systemImage: "doc.on.doc"
+                                systemImage: "doc.on.doc",
+                                horizontalPadding: 10
                             )
-                            .frame(minHeight: 36)
-                            .padding(.horizontal, 10)
-                            .contentShape(Rectangle())
                         }
                         .buttonStyle(.borderedProminent)
 
@@ -1409,17 +1298,15 @@ private struct ClaudeDesktopConfigSheet: View {
                                 directoryURL: configURL.deletingLastPathComponent()
                             )
                         } label: {
-                            Label(
+                            AuxTouchLabel(
                                 String(
                                     localized: "aux.common.reveal_in_finder",
                                     defaultValue: "Reveal in Finder",
                                     table: "AuxViews"
                                 ),
-                                systemImage: "folder"
+                                systemImage: "folder",
+                                horizontalPadding: 10
                             )
-                            .frame(minHeight: 36)
-                            .padding(.horizontal, 10)
-                            .contentShape(Rectangle())
                         }
                         .buttonStyle(.bordered)
                     }
@@ -1511,67 +1398,6 @@ private struct ClaudeDesktopConfigSheet: View {
                     "Automatic merge was skipped because the existing mcpServers field is not a JSON object.",
                 table: "AuxViews"
             )
-        }
-    }
-}
-
-// MARK: - Unified Diff Renderer & Chrome Pill
-
-private struct MCPDiffCodeView: View {
-    let diffText: String
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            ForEach(Array(diffText.components(separatedBy: "\n").enumerated()), id: \.offset) { _, line in
-                Text(line.isEmpty ? " " : line)
-                    .font(.caption.monospaced())
-                    .foregroundStyle(color(for: line))
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 8)
-                    .background(background(for: line))
-            }
-        }
-        .padding(.vertical, 6)
-        .textSelection(.enabled)
-    }
-
-    private func color(for line: String) -> Color {
-        if line.hasPrefix("+") && !line.hasPrefix("+++") {
-            return .green
-        }
-        if line.hasPrefix("-") && !line.hasPrefix("---") {
-            return .red
-        }
-        if line.hasPrefix("@@") {
-            return .accentColor
-        }
-        return .primary
-    }
-
-    private func background(for line: String) -> Color {
-        if line.hasPrefix("+") && !line.hasPrefix("+++") {
-            return .green.opacity(0.1)
-        }
-        if line.hasPrefix("-") && !line.hasPrefix("---") {
-            return .red.opacity(0.1)
-        }
-        return .clear
-    }
-}
-
-private struct AIMCPChromePill: ViewModifier {
-    let reduceTransparency: Bool
-
-    func body(content: Content) -> some View {
-        if reduceTransparency {
-            content
-                .background(
-                    Color(nsColor: .controlBackgroundColor),
-                    in: RoundedRectangle(cornerRadius: 10, style: .continuous)
-                )
-        } else {
-            content
-                .glassEffect(.regular.interactive(), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         }
     }
 }
