@@ -111,6 +111,7 @@ final class OnboardingCoordinator {
 
     // MARK: - Dependencies
 
+    @ObservationIgnored private let paths: AppPaths
     @ObservationIgnored private let environmentProbeService: EnvironmentProbeService
     @ObservationIgnored private let proxySyncService: ProxySyncService
     @ObservationIgnored private let brewService: BrewService
@@ -124,11 +125,16 @@ final class OnboardingCoordinator {
     @ObservationIgnored private let logger: DiagnosticsLogger
     @ObservationIgnored private let onComplete: @MainActor () -> Void
     @ObservationIgnored private let onExpandTerminalDrawer: @MainActor () -> Void
+    @ObservationIgnored private let canStartMutation: @MainActor () -> Bool
+    @ObservationIgnored private let onMutationStateChanged: @MainActor (Bool) -> Void
 
     @ObservationIgnored private var pollTask: Task<Void, Never>?
-    @ObservationIgnored private var downloadedInstallerURL: URL?
+    @ObservationIgnored private var downloadedInstallerArtifacts: [URL] = []
+    @ObservationIgnored private var presentationGeneration: UInt64 = 0
+    @ObservationIgnored private var isSessionActive = false
 
     init(
+        paths: AppPaths,
         environmentProbeService: EnvironmentProbeService,
         proxySyncService: ProxySyncService,
         brewService: BrewService,
@@ -141,8 +147,11 @@ final class OnboardingCoordinator {
         errorCenter: ErrorCenter,
         logger: DiagnosticsLogger = DiagnosticsLogger(processRole: .gui, category: "onboarding"),
         onComplete: @escaping @MainActor () -> Void,
-        onExpandTerminalDrawer: @escaping @MainActor () -> Void
+        onExpandTerminalDrawer: @escaping @MainActor () -> Void,
+        canStartMutation: @escaping @MainActor () -> Bool = { true },
+        onMutationStateChanged: @escaping @MainActor (Bool) -> Void = { _ in }
     ) {
+        self.paths = paths
         self.environmentProbeService = environmentProbeService
         self.proxySyncService = proxySyncService
         self.brewService = brewService
@@ -156,6 +165,8 @@ final class OnboardingCoordinator {
         self.logger = logger
         self.onComplete = onComplete
         self.onExpandTerminalDrawer = onExpandTerminalDrawer
+        self.canStartMutation = canStartMutation
+        self.onMutationStateChanged = onMutationStateChanged
     }
 
     // MARK: - Computed Readiness
@@ -245,11 +256,20 @@ final class OnboardingCoordinator {
     }
 
     func prepareForPresentation() async {
+        presentationGeneration &+= 1
+        isSessionActive = true
         stopPolling()
         stageNotice = nil
         stageErrorMessage = nil
         await loadProxySnapshot()
         await probeAll(advanceToFirstIncomplete: true)
+    }
+
+    func handleSheetDismissed() {
+        isSessionActive = false
+        presentationGeneration &+= 1
+        stopPolling()
+        cleanupDownloadedInstallers()
     }
 
     func stopPolling() {
@@ -274,7 +294,7 @@ final class OnboardingCoordinator {
         }
 
         if report.homebrew.isReady {
-            cleanupDownloadedInstaller()
+            cleanupDownloadedInstallers()
         }
 
         if advanceToFirstIncomplete {
@@ -322,16 +342,20 @@ final class OnboardingCoordinator {
     }
 
     func skipOnboarding() {
+        isSessionActive = false
+        presentationGeneration &+= 1
         stopPolling()
-        cleanupDownloadedInstaller()
+        cleanupDownloadedInstallers()
         try? stateStore.setOnboardingCompleted(true)
         logger.notice("User skipped onboarding into read-only/diagnostic mode.")
         onComplete()
     }
 
     func finishOnboarding() {
+        isSessionActive = false
+        presentationGeneration &+= 1
         stopPolling()
-        cleanupDownloadedInstaller()
+        cleanupDownloadedInstallers()
         try? stateStore.setOnboardingCompleted(true)
         logger.info("Onboarding completed successfully.")
         onComplete()
@@ -395,7 +419,7 @@ final class OnboardingCoordinator {
         }
 
         do {
-            let syncVfox = probeReport?.vfox.isInstalled == true
+            let syncVfox = FileManager.default.isExecutableFile(atPath: paths.vfoxExecutableURL.path)
             _ = try await proxySyncService.apply(config, syncVfox: syncVfox)
             let networkResult = await environmentProbeService.probeNetwork(proxyConfig: config)
             await probeAll(advanceToFirstIncomplete: false)
@@ -477,11 +501,13 @@ final class OnboardingCoordinator {
     // MARK: - Stage 3: Homebrew .pkg Verification & Native Installer.app Handoff
 
     func downloadVerifyAndOpenHomebrewInstaller() async {
+        let generation = presentationGeneration
         isPerformingAction = true
         stageErrorMessage = nil
         stageNotice = nil
         downloadProgress = 0
         verifiedInstaller = nil
+        cleanupDownloadedInstallers()
         defer { isPerformingAction = false }
 
         do {
@@ -499,8 +525,14 @@ final class OnboardingCoordinator {
                 }
             )
 
+            trackDownloadedInstaller(fileURL: verified.fileURL)
+
+            guard isSessionActive, presentationGeneration == generation else {
+                cleanupDownloadedInstallers()
+                return
+            }
+
             verifiedInstaller = verified
-            downloadedInstallerURL = verified.fileURL
             downloadProgress = 1.0
 
             let opened = NSWorkspace.shared.open(verified.fileURL)
@@ -519,6 +551,10 @@ final class OnboardingCoordinator {
             }
         } catch {
             downloadProgress = nil
+            guard isSessionActive, presentationGeneration == generation else {
+                cleanupDownloadedInstallers()
+                return
+            }
             stageErrorMessage = error.localizedDescription()
             errorCenter.present(error, context: "Homebrew Installer Verification")
         }
@@ -596,7 +632,7 @@ final class OnboardingCoordinator {
                 }
                 if brewResult.isReady {
                     self.isPollingHomebrew = false
-                    self.cleanupDownloadedInstaller()
+                    self.cleanupDownloadedInstallers()
                     self.stageNotice = String(
                         localized: "onboarding.homebrew.ready",
                         defaultValue: "Homebrew is installed and writable."
@@ -605,26 +641,51 @@ final class OnboardingCoordinator {
                 }
                 if brewResult.status == .prefixNotWritable {
                     self.isPollingHomebrew = false
-                    self.cleanupDownloadedInstaller()
+                    self.cleanupDownloadedInstallers()
                     return
                 }
             }
         }
     }
 
-    private func cleanupDownloadedInstaller() {
-        guard let url = downloadedInstallerURL else { return }
-        downloadedInstallerURL = nil
-        try? FileManager.default.removeItem(at: url)
+    private func trackDownloadedInstaller(fileURL: URL) {
+        let parentDir = fileURL.deletingLastPathComponent()
+        let downloadsRoot = paths.downloadsDirURL.standardizedFileURL.path
+        let artifactURL =
+            parentDir.deletingLastPathComponent().standardizedFileURL.path == downloadsRoot
+            ? parentDir
+            : fileURL
+        if !downloadedInstallerArtifacts.contains(artifactURL) {
+            downloadedInstallerArtifacts.append(artifactURL)
+        }
+    }
+
+    private func cleanupDownloadedInstallers() {
+        let artifacts = downloadedInstallerArtifacts
+        downloadedInstallerArtifacts.removeAll()
+        for url in artifacts {
+            try? FileManager.default.removeItem(at: url)
+        }
     }
 
     // MARK: - Stage 4: vfox Installation via Interactive PTY
 
     func installVfoxViaHomebrew() async {
+        guard canStartMutation() else {
+            let busyError = RackError.engineBusy(engine: "cmdrack", activeTask: "Managed data maintenance")
+            stageErrorMessage = busyError.localizedDescription()
+            errorCenter.present(busyError, context: "Onboarding vfox Install")
+            return
+        }
+
         isPerformingAction = true
+        onMutationStateChanged(true)
         stageErrorMessage = nil
         stageNotice = nil
-        defer { isPerformingAction = false }
+        defer {
+            isPerformingAction = false
+            onMutationStateChanged(false)
+        }
 
         onExpandTerminalDrawer()
         do {
@@ -670,10 +731,21 @@ final class OnboardingCoordinator {
     // MARK: - Stage 5: Recommended Defaults & Zsh Managed Fence
 
     func applyShellAndRecommendedDefaults() async {
+        guard canStartMutation() else {
+            let busyError = RackError.engineBusy(engine: "cmdrack", activeTask: "Managed data maintenance")
+            stageErrorMessage = busyError.localizedDescription()
+            errorCenter.present(busyError, context: "Onboarding Zsh Setup")
+            return
+        }
+
         isPerformingAction = true
+        onMutationStateChanged(true)
         stageErrorMessage = nil
         stageNotice = nil
-        defer { isPerformingAction = false }
+        defer {
+            isPerformingAction = false
+            onMutationStateChanged(false)
+        }
 
         do {
             if applyRecommendedEngineDefaults {
@@ -688,11 +760,7 @@ final class OnboardingCoordinator {
             }
 
             if injectZshManagedFence {
-                let existingEntries = (try? stateStore.listShellEntries(enabledOnly: true)) ?? []
-                let existingAliases = (try? stateStore.listLaunchAliases(enabledOnly: true)) ?? []
-                _ = try await shellConfigStore.writeManagedShellScript(
-                    entries: existingEntries,
-                    launchAliases: existingAliases,
+                _ = try await shellConfigStore.syncManagedShellFromStateStore(
                     includeBrewShellenv: true,
                     includeVfoxActivate: true
                 )
@@ -701,12 +769,28 @@ final class OnboardingCoordinator {
                 )
             }
 
-            didApplyShellSetup = true
             refreshShellSnapshot()
-            stageNotice = String(
-                localized: "onboarding.shell.applied",
-                defaultValue: "Shell initialization and recommended defaults applied safely."
-            )
+            if injectZshManagedFence, shellScanResult?.initOrderStatus == .outOfOrder {
+                didApplyShellSetup = false
+                let summary = shellScanResult?.diagnosticSummary ?? ""
+                stageErrorMessage = String(
+                    localized: "onboarding.shell.out_of_order_guidance",
+                    defaultValue:
+                        "Managed block added, but an earlier vfox activation outside CmdRack's block still runs before Homebrew shellenv (\(summary)). Move or remove that earlier vfox line and click Re-check, or uncheck Zsh fence injection to opt out."
+                )
+            } else {
+                didApplyShellSetup = true
+                stageNotice =
+                    injectZshManagedFence
+                    ? String(
+                        localized: "onboarding.shell.applied",
+                        defaultValue: "Shell initialization and recommended defaults applied safely."
+                    )
+                    : String(
+                        localized: "onboarding.shell.applied_without_fence",
+                        defaultValue: "Recommended settings applied (Zsh managed block skipped by choice)."
+                    )
+            }
         } catch {
             stageErrorMessage = error.localizedDescription()
             errorCenter.present(error, context: "Onboarding Zsh Setup")

@@ -130,10 +130,12 @@ final class SwiftTermProcessRunner: InteractiveCommandRunning {
         let startedAt = ContinuousClock().now
         updateCachedWindowSize(from: terminalView)
 
-        // Reset visible terminal view cleanly before launching the fresh PTY session.
+        // Reset terminal emulator modes (RIS `ESC c`) and scrollback cleanly before launching the fresh PTY session
+        // so prior session modes (e.g. application cursor keys `ESC[?1h`) never leak across sessions.
         // Never feed from inside a TerminalViewDelegate callback; this runs on MainActor prior to launch.
+        terminalView.resetToInitialState()
         terminalView.clearScrollback()
-        terminalView.feed(text: "\u{1B}[2J\u{1B}[H$ \(commandSummary)\r\n")
+        terminalView.feedSender.feed(text: "$ \(commandSummary)\r\n")
 
         let feedSender = terminalView.feedSender
         let windowSizeLockRef = windowSizeLock
@@ -284,8 +286,8 @@ final class SwiftTermProcessRunner: InteractiveCommandRunning {
 
     func clearDisplay() {
         guard !isRunning else { return }
+        terminalView.resetToInitialState()
         terminalView.clearScrollback()
-        terminalView.feed(text: "\u{1B}[2J\u{1B}[H")
         currentCommandSummary = nil
         lastExitCode = nil
         lastDurationMS = nil

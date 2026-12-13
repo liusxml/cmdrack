@@ -101,9 +101,9 @@ struct TerminalDrawerView: View {
                     .modifier(DrawerChromePillStyle(reduceTransparency: reduceTransparency))
                 }
 
-                if runner.isRunning {
+                if runner.isRunning || appState.isWorkflowRunning {
                     Button(role: .destructive) {
-                        Task { await runner.cancelActiveProcess() }
+                        Task { await appState.cancelActiveTask() }
                     } label: {
                         Label(
                             runner.isWaitingForElevatedProcessExit
@@ -179,6 +179,17 @@ struct TerminalDrawerView: View {
                 )
                 .font(.caption.weight(.medium))
                 .lineLimit(1)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(Color.accentColor.opacity(0.14), in: Capsule())
+        } else if let planExecution = appState.activePlanExecution {
+            HStack(spacing: 6) {
+                ProgressView()
+                    .controlSize(.mini)
+                Text(planExecution.currentStepDescription)
+                    .font(.caption.weight(.medium))
+                    .lineLimit(1)
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 5)

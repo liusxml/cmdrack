@@ -53,6 +53,7 @@ final class QuickLauncherPanelController: NSObject, NSWindowDelegate {
 
     var query = "" {
         didSet {
+            selectedIndex = 0
             performSearch()
         }
     }
@@ -110,6 +111,18 @@ final class QuickLauncherPanelController: NSObject, NSWindowDelegate {
         }
     }
 
+    func teardown() {
+        stopMonitoringHotkey()
+        if let existingPanel = panel {
+            existingPanel.delegate = nil
+            existingPanel.onEscape = nil
+            existingPanel.contentView = nil
+            existingPanel.close()
+            panel = nil
+        }
+        iconCache.removeAll()
+    }
+
     func setHotkeyEnabled(_ enabled: Bool) {
         isHotkeyEnabled = enabled
         if enabled {
@@ -151,6 +164,7 @@ final class QuickLauncherPanelController: NSObject, NSWindowDelegate {
 
     func show() {
         let targetPanel = ensurePanel()
+        selectedIndex = 0
         query = ""
         performSearch()
         positionPanel(targetPanel)
@@ -158,7 +172,6 @@ final class QuickLauncherPanelController: NSObject, NSWindowDelegate {
         isVisible = true
         focusRequestToken &+= 1
         targetPanel.makeKeyAndOrderFront(nil)
-        NSApplication.shared.activate()
 
         Task { @MainActor [weak self] in
             guard let self else { return }

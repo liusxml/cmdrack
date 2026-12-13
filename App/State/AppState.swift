@@ -96,6 +96,25 @@ enum SidebarSection: String, CaseIterable, Identifiable, Sendable {
 struct PresentedActionPlan: Identifiable, Sendable, Equatable {
     var id: UUID { plan.planID }
     let plan: ActionPlan
+    var completedOperationIndices: Set<Int>
+
+    init(plan: ActionPlan, completedOperationIndices: Set<Int> = []) {
+        self.plan = plan
+        self.completedOperationIndices = completedOperationIndices
+    }
+}
+
+struct ApprovedPlanOperation: Sendable {
+    let index: Int
+    let operation: PlanOperation
+    let brewPlan: BrewMutationPlan?
+}
+
+struct ActivePlanExecutionStatus: Sendable, Equatable {
+    let planID: UUID
+    let completedCount: Int
+    let totalCount: Int
+    let currentStepDescription: String
 }
 
 /// Global L4 application shell state and shared `RackCore` service container.
@@ -119,6 +138,11 @@ final class AppState {
     var isTerminalDrawerExpanded = false
     var isOnboardingPresented = false
     var pendingPlanReview: PresentedActionPlan?
+    private(set) var queuedPlanReviews: [PresentedActionPlan] = []
+    private(set) var activePlanExecution: ActivePlanExecutionStatus?
+    private(set) var isWorkflowRunning = false
+    private(set) var isCleaningManagedData = false
+    private(set) var isOnboardingMutating = false
     var lastDeepLinkError: String?
     private(set) var searchFocusTrigger = 0
     private(set) var refreshTrigger = 0
@@ -157,11 +181,17 @@ final class AppState {
 
     @ObservationIgnored private var hasStarted = false
     @ObservationIgnored private var eventBusTask: Task<Void, Never>?
-    @ObservationIgnored private var quickLaunchEventTask: Task<Void, Never>?
+    @ObservationIgnored private var caskSyncTask: Task<Void, Never>?
+    @ObservationIgnored private var activeWorkflowTask: Task<Void, Never>?
     @ObservationIgnored private var monitoredModificationDates: [String: Date] = [:]
 
     var hasActiveWriteTask: Bool {
-        activeTask != nil || terminalRunner.isRunning || terminalRunner.isWaitingForElevatedProcessExit
+        activeTask != nil
+            || isWorkflowRunning
+            || isCleaningManagedData
+            || isOnboardingMutating
+            || terminalRunner.isRunning
+            || terminalRunner.isWaitingForElevatedProcessExit
     }
 
     var isWaitingForElevatedProcessExit: Bool {
@@ -265,8 +295,8 @@ final class AppState {
     func stopListeners() {
         eventBusTask?.cancel()
         eventBusTask = nil
-        quickLaunchEventTask?.cancel()
-        quickLaunchEventTask = nil
+        caskSyncTask?.cancel()
+        caskSyncTask = nil
     }
 
     // MARK: - Preferences & Shell Actions
@@ -316,6 +346,7 @@ final class AppState {
     }
 
     func cancelActiveTask() async {
+        activeWorkflowTask?.cancel()
         await terminalRunner.cancelActiveProcess()
     }
 
@@ -342,7 +373,12 @@ final class AppState {
         do {
             let consumedPlan = try planStore.consume(planID: rawCandidate)
             lastDeepLinkError = nil
-            pendingPlanReview = PresentedActionPlan(plan: consumedPlan)
+            let presented = PresentedActionPlan(plan: consumedPlan)
+            if pendingPlanReview == nil && !isWorkflowRunning {
+                pendingPlanReview = presented
+            } else {
+                queuedPlanReviews.append(presented)
+            }
             diagnosticsLogger.withCorrelationID(correlationID, category: "deep-link")
                 .info(
                     "Consumed single-use ActionPlan \(consumedPlan.planID.uuidString.lowercased()) (\(consumedPlan.operations.count) ops)."
@@ -350,6 +386,208 @@ final class AppState {
         } catch {
             lastDeepLinkError = error.localizedDescription()
             errorCenter.present(error, context: "Deep Link Plan Review", correlationID: correlationID)
+        }
+    }
+
+    func dismissPlanReview(id: UUID) {
+        if pendingPlanReview?.id == id {
+            pendingPlanReview = nil
+        }
+        promoteNextQueuedPlanIfIdle()
+    }
+
+    func executeApprovedPlan(
+        _ presentedPlan: PresentedActionPlan,
+        approvedOperations: [ApprovedPlanOperation]
+    ) {
+        guard !isWorkflowRunning, !isCleaningManagedData, !isOnboardingMutating else {
+            let busyTask = activeTask?.title ?? activePlanExecution?.currentStepDescription ?? "Active task"
+            errorCenter.present(
+                .engineBusy(engine: "cmdrack", activeTask: busyTask),
+                context: "Execute Reviewed ActionPlan"
+            )
+            return
+        }
+
+        if pendingPlanReview?.id == presentedPlan.id {
+            pendingPlanReview = nil
+        }
+        expandAndFocusTerminalDrawer()
+
+        let unfinishedOperations = approvedOperations.filter {
+            !presentedPlan.completedOperationIndices.contains($0.index)
+        }
+        guard !unfinishedOperations.isEmpty else {
+            promoteNextQueuedPlanIfIdle()
+            return
+        }
+
+        isWorkflowRunning = true
+        let totalOps = presentedPlan.plan.operations.count
+        activeWorkflowTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            var completedIndices = presentedPlan.completedOperationIndices
+            var inventoryRefreshFailures: [(target: String, error: RackError?)] = []
+            var wasCancelled = false
+
+            defer {
+                self.activeWorkflowTask = nil
+                self.activePlanExecution = nil
+                self.isWorkflowRunning = false
+            }
+
+            do {
+                for item in unfinishedOperations {
+                    if Task.isCancelled {
+                        wasCancelled = true
+                        break
+                    }
+
+                    let stepDescription = String(
+                        localized: "plan.review.executing_item",
+                        defaultValue:
+                            "Executing \(item.operation.engine.rawValue) \(item.operation.action.rawValue) \(item.operation.target)…"
+                    )
+                    self.activePlanExecution = ActivePlanExecutionStatus(
+                        planID: presentedPlan.id,
+                        completedCount: completedIndices.count,
+                        totalCount: totalOps,
+                        currentStepDescription: stepDescription
+                    )
+
+                    switch item.operation.engine {
+                    case .brew:
+                        guard let brewPlan = item.brewPlan else { continue }
+                        let result = try await self.brewService.execute(
+                            plan: brewPlan,
+                            interactiveRunner: self.terminalRunner
+                        )
+                        if result.wasCancelled {
+                            wasCancelled = true
+                            break
+                        }
+                        completedIndices.insert(item.index)
+                        if !result.inventoryRefreshSucceeded {
+                            inventoryRefreshFailures.append((item.operation.target, result.inventoryRefreshError))
+                        }
+
+                    case .vfox:
+                        let version = item.operation.version ?? "latest"
+                        switch item.operation.action {
+                        case .install, .upgrade:
+                            let result = try await self.vfoxService.installVersion(
+                                plugin: item.operation.target,
+                                version: version,
+                                setGlobalIfFirst: true,
+                                interactiveRunner: self.terminalRunner
+                            )
+                            if result.wasCancelled {
+                                wasCancelled = true
+                                break
+                            }
+                            completedIndices.insert(item.index)
+                        case .switchSDK:
+                            if let projectPath = item.operation.projectPath {
+                                try await self.vfoxService.useProjectVersion(
+                                    plugin: item.operation.target,
+                                    version: version,
+                                    projectDirectory: URL(fileURLWithPath: projectPath, isDirectory: true)
+                                )
+                            } else {
+                                try await self.vfoxService.useGlobalVersion(
+                                    plugin: item.operation.target,
+                                    version: version
+                                )
+                            }
+                            completedIndices.insert(item.index)
+                        case .uninstall:
+                            throw RackError.commandFailed(
+                                command: "vfox uninstall \(item.operation.target)",
+                                exitCode: CLIExitCode.validationError.rawValue,
+                                stderrSummary: "Uninstall via ActionPlan is not yet supported for vfox."
+                            )
+                        }
+                    }
+
+                    if wasCancelled {
+                        break
+                    }
+                }
+
+                if !inventoryRefreshFailures.isEmpty {
+                    let targets = inventoryRefreshFailures.map(\.target).joined(separator: ", ")
+                    let detail =
+                        inventoryRefreshFailures.first?.error?.localizedDescription()
+                        ?? String(
+                            localized: "plan.review.inventory_refresh_fallback_detail",
+                            defaultValue: "Unable to read updated Homebrew inventory."
+                        )
+                    let warningMessage = String(
+                        localized: "plan.review.inventory_refresh_warning",
+                        defaultValue:
+                            "Package changes succeeded for \(targets), but refreshing the local Homebrew inventory failed (\(detail)). Retry to refresh inventory only without re-running installation."
+                    )
+                    let warningError = RackError.databaseError(detail: warningMessage)
+                    self.errorCenter.present(
+                        warningError,
+                        context: "Refresh Homebrew Inventory After ActionPlan",
+                        retryAction: { [weak self] in
+                            await self?.retryBrewInventoryRefreshOnly()
+                        }
+                    )
+                }
+
+                self.promoteNextQueuedPlanIfIdle()
+            } catch {
+                if Task.isCancelled {
+                    self.promoteNextQueuedPlanIfIdle()
+                    return
+                }
+                let retryPlan = PresentedActionPlan(
+                    plan: presentedPlan.plan,
+                    completedOperationIndices: completedIndices
+                )
+                self.errorCenter.present(
+                    error: error,
+                    context: "Execute Reviewed ActionPlan",
+                    retryAction: { [weak self] in
+                        self?.presentPlanForRetry(retryPlan)
+                    }
+                )
+            }
+        }
+    }
+
+    func handlePlanSheetDismissed() {
+        promoteNextQueuedPlanIfIdle()
+    }
+
+    private func presentPlanForRetry(_ plan: PresentedActionPlan) {
+        if let current = pendingPlanReview, current.id != plan.id {
+            queuedPlanReviews.insert(current, at: 0)
+        }
+        pendingPlanReview = plan
+    }
+
+    private func promoteNextQueuedPlanIfIdle() {
+        guard pendingPlanReview == nil, !isWorkflowRunning, !queuedPlanReviews.isEmpty else {
+            return
+        }
+        pendingPlanReview = queuedPlanReviews.removeFirst()
+    }
+
+    private func retryBrewInventoryRefreshOnly() async {
+        do {
+            _ = try await brewService.refreshInstalledInventory()
+            foregroundRefreshToken &+= 1
+        } catch {
+            errorCenter.present(
+                error,
+                context: "Refresh Homebrew Inventory",
+                retryAction: { [weak self] in
+                    await self?.retryBrewInventoryRefreshOnly()
+                }
+            )
         }
     }
 
@@ -373,9 +611,14 @@ final class AppState {
         foregroundRefreshToken &+= 1
         diagnosticsLogger.info("Detected \(changedPaths.count) external config/inventory path change(s) on activation.")
 
-        let brewInventoryChanged =
-            changedPaths.contains(paths.homebrewCellarURL.path)
-            || changedPaths.contains(paths.homebrewCaskroomURL.path)
+        let cellarPrefix = paths.homebrewCellarURL.path + "/"
+        let caskroomPrefix = paths.homebrewCaskroomURL.path + "/"
+        let brewInventoryChanged = changedPaths.contains { path in
+            path == paths.homebrewCellarURL.path
+                || path == paths.homebrewCaskroomURL.path
+                || path.hasPrefix(cellarPrefix)
+                || path.hasPrefix(caskroomPrefix)
+        }
 
         Task { @MainActor [weak self] in
             guard let self else { return }
@@ -396,6 +639,15 @@ final class AppState {
         allowShellSymlinkTargetWrite: Bool,
         unregisterClaudeDesktop: Bool
     ) async throws(RackError) -> ManagedDataCleanupReport {
+        guard !isCleaningManagedData, !isOnboardingMutating, !hasActiveWriteTask else {
+            let busyTask =
+                activeTask?.title ?? activePlanExecution?.currentStepDescription ?? "Onboarding or active task"
+            throw .engineBusy(engine: "cmdrack", activeTask: busyTask)
+        }
+
+        isCleaningManagedData = true
+        defer { isCleaningManagedData = false }
+
         stopListeners()
         quickLauncherController.hide()
 
@@ -410,18 +662,30 @@ final class AppState {
                 return result.changed
             }
             : nil
-        let report = try await environmentProbeService.cleanManagedData(
-            databaseManager: databaseManager,
-            options: options,
-            removeShellFencedBlock: removeFenceClosure
-        )
 
-        if unregisterClaudeDesktop {
-            _ = try aiClientConfigAdapter.unregisterClaudeDesktop()
+        do {
+            let report = try await environmentProbeService.cleanManagedData(
+                databaseManager: databaseManager,
+                options: options,
+                removeShellFencedBlock: removeFenceClosure
+            )
+
+            if unregisterClaudeDesktop {
+                _ = try aiClientConfigAdapter.unregisterClaudeDesktop()
+            }
+
+            await rebuildLiveServicesAfterCleanup()
+            return report
+        } catch {
+            // Always restore usable databases, listeners, and global hotkey even if cleanup
+            // failed partway (for example, symlinked .zshrc refusal after closing SQLite pools).
+            await rebuildLiveServicesAfterCleanup()
+            throw error
         }
+    }
 
-        // Re-initialize fresh databases and services so the running app stays cleanly functional.
-        quickLauncherController.stopMonitoringHotkey()
+    private func rebuildLiveServicesAfterCleanup() async {
+        quickLauncherController.teardown()
         let container = Self.buildServiceContainer(paths: paths, logger: diagnosticsLogger, errorCenter: errorCenter)
         applyServiceContainer(container)
         wireCoordinatorCallbacks()
@@ -438,8 +702,6 @@ final class AppState {
         }
         monitoredModificationDates = captureMonitoredModificationDates()
         foregroundRefreshToken &+= 1
-
-        return report
     }
 
     // MARK: - Private Service Graph Construction
@@ -556,6 +818,7 @@ final class AppState {
             }
         )
         let onboardingCoordinator = OnboardingCoordinator(
+            paths: paths,
             environmentProbeService: environmentProbeService,
             proxySyncService: proxySyncService,
             brewService: brewService,
@@ -626,6 +889,7 @@ final class AppState {
         }
 
         onboardingCoordinator = OnboardingCoordinator(
+            paths: paths,
             environmentProbeService: environmentProbeService,
             proxySyncService: proxySyncService,
             brewService: brewService,
@@ -642,6 +906,13 @@ final class AppState {
             },
             onExpandTerminalDrawer: { [weak self] in
                 self?.expandAndFocusTerminalDrawer()
+            },
+            canStartMutation: { [weak self] in
+                guard let self else { return false }
+                return !self.isCleaningManagedData && !self.isWorkflowRunning
+            },
+            onMutationStateChanged: { [weak self] active in
+                self?.isOnboardingMutating = active
             }
         )
     }
@@ -662,16 +933,6 @@ final class AppState {
                 self.handleDomainEvent(event)
             }
         }
-
-        let engine = quickLaunchEngine
-        quickLaunchEventTask = Task {
-            let innerTask = await engine.startListening(to: bus, syncShellConfig: true)
-            await withTaskCancellationHandler {
-                await innerTask.value
-            } onCancel: {
-                innerTask.cancel()
-            }
-        }
     }
 
     private func handleDomainEvent(_ event: RackDomainEvent) {
@@ -685,11 +946,15 @@ final class AppState {
             isOnline = online
         case let .preferencesChanged(mode, _):
             viewMode = mode
-        case .caskInventoryChanged:
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                let updatedIndex = await self.quickLaunchEngine.currentIndex()
-                self.quickLauncherController.updateIndex(updatedIndex)
+        case let .caskInventoryChanged(payload):
+            let previousSync = caskSyncTask
+            let engine = quickLaunchEngine
+            caskSyncTask = Task { @MainActor [weak self] in
+                await previousSync?.value
+                guard !Task.isCancelled, let self else { return }
+                _ = try? await engine.handleCaskInventoryChanged(payload, syncShellConfig: true)
+                guard !Task.isCancelled else { return }
+                await self.quickLauncherController.refreshIndex(rescanApplications: false)
             }
         case .brewInventoryChanged, .vfoxInventoryChanged, .catalogUpdated,
             .diagnosticsUpdated, .proxyConfigChanged, .shellConfigChanged:
@@ -712,12 +977,35 @@ final class AppState {
         ]
 
         var result: [String: Date] = [:]
-        result.reserveCapacity(monitoredURLs.count)
+        result.reserveCapacity(monitoredURLs.count + 64)
         for url in monitoredURLs {
             if let values = try? url.resourceValues(forKeys: [.contentModificationDateKey]),
                 let modified = values.contentModificationDate
             {
                 result[url.path] = modified
+            }
+        }
+
+        // Also capture immediate subdirectories under Cellar and Caskroom so external upgrades
+        // of existing formulae/casks (which mutate `Cellar/<formula>` without touching `Cellar`)
+        // trigger an automatic inventory refresh on foreground activation.
+        for nestedRoot in [paths.homebrewCellarURL, paths.homebrewCaskroomURL] {
+            guard
+                let children = try? FileManager.default.contentsOfDirectory(
+                    at: nestedRoot,
+                    includingPropertiesForKeys: [.contentModificationDateKey, .isDirectoryKey],
+                    options: [.skipsHiddenFiles]
+                )
+            else {
+                continue
+            }
+            for child in children.prefix(2_000) {
+                if let values = try? child.resourceValues(forKeys: [.contentModificationDateKey, .isDirectoryKey]),
+                    values.isDirectory == true,
+                    let modified = values.contentModificationDate
+                {
+                    result[child.path] = modified
+                }
             }
         }
         return result

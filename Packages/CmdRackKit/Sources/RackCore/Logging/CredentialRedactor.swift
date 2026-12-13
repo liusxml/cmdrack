@@ -1,18 +1,25 @@
 /// Stateless credential redaction and untrusted text sanitization utilities.
 public enum CredentialRedactor: Sendable {
-    /// Masks embedded URL credentials (`scheme://user:pass@host`), sensitive Homebrew/GitHub
-    /// environment variable assignments (including quoted, YAML-escaped, and JSON forms),
-    /// `Authorization: Bearer` headers, and GitHub personal/app token prefixes.
+    /// Masks embedded URL credentials (`scheme://user:pass@host` and user-only `scheme://token@host`),
+    /// sensitive Homebrew/GitHub environment variable assignments (including quoted, YAML-escaped, and
+    /// JSON forms), `Authorization: Bearer` headers, and GitHub personal/app token prefixes.
     public static func redact(_ text: String) -> String {
         guard !text.isEmpty else { return "" }
 
         var result = text
 
-        // 1. Mask `scheme://user:pass@host` authority credentials without crossing `/`, `?`, `#`, or whitespace.
+        // 1a. Mask `scheme://user:pass@host` authority credentials without crossing `/`, `?`, `#`, or whitespace.
         result = result.replacing(
             #/([A-Za-z][A-Za-z0-9+.-]*://)([^/\s:@?#]+):([^/\s?#]*)@/#
         ) { match in
             "\(match.output.1)***:***@"
+        }
+
+        // 1b. Mask user-only `scheme://token@host` authority credentials while keeping host & port visible.
+        result = result.replacing(
+            #/([A-Za-z][A-Za-z0-9+.-]*://)([^/\s:@?#]+)@/#
+        ) { match in
+            "\(match.output.1)***@"
         }
 
         // 2. Mask double-quoted values for protected Homebrew/GitHub token env vars (shell/env/JSON/YAML).

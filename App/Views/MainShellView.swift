@@ -30,8 +30,16 @@ struct MainShellView: View {
         .sheet(isPresented: $state.isOnboardingPresented) {
             OnboardingSheetView()
                 .environment(appState)
+                .onDisappear {
+                    appState.onboardingCoordinator.handleSheetDismissed()
+                }
         }
-        .sheet(item: $state.pendingPlanReview) { presentedPlan in
+        .sheet(
+            item: $state.pendingPlanReview,
+            onDismiss: {
+                appState.handlePlanSheetDismissed()
+            }
+        ) { presentedPlan in
             PlanReviewSheet(presentedPlan: presentedPlan)
                 .environment(appState)
         }
@@ -162,14 +170,14 @@ struct MainShellView: View {
     @ToolbarContentBuilder
     private var shellToolbarItems: some ToolbarContent {
         ToolbarItemGroup(placement: .primaryAction) {
-            if let activeTask = appState.activeTask {
+            if let activeLabel = appState.activeTask?.title ?? appState.activePlanExecution?.currentStepDescription {
                 Button {
                     appState.expandAndFocusTerminalDrawer()
                 } label: {
                     HStack(spacing: 6) {
                         ProgressView()
                             .controlSize(.small)
-                        Text(activeTask.title)
+                        Text(activeLabel)
                             .lineLimit(1)
                     }
                     .frame(minHeight: 36)

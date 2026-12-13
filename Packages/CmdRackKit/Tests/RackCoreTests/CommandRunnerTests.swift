@@ -133,6 +133,9 @@ struct CredentialRedactorTests {
             socks5://u:p@127.0.0.1:1080
             http://user:p@ss@proxy.local:8080/path
             http://emptyPass:@127.0.0.1:7890
+            http://opaque-token@proxy:8080
+            https://api_tok_99@proxy.corp.example:8443/v1
+            ssh://deploy-token@git.example.com/repo.git
             git+https://dev:tok123@git.example.com/org/repo.git
             two=http://a:b@h1:80 https://c:d@h2:443
             """
@@ -143,14 +146,21 @@ struct CredentialRedactorTests {
         #expect(redacted.contains("socks5://***:***@127.0.0.1:1080"))
         #expect(redacted.contains("http://***:***@proxy.local:8080/path"))
         #expect(redacted.contains("http://***:***@127.0.0.1:7890"))
+        #expect(redacted.contains("http://***@proxy:8080"))
+        #expect(redacted.contains("https://***@proxy.corp.example:8443/v1"))
+        #expect(redacted.contains("ssh://***@git.example.com/repo.git"))
         #expect(redacted.contains("git+https://***:***@git.example.com/org/repo.git"))
         #expect(redacted.contains("two=http://***:***@h1:80 https://***:***@h2:443"))
         #expect(!redacted.contains("s3cr3t"))
         #expect(!redacted.contains("p%40ssword"))
         #expect(!redacted.contains("emptyPass"))
+        #expect(!redacted.contains("opaque-token"))
+        #expect(!redacted.contains("api_tok_99"))
+        #expect(!redacted.contains("deploy-token"))
+        #expect(CredentialRedactor.redact(redacted) == redacted)
 
         // Safe non-credential URLs and emails must stay untouched.
-        let safe = "https://example.com:8443/path?email=foo@bar.com ssh://git@github.com user@example.com"
+        let safe = "https://example.com:8443/path?email=foo@bar.com user@example.com"
         #expect(CredentialRedactor.redact(safe) == safe)
     }
 
@@ -213,7 +223,8 @@ struct CredentialRedactorTests {
         #expect(once.contains("authorization: bearer [REDACTED]"))
         #expect(once.contains(#"{"Authorization": "Bearer [REDACTED]"}"#))
         #expect(once.contains("tokens: [REDACTED] [REDACTED] [REDACTED] [REDACTED] [REDACTED] [REDACTED]"))
-        #expect(once.contains("embedded: https://[REDACTED]@github.com/org/repo"))
+        #expect(once.contains("embedded: https://***@github.com/org/repo"))
+        #expect(!once.contains("ghp_inline999"))
         #expect(once.contains("preserved: custom_ghp_not_a_prefix"))
         #expect(!once.contains("eyJhbGciOiJIUzI1NiJ9"))
         #expect(!once.contains("lower_token_42"))
@@ -532,7 +543,7 @@ struct DiagnosticsLoggerTests {
             to: exportURL,
             additionalSummaries: [
                 "brew_config":
-                    "HOMEBREW_GITHUB_API_TOKEN=ghp_brewsecret123\nhttp_proxy=http://alice:pw123@127.0.0.1:7890",
+                    "HOMEBREW_GITHUB_API_TOKEN=ghp_brewsecret123\nhttp_proxy=http://alice:pw123@127.0.0.1:7890\nhttps_proxy=http://opaque-token@proxy:8080",
                 "vfox_doctor": #"{"ok": true, "GITHUB_TOKEN": "gho_vfoxsecret456"}"#,
                 "https://alice:keypw1@proxy.local:7890": "first-proxy-summary",
                 "https://bob:keypw2@proxy.local:7890": "second-proxy-summary",
@@ -547,6 +558,7 @@ struct DiagnosticsLoggerTests {
         #expect(!rawExportText.contains("super_secret_bearer_token"))
         #expect(!rawExportText.contains("ghp_brewsecret123"))
         #expect(!rawExportText.contains("pw123"))
+        #expect(!rawExportText.contains("opaque-token"))
         #expect(!rawExportText.contains("gho_vfoxsecret456"))
         #expect(!rawExportText.contains("keypw1"))
         #expect(!rawExportText.contains("keypw2"))
@@ -563,6 +575,7 @@ struct DiagnosticsLoggerTests {
         #expect(archive.mcpAuditCollectionNote == nil)
         #expect(archive.mcpAuditTail[0].summary.contains("Authorization: Bearer [REDACTED]"))
         #expect(archive.additionalSummaries["brew_config"]?.contains("http://***:***@127.0.0.1:7890") == true)
+        #expect(archive.additionalSummaries["brew_config"]?.contains("http://***@proxy:8080") == true)
         // Colliding redacted summary keys are both preserved with deterministic disambiguation (#17).
         #expect(archive.additionalSummaries["https://***:***@proxy.local:7890"] == "first-proxy-summary")
         #expect(archive.additionalSummaries["https://***:***@proxy.local:7890 (2)"] == "second-proxy-summary")

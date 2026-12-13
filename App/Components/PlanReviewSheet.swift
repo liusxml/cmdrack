@@ -5,12 +5,14 @@ private struct ReviewedOperationItem: Identifiable {
     let id: Int
     var operation: PlanOperation
     var resolvedKind: PackageKind?
+    var needsKindSelection = false
     var brewPlan: BrewMutationPlan?
     var vfoxPluginInstalled: Bool?
     var vfoxPreviewSummary: String?
     var previewError: String?
     var guardrailBypassed = false
     var switchedToVfox = false
+    var isCompleted = false
     var isLoading = true
 }
 
@@ -22,8 +24,6 @@ struct PlanReviewSheet: View {
 
     @State private var items: [ReviewedOperationItem] = []
     @State private var isReverifying = true
-    @State private var isExecuting = false
-    @State private var executionStatusText: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -52,21 +52,6 @@ struct PlanReviewSheet: View {
                         ForEach(items) { item in
                             operationCard(for: item)
                         }
-                    }
-
-                    if let status = executionStatusText {
-                        HStack(spacing: 8) {
-                            ProgressView()
-                                .controlSize(.small)
-                            Text(status)
-                                .font(.callout)
-                        }
-                        .padding(10)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(
-                            Color.accentColor.opacity(0.1),
-                            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        )
                     }
                 }
                 .padding(20)
@@ -161,21 +146,85 @@ struct PlanReviewSheet: View {
                     .font(.subheadline.monospaced())
                     .textSelection(.enabled)
 
+                if let resolvedKind = item.resolvedKind, item.operation.engine == .brew {
+                    Text(resolvedKind == .cask ? "Cask" : "Formula")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(.quaternary, in: Capsule())
+                }
+
                 Spacer()
 
-                if item.isLoading {
+                if item.isCompleted {
+                    Label(
+                        String(localized: "plan.review.operation_completed", defaultValue: "Completed"),
+                        systemImage: "checkmark.circle.fill"
+                    )
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.green)
+                } else if item.isLoading {
                     ProgressView()
                         .controlSize(.small)
                 }
             }
 
-            if let errorText = item.previewError {
+            if item.isCompleted {
+                Text(
+                    String(
+                        localized: "plan.review.operation_completed_note",
+                        defaultValue: "Already completed in an earlier attempt and will be skipped on retry."
+                    )
+                )
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            } else if item.needsKindSelection {
+                VStack(alignment: .leading, spacing: 8) {
+                    Label(
+                        String(
+                            localized: "plan.review.ambiguous_kind",
+                            defaultValue:
+                                "'\(item.operation.target)' exists as both a Homebrew Formula and Cask. Choose which package kind to verify and execute:"
+                        ),
+                        systemImage: "questionmark.circle.fill"
+                    )
+                    .font(.callout.weight(.medium))
+                    .foregroundStyle(.orange)
+
+                    HStack(spacing: 10) {
+                        Button {
+                            Task { await selectBrewPackageKind(itemID: item.id, kind: .formula) }
+                        } label: {
+                            Text(String(localized: "plan.review.choose_formula", defaultValue: "Choose Formula"))
+                                .frame(minHeight: 36)
+                                .padding(.horizontal, 10)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.bordered)
+
+                        Button {
+                            Task { await selectBrewPackageKind(itemID: item.id, kind: .cask) }
+                        } label: {
+                            Text(String(localized: "plan.review.choose_cask", defaultValue: "Choose Cask"))
+                                .frame(minHeight: 36)
+                                .padding(.horizontal, 10)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.borderedProminent)
+                    }
+                }
+                .padding(10)
+                .background(.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            }
+
+            if !item.isCompleted, let errorText = item.previewError {
                 Label(errorText, systemImage: "exclamationmark.triangle.fill")
                     .font(.caption)
                     .foregroundStyle(.red)
             }
 
-            if let brewPlan = item.brewPlan {
+            if !item.isCompleted, let brewPlan = item.brewPlan {
                 if brewPlan.shouldRedirectToVfox, let classification = brewPlan.guardrailClassification {
                     VStack(alignment: .leading, spacing: 8) {
                         Label(
@@ -279,7 +328,7 @@ struct PlanReviewSheet: View {
                 }
             }
 
-            if let vfoxSummary = item.vfoxPreviewSummary {
+            if !item.isCompleted, let vfoxSummary = item.vfoxPreviewSummary {
                 Text(vfoxSummary)
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -296,7 +345,7 @@ struct PlanReviewSheet: View {
     private var footerActions: some View {
         HStack(spacing: 10) {
             Button {
-                appState.pendingPlanReview = nil
+                appState.dismissPlanReview(id: presentedPlan.id)
                 dismiss()
             } label: {
                 Text(String(localized: "common.cancel", defaultValue: "Cancel"))
@@ -304,7 +353,6 @@ struct PlanReviewSheet: View {
                     .contentShape(Rectangle())
             }
             .keyboardShortcut(.cancelAction)
-            .disabled(isExecuting)
             .accessibilityIdentifier("cmdrack.plan.cancel")
 
             Spacer()
@@ -320,10 +368,10 @@ struct PlanReviewSheet: View {
                 .padding(.horizontal, 8)
                 .contentShape(Rectangle())
             }
-            .disabled(isReverifying || isExecuting)
+            .disabled(isReverifying)
 
             Button {
-                Task { await approveAndExecute() }
+                approveAndLaunchExecution()
             } label: {
                 Label(
                     String(localized: "plan.review.approve_execute", defaultValue: "Approve & Execute"),
@@ -344,11 +392,12 @@ struct PlanReviewSheet: View {
     // MARK: - Live Verification & Execution Logic
 
     private var canApprove: Bool {
-        guard !isReverifying, !isExecuting, !items.isEmpty else {
+        let unfinished = items.filter { !$0.isCompleted }
+        guard !isReverifying, !appState.hasActiveWriteTask, !unfinished.isEmpty else {
             return false
         }
-        return items.allSatisfy { item in
-            guard !item.isLoading, item.previewError == nil else {
+        return unfinished.allSatisfy { item in
+            guard !item.isLoading, !item.needsKindSelection, item.previewError == nil else {
                 return false
             }
             if let brewPlan = item.brewPlan, brewPlan.shouldRedirectToVfox {
@@ -360,25 +409,48 @@ struct PlanReviewSheet: View {
 
     private func runLiveVerification() async {
         isReverifying = true
+        let completedSet = presentedPlan.completedOperationIndices
         items = presentedPlan.plan.operations.enumerated().map { index, operation in
-            ReviewedOperationItem(id: index, operation: operation)
+            let done = completedSet.contains(index)
+            return ReviewedOperationItem(
+                id: index,
+                operation: operation,
+                resolvedKind: operation.packageKind,
+                isCompleted: done,
+                isLoading: !done
+            )
         }
 
-        for index in items.indices {
+        for index in items.indices where !items[index].isCompleted {
             await verifyOperation(at: index, bypassRuntimeGuardrail: false)
         }
         isReverifying = false
     }
 
-    private func verifyOperation(at index: Int, bypassRuntimeGuardrail: Bool) async {
-        guard items.indices.contains(index) else { return }
+    private func verifyOperation(
+        at index: Int,
+        bypassRuntimeGuardrail: Bool,
+        explicitKindOverride: PackageKind? = nil
+    ) async {
+        guard items.indices.contains(index), !items[index].isCompleted else { return }
         items[index].isLoading = true
         items[index].previewError = nil
+        items[index].needsKindSelection = false
 
         let operation = items[index].operation
         switch operation.engine {
         case .brew:
-            let kind = inferBrewPackageKind(for: operation.target)
+            let kindResolution = resolveBrewPackageKind(
+                for: operation,
+                explicitOverride: explicitKindOverride ?? items[index].resolvedKind
+            )
+            guard let kind = kindResolution.kind else {
+                items[index].resolvedKind = nil
+                items[index].brewPlan = nil
+                items[index].needsKindSelection = kindResolution.isAmbiguous
+                items[index].isLoading = false
+                return
+            }
             items[index].resolvedKind = kind
             let mutationAction: BrewMutationAction
             switch operation.action {
@@ -487,100 +559,82 @@ struct PlanReviewSheet: View {
         await verifyOperation(at: index, bypassRuntimeGuardrail: false)
     }
 
+    private func selectBrewPackageKind(itemID: Int, kind: PackageKind) async {
+        guard let index = items.firstIndex(where: { $0.id == itemID }) else { return }
+        let existing = items[index].operation
+        items[index].operation = PlanOperation(
+            engine: existing.engine,
+            action: existing.action,
+            target: existing.target,
+            version: existing.version,
+            projectPath: existing.projectPath,
+            packageKind: kind
+        )
+        items[index].resolvedKind = kind
+        items[index].needsKindSelection = false
+        await verifyOperation(
+            at: index, bypassRuntimeGuardrail: items[index].guardrailBypassed, explicitKindOverride: kind)
+    }
+
     private func bypassGuardrailForOperation(itemID: Int) async {
         guard let index = items.firstIndex(where: { $0.id == itemID }) else { return }
         await verifyOperation(at: index, bypassRuntimeGuardrail: true)
     }
 
-    private func approveAndExecute() async {
+    private func approveAndLaunchExecution() {
         guard canApprove else { return }
-        isExecuting = true
-        appState.expandAndFocusTerminalDrawer()
-
-        let snapshot = items
-        do {
-            for item in snapshot {
-                executionStatusText = String(
-                    localized: "plan.review.executing_item",
-                    defaultValue:
-                        "Executing \(item.operation.engine.rawValue) \(item.operation.action.rawValue) \(item.operation.target)…"
+        let unfinished =
+            items
+            .filter { !$0.isCompleted }
+            .map { item in
+                ApprovedPlanOperation(
+                    index: item.id,
+                    operation: item.operation,
+                    brewPlan: item.brewPlan
                 )
-
-                switch item.operation.engine {
-                case .brew:
-                    guard let brewPlan = item.brewPlan else { continue }
-                    let result = try await appState.brewService.execute(
-                        plan: brewPlan,
-                        interactiveRunner: appState.terminalRunner
-                    )
-                    if result.wasCancelled {
-                        isExecuting = false
-                        executionStatusText = nil
-                        return
-                    }
-
-                case .vfox:
-                    let version = item.operation.version ?? "latest"
-                    switch item.operation.action {
-                    case .install, .upgrade:
-                        let result = try await appState.vfoxService.installVersion(
-                            plugin: item.operation.target,
-                            version: version,
-                            setGlobalIfFirst: true,
-                            interactiveRunner: appState.terminalRunner
-                        )
-                        if result.wasCancelled {
-                            isExecuting = false
-                            executionStatusText = nil
-                            return
-                        }
-                    case .switchSDK:
-                        if let projectPath = item.operation.projectPath {
-                            try await appState.vfoxService.useProjectVersion(
-                                plugin: item.operation.target,
-                                version: version,
-                                projectDirectory: URL(fileURLWithPath: projectPath, isDirectory: true)
-                            )
-                        } else {
-                            try await appState.vfoxService.useGlobalVersion(
-                                plugin: item.operation.target,
-                                version: version
-                            )
-                        }
-                    case .uninstall:
-                        throw RackError.commandFailed(
-                            command: "vfox uninstall \(item.operation.target)",
-                            exitCode: CLIExitCode.validationError.rawValue,
-                            stderrSummary: "Uninstall via ActionPlan is not yet supported for vfox."
-                        )
-                    }
-                }
             }
-
-            isExecuting = false
-            executionStatusText = nil
-            appState.pendingPlanReview = nil
-            dismiss()
-        } catch {
-            isExecuting = false
-            executionStatusText = nil
-            appState.errorCenter.present(error: error, context: "Execute Reviewed ActionPlan")
-        }
+        // Dismiss this modal sheet before running interactive PTY tasks so the parent window's
+        // TerminalDrawerView can accept sudo/Touch ID input and Cancel (⌘.) without modal blocking.
+        appState.executeApprovedPlan(presentedPlan, approvedOperations: unfinished)
+        dismiss()
     }
 
-    private func inferBrewPackageKind(for token: String) -> PackageKind {
-        if (try? appState.catalogStore.installedRecord(kind: .cask, token: token)) != nil {
-            return .cask
+    private func resolveBrewPackageKind(
+        for operation: PlanOperation,
+        explicitOverride: PackageKind?
+    ) -> (kind: PackageKind?, isAmbiguous: Bool) {
+        if let chosen = explicitOverride ?? operation.packageKind {
+            return (chosen, false)
         }
-        if (try? appState.catalogStore.installedRecord(kind: .formula, token: token)) != nil {
-            return .formula
+
+        let token = operation.target
+        let installedCask = (try? appState.catalogStore.installedRecord(kind: .cask, token: token)) != nil
+        let installedFormula = (try? appState.catalogStore.installedRecord(kind: .formula, token: token)) != nil
+
+        if operation.action == .upgrade || operation.action == .uninstall {
+            if installedCask && !installedFormula {
+                return (.cask, false)
+            }
+            if installedFormula && !installedCask {
+                return (.formula, false)
+            }
+            if installedCask && installedFormula {
+                return (nil, true)
+            }
         }
-        if (try? appState.catalogStore.catalogRecord(kind: .cask, token: token)) != nil,
-            (try? appState.catalogStore.catalogRecord(kind: .formula, token: token)) == nil
-        {
-            return .cask
+
+        let catalogCask =
+            installedCask || ((try? appState.catalogStore.catalogRecord(kind: .cask, token: token)) != nil)
+        let catalogFormula =
+            installedFormula || ((try? appState.catalogStore.catalogRecord(kind: .formula, token: token)) != nil)
+
+        if catalogCask && catalogFormula {
+            return (nil, true)
         }
-        return .formula
+        if catalogCask {
+            return (.cask, false)
+        }
+        return (.formula, false)
     }
 
     private func actionTitle(for action: PlanActionKind) -> String {

@@ -221,6 +221,7 @@ struct SettingsView: View {
                         .tag(ProxyMode.manual)
                 }
                 .pickerStyle(.segmented)
+                .disabled(isProxyBusy)
                 .accessibilityIdentifier("cmdrack.settings.proxyMode")
                 .onChange(of: proxyMode) { _, _ in
                     validateManualProxyFields()
@@ -278,6 +279,7 @@ struct SettingsView: View {
                         text: $manualHTTPProxy,
                         prompt: Text("http://127.0.0.1:7890")
                     )
+                    .disabled(isProxyBusy)
                     .onChange(of: manualHTTPProxy) { _, _ in validateManualProxyFields() }
 
                     TextField(
@@ -285,6 +287,7 @@ struct SettingsView: View {
                         text: $manualHTTPSProxy,
                         prompt: Text("http://127.0.0.1:7890")
                     )
+                    .disabled(isProxyBusy)
                     .onChange(of: manualHTTPSProxy) { _, _ in validateManualProxyFields() }
 
                     TextField(
@@ -292,6 +295,7 @@ struct SettingsView: View {
                         text: $manualAllProxy,
                         prompt: Text("http://127.0.0.1:7890")
                     )
+                    .disabled(isProxyBusy)
                     .onChange(of: manualAllProxy) { _, _ in validateManualProxyFields() }
 
                     TextField(
@@ -299,6 +303,7 @@ struct SettingsView: View {
                         text: $manualNoProxy,
                         prompt: Text("localhost,127.0.0.1")
                     )
+                    .disabled(isProxyBusy)
 
                     Text(
                         String(
@@ -343,7 +348,7 @@ struct SettingsView: View {
                         .padding(.horizontal, 8)
                         .contentShape(Rectangle())
                     }
-                    .disabled(isProxyBusy)
+                    .disabled(isProxyBusy || (proxyMode == .manual && proxyValidationError != nil))
 
                     if isProxyBusy {
                         ProgressView()
@@ -607,7 +612,7 @@ struct SettingsView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(.red)
-                .disabled(isCleaningManagedData)
+                .disabled(isCleaningManagedData || appState.hasActiveWriteTask)
             }
         }
         .padding(20)
@@ -675,6 +680,23 @@ struct SettingsView: View {
         proxyValidationError = nil
     }
 
+    private func buildDisplayedProxyConfig() -> ProxyConfig {
+        switch proxyMode {
+        case .disabled:
+            return ProxyConfig(mode: .disabled)
+        case .system:
+            return ProxyConfig(mode: .system)
+        case .manual:
+            return ProxyConfig(
+                mode: .manual,
+                httpProxy: Self.nonEmpty(manualHTTPProxy),
+                httpsProxy: Self.nonEmpty(manualHTTPSProxy),
+                allProxy: Self.nonEmpty(manualAllProxy),
+                noProxy: Self.nonEmpty(manualNoProxy)
+            )
+        }
+    }
+
     private func saveAndSyncProxy() async {
         validateManualProxyFields()
         guard proxyValidationError == nil else { return }
@@ -683,24 +705,12 @@ struct SettingsView: View {
         proxyStatusMessage = nil
         defer { isProxyBusy = false }
 
-        let config: ProxyConfig
-        switch proxyMode {
-        case .disabled:
-            config = ProxyConfig(mode: .disabled)
-        case .system:
-            config = ProxyConfig(mode: .system)
-        case .manual:
-            config = ProxyConfig(
-                mode: .manual,
-                httpProxy: Self.nonEmpty(manualHTTPProxy),
-                httpsProxy: Self.nonEmpty(manualHTTPSProxy),
-                allProxy: Self.nonEmpty(manualAllProxy),
-                noProxy: Self.nonEmpty(manualNoProxy)
-            )
-        }
+        let config = buildDisplayedProxyConfig()
 
         do {
-            let syncVfox = proxySnapshot?.vfoxConfigAvailable ?? true
+            // Check executable presence directly rather than snapshot availability so transient
+            // `vfox config --list` failures never skip clearing or syncing an installed vfox.
+            let syncVfox = FileManager.default.isExecutableFile(atPath: appState.paths.vfoxExecutableURL.path)
             let result = try await appState.proxySyncService.apply(config, syncVfox: syncVfox)
             await loadNativeProxySnapshot()
             if result.vfoxConfigPermissionsTightened {
@@ -720,12 +730,18 @@ struct SettingsView: View {
     }
 
     private func testProxyConnectivity() async {
+        validateManualProxyFields()
+        if proxyMode == .manual, let validationError = proxyValidationError {
+            proxyStatusMessage = validationError
+            return
+        }
+
         isProxyBusy = true
         proxyStatusMessage = nil
         defer { isProxyBusy = false }
 
-        let proxy = try? appState.proxySyncService.currentEffectiveProxyConfig()
-        let result = await appState.environmentProbeService.probeNetwork(proxyConfig: proxy)
+        let displayedProxy = buildDisplayedProxyConfig()
+        let result = await appState.environmentProbeService.probeNetwork(proxyConfig: displayedProxy)
         if result.isOnline {
             proxyStatusMessage = String(
                 localized: "settings.proxy.test_ok",

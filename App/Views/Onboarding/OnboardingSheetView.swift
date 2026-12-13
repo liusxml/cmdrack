@@ -6,12 +6,16 @@ struct OnboardingSheetView: View {
 
     var body: some View {
         let coordinator = appState.onboardingCoordinator
-        OnboardingSheetContent(coordinator: coordinator)
+        OnboardingSheetContent(
+            coordinator: coordinator,
+            isCleaningManagedData: appState.isCleaningManagedData
+        )
     }
 }
 
 private struct OnboardingSheetContent: View {
     @Bindable var coordinator: OnboardingCoordinator
+    let isCleaningManagedData: Bool
 
     var body: some View {
         VStack(spacing: 0) {
@@ -44,7 +48,7 @@ private struct OnboardingSheetContent: View {
             await coordinator.prepareForPresentation()
         }
         .onDisappear {
-            coordinator.stopPolling()
+            coordinator.handleSheetDismissed()
         }
     }
 
@@ -538,7 +542,8 @@ private struct OnboardingSheetContent: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(coordinator.isPerformingAction || !coordinator.isHomebrewReady)
+                .disabled(
+                    coordinator.isPerformingAction || !coordinator.isHomebrewReady || isCleaningManagedData)
             }
         }
     }
@@ -650,7 +655,7 @@ private struct OnboardingSheetContent: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.borderedProminent)
-            .disabled(coordinator.isPerformingAction)
+            .disabled(coordinator.isPerformingAction || isCleaningManagedData)
         }
     }
 
