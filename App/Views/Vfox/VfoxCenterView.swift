@@ -148,9 +148,9 @@ struct VfoxCenterView: View {
                     }
 
                     Button {
+                        store.isVfoxConfigSheetPresented = true
                         Task {
                             await store.loadVfoxConfig()
-                            store.isVfoxConfigSheetPresented = true
                         }
                     } label: {
                         Label(
@@ -468,9 +468,16 @@ struct VfoxCenterView: View {
                         .foregroundStyle(.secondary)
                 }
 
-                if !pluginRow.homepage.isEmpty, let url = URL(string: pluginRow.homepage) {
-                    Link(pluginRow.homepage, destination: url)
-                        .font(.caption)
+                if !pluginRow.homepage.isEmpty {
+                    if let url = validatedHTTPURL(from: pluginRow.homepage) {
+                        Link(pluginRow.homepage, destination: url)
+                            .font(.caption)
+                    } else {
+                        Text(CredentialRedactor.sanitizeUntrustedText(pluginRow.homepage, maxLength: 160))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                    }
                 }
             }
 
@@ -899,7 +906,7 @@ struct VfoxCenterView: View {
                             .buttonStyle(.plain)
 
                             Button {
-                                store.removeRecentProject(recent.path)
+                                Task { await store.removeRecentProject(recent.path) }
                             } label: {
                                 Image(systemName: "xmark")
                                     .font(.caption)
@@ -1335,6 +1342,19 @@ struct VfoxCenterView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
+
+    private func validatedHTTPURL(from rawValue: String) -> URL? {
+        let trimmed = rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: trimmed),
+            let scheme = url.scheme?.lowercased(),
+            scheme == "http" || scheme == "https",
+            let host = url.host,
+            !host.isEmpty
+        else {
+            return nil
+        }
+        return url
+    }
 }
 
 // MARK: - Non-Proxy vfox Configuration Sheet
@@ -1374,6 +1394,80 @@ private struct VfoxConfigSettingsSheet: View {
             Divider()
 
             Form {
+                if store.isLoadingVfoxConfig {
+                    Section {
+                        HStack(spacing: 10) {
+                            ProgressView()
+                                .controlSize(.small)
+                            Text(
+                                String(
+                                    localized: "vfox.config.loading",
+                                    defaultValue: "Loading current vfox configuration…",
+                                    table: "CoreViews"
+                                )
+                            )
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+
+                if let loadError = store.vfoxConfigLoadError {
+                    Section {
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack(alignment: .top, spacing: 8) {
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                    .foregroundStyle(.orange)
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(
+                                        String(
+                                            localized: "vfox.config.load_failed_title",
+                                            defaultValue: "Unable to Read Current vfox Configuration",
+                                            table: "CoreViews"
+                                        )
+                                    )
+                                    .font(.subheadline.weight(.semibold))
+
+                                    Text(loadError)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .fixedSize(horizontal: false, vertical: true)
+
+                                    Text(
+                                        String(
+                                            localized: "vfox.config.load_failed_note",
+                                            defaultValue:
+                                                "Saving is disabled until the current configuration loads so existing settings are not overwritten.",
+                                            table: "CoreViews"
+                                        )
+                                    )
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                }
+                            }
+
+                            Button {
+                                Task { await store.loadVfoxConfig() }
+                            } label: {
+                                Text(
+                                    String(
+                                        localized: "vfox.action.retry",
+                                        defaultValue: "Retry",
+                                        table: "CoreViews"
+                                    )
+                                )
+                                .frame(minHeight: 36)
+                                .padding(.horizontal, 10)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.bordered)
+                            .disabled(store.isLoadingVfoxConfig)
+                        }
+                        .padding(.vertical, 4)
+                    }
+                }
+
                 Section(
                     String(
                         localized: "vfox.config.section.recommended",
@@ -1403,6 +1497,7 @@ private struct VfoxConfigSettingsSheet: View {
                         Text("latest_available").tag("latest_available")
                     }
                 }
+                .disabled(!store.hasLoadedVfoxConfig || store.isLoadingVfoxConfig || store.isSavingVfoxConfig)
 
                 if viewMode == .advanced {
                     Section(
@@ -1434,6 +1529,7 @@ private struct VfoxConfigSettingsSheet: View {
                             text: $store.configSDKPath
                         )
                     }
+                    .disabled(!store.hasLoadedVfoxConfig || store.isLoadingVfoxConfig || store.isSavingVfoxConfig)
                 } else {
                     Section {
                         HStack {
@@ -1498,7 +1594,7 @@ private struct VfoxConfigSettingsSheet: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(store.isSavingVfoxConfig)
+                .disabled(!store.hasLoadedVfoxConfig || store.isLoadingVfoxConfig || store.isSavingVfoxConfig)
             }
             .padding(.horizontal, 20)
             .padding(.vertical, 12)
@@ -1571,7 +1667,12 @@ private struct VfoxCustomPluginSheet: View {
                 Button {
                     let alias = store.customPluginAlias.trimmingCharacters(in: .whitespacesAndNewlines)
                     let urlText = store.customPluginSourceURLText.trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !alias.isEmpty, let url = URL(string: urlText), url.scheme?.lowercased() == "https" else {
+                    guard !alias.isEmpty,
+                        let url = URL(string: urlText),
+                        url.scheme?.lowercased() == "https",
+                        let host = url.host,
+                        !host.isEmpty
+                    else {
                         return
                     }
                     dismiss()
@@ -1587,8 +1688,12 @@ private struct VfoxCustomPluginSheet: View {
                 .buttonStyle(.borderedProminent)
                 .disabled(
                     store.customPluginAlias.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                        || URL(string: store.customPluginSourceURLText.trimmingCharacters(in: .whitespacesAndNewlines))?
-                            .scheme?.lowercased() != "https"
+                        || {
+                            let url = URL(
+                                string: store.customPluginSourceURLText.trimmingCharacters(in: .whitespacesAndNewlines)
+                            )
+                            return url?.scheme?.lowercased() != "https" || (url?.host ?? "").isEmpty
+                        }()
                 )
             }
         }

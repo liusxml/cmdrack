@@ -86,6 +86,9 @@ final class VfoxStore {
     var configLegacyVersionFileEnabled = true
     var configLegacyVersionFileStrategy = "specified"
     var configSDKPath = ""
+    private(set) var isLoadingVfoxConfig = false
+    private(set) var hasLoadedVfoxConfig = false
+    private(set) var vfoxConfigLoadError: String?
     private(set) var isSavingVfoxConfig = false
     private(set) var vfoxConfigStatusMessage: String?
 
@@ -102,6 +105,9 @@ final class VfoxStore {
     @ObservationIgnored private var versionsTask: Task<Void, Never>?
     @ObservationIgnored private var catalogPlugins: [VfoxPluginRecord] = []
     @ObservationIgnored private var hasStarted = false
+    @ObservationIgnored private var hasLoadedCatalog = false
+    @ObservationIgnored private var projectContextGeneration: UInt64 = 0
+    @ObservationIgnored private var configLoadGeneration: UInt64 = 0
     @ObservationIgnored private var fixtureInstalledPlugins: Set<String> = ["nodejs"]
 
     // MARK: - Derived Properties
@@ -113,7 +119,8 @@ final class VfoxStore {
 
     var selectedLocalEntry: VfoxLocalSDKEntry? {
         guard let selectedPluginName else { return nil }
-        return localMatrix.first { $0.plugin == selectedPluginName }
+        return selectedPluginRow?.localEntry
+            ?? localMatrix.first { $0.plugin.caseInsensitiveCompare(selectedPluginName) == .orderedSame }
     }
 
     var isSelectedPluginInstalled: Bool {
@@ -143,8 +150,9 @@ final class VfoxStore {
         if !hasStarted {
             hasStarted = true
             await loadAll()
+        } else {
+            consumePendingPluginSelection()
         }
-        consumePendingPluginSelection()
     }
 
     func stop() {
@@ -154,18 +162,37 @@ final class VfoxStore {
         versionsTask = nil
     }
 
-    func consumePendingPluginSelection() {
-        guard let pending = Self.pendingPluginSelection else { return }
-        Self.pendingPluginSelection = nil
-        if pluginRows.contains(where: { $0.name.caseInsensitiveCompare(pending) == .orderedSame }) {
-            let exact = pluginRows.first { $0.name.caseInsensitiveCompare(pending) == .orderedSame }?.name
-            pluginSearchQuery = ""
-            selectedPluginName = exact
-        } else {
-            pluginSearchQuery = pending
-            rebuildPluginRows()
-            selectedPluginName = pluginRows.first?.name
+    @discardableResult
+    func consumePendingPluginSelection() -> Bool {
+        guard hasLoadedCatalog, let pending = Self.pendingPluginSelection else { return false }
+        let trimmedPending = pending.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedPending.isEmpty else {
+            Self.pendingPluginSelection = nil
+            return false
         }
+
+        let previousQuery = pluginSearchQuery
+        if !previousQuery.isEmpty {
+            pluginSearchQuery = ""
+        }
+
+        if let exact = pluginRows.first(where: {
+            $0.name.caseInsensitiveCompare(trimmedPending) == .orderedSame
+        }) {
+            Self.pendingPluginSelection = nil
+            selectedPluginName = exact.name
+            return true
+        }
+
+        if pluginRows.isEmpty {
+            pluginSearchQuery = previousQuery
+            return false
+        }
+
+        Self.pendingPluginSelection = nil
+        pluginSearchQuery = trimmedPending
+        selectedPluginName = pluginRows.first?.name
+        return true
     }
 
     func refreshAll() async {
@@ -190,28 +217,64 @@ final class VfoxStore {
         if appState.isUITestMode || appState.isPreviewMode {
             localMatrix = buildOfflineFixtureMatrix()
             rebuildPluginRows()
+            hasLoadedCatalog = true
             isLoading = false
-            ensureValidSelection()
+            if !consumePendingPluginSelection() {
+                ensureValidSelection()
+            }
             return
         }
 
+        let generation = projectContextGeneration
+        let workingDirectory = selectedProjectURL?.path
         do {
-            localMatrix = try await appState.vfoxService.localSDKMatrix(
-                workingDirectory: selectedProjectURL?.path
+            let updated = try await appState.vfoxService.localSDKMatrix(
+                workingDirectory: workingDirectory
             )
+            if generation == projectContextGeneration {
+                localMatrix = updated
+            }
         } catch {
-            recoverableErrorMessage = CredentialRedactor.redact(error.localizedDescription())
+            if generation == projectContextGeneration {
+                recoverableErrorMessage = CredentialRedactor.redact(error.localizedDescription())
+            }
         }
 
         rebuildPluginRows()
+        hasLoadedCatalog = true
         isLoading = false
-        ensureValidSelection()
+        if !consumePendingPluginSelection() {
+            ensureValidSelection()
+        }
     }
 
     private func rebuildPluginRows() {
         let trimmed = pluginSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let matrixByName = Dictionary(uniqueKeysWithValues: localMatrix.map { ($0.plugin.lowercased(), $0) })
-        let catalogByName = Dictionary(uniqueKeysWithValues: catalogPlugins.map { ($0.name.lowercased(), $0) })
+        let primaryPluginsRoot = appState?.paths.vfoxPluginsDirURL.standardizedFileURL.path
+
+        var matrixByName: [String: VfoxLocalSDKEntry] = [:]
+        for entry in localMatrix {
+            let key = entry.plugin.lowercased()
+            if let existing = matrixByName[key] {
+                if prefersLocalEntry(entry, over: existing, primaryPluginsRoot: primaryPluginsRoot) {
+                    matrixByName[key] = entry
+                }
+            } else {
+                matrixByName[key] = entry
+            }
+        }
+
+        var catalogByName: [String: VfoxPluginRecord] = [:]
+        for record in catalogPlugins {
+            let key = record.name.lowercased()
+            if let existing = catalogByName[key] {
+                if existing.description.isEmpty && !record.description.isEmpty {
+                    catalogByName[key] = record
+                }
+            } else {
+                catalogByName[key] = record
+            }
+        }
 
         var allNames = Set(catalogByName.keys)
         allNames.formUnion(matrixByName.keys)
@@ -309,6 +372,10 @@ final class VfoxStore {
             catalogPlugins = try appState.catalogStore.listVfoxPlugins()
             registrySyncState = try appState.catalogStore.syncState(for: .vfoxRegistry)
             rebuildPluginRows()
+            hasLoadedCatalog = true
+            if !consumePendingPluginSelection() {
+                ensureValidSelection()
+            }
             statusMessage = String(
                 localized: "vfox.sync.completed",
                 defaultValue: "Synced \(result.recordCount) vfox plugins in \(result.durationMS) ms.",
@@ -360,8 +427,13 @@ final class VfoxStore {
 
         do {
             try await appState.vfoxService.addPlugin(name: name, sourceURL: sourceURL, alias: alias)
-            localMatrix = try await appState.vfoxService.localSDKMatrix(workingDirectory: selectedProjectURL?.path)
-            rebuildPluginRows()
+            let generation = projectContextGeneration
+            let workingDirectory = selectedProjectURL?.path
+            try await refreshLocalMatrix(
+                workingDirectory: workingDirectory,
+                expectedGeneration: generation,
+                using: appState
+            )
             selectedPluginName = targetName
             loadVersionsIfInstalled(forceRefresh: false)
             statusMessage = String(
@@ -507,8 +579,13 @@ final class VfoxStore {
                 return
             }
 
-            localMatrix = try await appState.vfoxService.localSDKMatrix(workingDirectory: selectedProjectURL?.path)
-            rebuildPluginRows()
+            let generation = projectContextGeneration
+            let workingDirectory = selectedProjectURL?.path
+            try await refreshLocalMatrix(
+                workingDirectory: workingDirectory,
+                expectedGeneration: generation,
+                using: appState
+            )
             showNewTerminalReminder = true
             if result.didSetGlobalDefault {
                 lastChangedSummary = String(
@@ -550,8 +627,13 @@ final class VfoxStore {
 
         do {
             try await appState.vfoxService.useGlobalVersion(plugin: plugin, version: version)
-            localMatrix = try await appState.vfoxService.localSDKMatrix(workingDirectory: selectedProjectURL?.path)
-            rebuildPluginRows()
+            let generation = projectContextGeneration
+            let workingDirectory = selectedProjectURL?.path
+            try await refreshLocalMatrix(
+                workingDirectory: workingDirectory,
+                expectedGeneration: generation,
+                using: appState
+            )
             showNewTerminalReminder = true
             lastChangedSummary = String(
                 localized: "vfox.use.global_done",
@@ -609,33 +691,65 @@ final class VfoxStore {
             return
         }
 
-        selectedProjectURL = url.standardizedFileURL
-        try? appState.stateStore.recordRecentProject(path: url.standardizedFileURL.path)
+        let normalizedURL = url.standardizedFileURL
+        selectedProjectURL = normalizedURL
+        projectContextGeneration &+= 1
+        let generation = projectContextGeneration
+
+        try? appState.stateStore.recordRecentProject(path: normalizedURL.path)
         recentProjects = (try? appState.stateStore.listRecentProjects(limit: 12)) ?? recentProjects
 
-        if !appState.isUITestMode && !appState.isPreviewMode {
-            if let updated = try? await appState.vfoxService.localSDKMatrix(workingDirectory: url.path) {
-                localMatrix = updated
-                rebuildPluginRows()
+        if appState.isUITestMode || appState.isPreviewMode {
+            localMatrix = buildOfflineFixtureMatrix()
+            rebuildPluginRows()
+            return
+        }
+
+        do {
+            try await refreshLocalMatrix(
+                workingDirectory: normalizedURL.path,
+                expectedGeneration: generation,
+                using: appState
+            )
+        } catch {
+            if generation == projectContextGeneration {
+                recoverableErrorMessage = CredentialRedactor.redact(error.localizedDescription())
             }
         }
     }
 
     func clearSelectedProject() async {
         selectedProjectURL = nil
-        guard let appState, !appState.isUITestMode && !appState.isPreviewMode else { return }
-        if let updated = try? await appState.vfoxService.localSDKMatrix(workingDirectory: nil) {
-            localMatrix = updated
+        projectContextGeneration &+= 1
+        let generation = projectContextGeneration
+
+        guard let appState else { return }
+        if appState.isUITestMode || appState.isPreviewMode {
+            localMatrix = buildOfflineFixtureMatrix()
             rebuildPluginRows()
+            return
+        }
+
+        do {
+            try await refreshLocalMatrix(
+                workingDirectory: nil,
+                expectedGeneration: generation,
+                using: appState
+            )
+        } catch {
+            if generation == projectContextGeneration {
+                recoverableErrorMessage = CredentialRedactor.redact(error.localizedDescription())
+            }
         }
     }
 
-    func removeRecentProject(_ path: String) {
+    func removeRecentProject(_ path: String) async {
         guard let appState else { return }
         try? appState.stateStore.removeRecentProject(path: path)
         recentProjects = (try? appState.stateStore.listRecentProjects(limit: 12)) ?? []
-        if selectedProjectURL?.path == path {
-            selectedProjectURL = nil
+        let normalizedPath = URL(fileURLWithPath: path, isDirectory: true).standardizedFileURL.path
+        if selectedProjectURL?.standardizedFileURL.path == normalizedPath {
+            await clearSelectedProject()
         }
     }
 
@@ -663,8 +777,13 @@ final class VfoxStore {
                 projectDirectory: projectURL
             )
             recentProjects = (try? appState.stateStore.listRecentProjects(limit: 12)) ?? recentProjects
-            localMatrix = try await appState.vfoxService.localSDKMatrix(workingDirectory: projectURL.path)
-            rebuildPluginRows()
+            let generation = projectContextGeneration
+            let workingDirectory = selectedProjectURL?.path
+            try await refreshLocalMatrix(
+                workingDirectory: workingDirectory,
+                expectedGeneration: generation,
+                using: appState
+            )
             showNewTerminalReminder = true
             lastChangedSummary = String(
                 localized: "vfox.use.project_done",
@@ -726,26 +845,53 @@ final class VfoxStore {
 
     func loadVfoxConfig() async {
         guard let appState else { return }
+        configLoadGeneration &+= 1
+        let generation = configLoadGeneration
+        isLoadingVfoxConfig = true
+        hasLoadedVfoxConfig = false
+        vfoxConfigLoadError = nil
         vfoxConfigStatusMessage = nil
+
+        defer {
+            if generation == configLoadGeneration {
+                isLoadingVfoxConfig = false
+            }
+        }
 
         if appState.isUITestMode || appState.isPreviewMode {
             configPathMode = "baseline"
             configLegacyVersionFileEnabled = true
             configLegacyVersionFileStrategy = "specified"
             configSDKPath = ""
+            hasLoadedVfoxConfig = true
             return
         }
 
-        if let snapshot = try? await appState.vfoxService.readConfig() {
+        do {
+            let snapshot = try await appState.vfoxService.readConfig()
+            guard generation == configLoadGeneration else { return }
             configPathMode = snapshot.pathMode ?? "baseline"
             configLegacyVersionFileEnabled = snapshot.legacyVersionFileEnabled
             configLegacyVersionFileStrategy = snapshot.legacyVersionFileStrategy ?? "specified"
             configSDKPath = snapshot.sdkPath ?? ""
+            hasLoadedVfoxConfig = true
+        } catch {
+            guard generation == configLoadGeneration else { return }
+            hasLoadedVfoxConfig = false
+            let message = CredentialRedactor.redact(error.localizedDescription())
+            vfoxConfigLoadError = message
+            appState.errorCenter.present(
+                error,
+                context: "Read vfox Configuration",
+                retryAction: { [weak self] in
+                    await self?.loadVfoxConfig()
+                }
+            )
         }
     }
 
     func saveVfoxConfig(includeAdvanced: Bool) async {
-        guard let appState, !isSavingVfoxConfig else { return }
+        guard let appState, hasLoadedVfoxConfig, !isLoadingVfoxConfig, !isSavingVfoxConfig else { return }
         isSavingVfoxConfig = true
         vfoxConfigStatusMessage = nil
         defer { isSavingVfoxConfig = false }
@@ -788,6 +934,56 @@ final class VfoxStore {
 
     // MARK: - Helpers
 
+    private func refreshLocalMatrix(
+        workingDirectory: String?,
+        expectedGeneration: UInt64,
+        using appState: AppState
+    ) async throws(RackError) {
+        let updated = try await appState.vfoxService.localSDKMatrix(workingDirectory: workingDirectory)
+        guard expectedGeneration == projectContextGeneration else { return }
+        localMatrix = updated
+        rebuildPluginRows()
+    }
+
+    private func prefersLocalEntry(
+        _ candidate: VfoxLocalSDKEntry,
+        over existing: VfoxLocalSDKEntry,
+        primaryPluginsRoot: String?
+    ) -> Bool {
+        let candidateInPrimary = isPath(candidate.pluginDirectoryPath, insideDirectory: primaryPluginsRoot)
+        let existingInPrimary = isPath(existing.pluginDirectoryPath, insideDirectory: primaryPluginsRoot)
+        if candidateInPrimary != existingInPrimary {
+            return candidateInPrimary
+        }
+
+        let candidateHasDir = candidate.pluginDirectoryPath != nil
+        let existingHasDir = existing.pluginDirectoryPath != nil
+        if candidateHasDir != existingHasDir {
+            return candidateHasDir
+        }
+
+        let candidateHasActive = candidate.activeVersion != nil
+        let existingHasActive = existing.activeVersion != nil
+        if candidateHasActive != existingHasActive {
+            return candidateHasActive
+        }
+
+        if candidate.installedVersions.count != existing.installedVersions.count {
+            return candidate.installedVersions.count > existing.installedVersions.count
+        }
+
+        return candidate.plugin == candidate.plugin.lowercased()
+            && existing.plugin != existing.plugin.lowercased()
+    }
+
+    private func isPath(_ path: String?, insideDirectory rootPath: String?) -> Bool {
+        guard let path, !path.isEmpty, let rootPath, !rootPath.isEmpty else { return false }
+        let normalizedPath = URL(fileURLWithPath: path).standardizedFileURL.path
+        let normalizedRoot = URL(fileURLWithPath: rootPath).standardizedFileURL.path
+        let prefix = normalizedRoot.hasSuffix("/") ? normalizedRoot : normalizedRoot + "/"
+        return normalizedPath.hasPrefix(prefix)
+    }
+
     private func isExistingDirectory(_ url: URL) -> Bool {
         (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
     }
@@ -805,7 +1001,9 @@ final class VfoxStore {
                 case let .catalogUpdated(source, _, _) where source == .vfoxRegistry:
                     await self.loadAll()
                 case .preferencesChanged:
-                    await self.loadVfoxConfig()
+                    if self.isVfoxConfigSheetPresented {
+                        await self.loadVfoxConfig()
+                    }
                 case .brewInventoryChanged, .caskInventoryChanged, .catalogUpdated,
                     .diagnosticsUpdated, .proxyConfigChanged, .shellConfigChanged,
                     .activeTaskChanged, .networkStatusChanged:

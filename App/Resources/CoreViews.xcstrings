@@ -221,6 +221,50 @@
         }
       }
     },
+    "brew.caveat.fallback_pkg_elevation": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This Cask installs a .pkg system installer and requires administrator authentication in the terminal drawer."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此 Cask 会运行 .pkg 系统安装程序，需要在终端抽屉中完成管理员身份验证。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此 Cask 會執行 .pkg 系統安裝程式，需要在終端機抽屜中完成管理員身分驗證。"
+          }
+        }
+      }
+    },
+    "brew.caveat.fallback_runtime_vfox": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Managed language runtime: CmdRack recommends installing this runtime via SDKs · vfox to avoid PATH shadowing."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "受纳管的语言运行时：CmdRack 建议通过 SDKs · vfox 安装此运行时，以避免 PATH 路径覆盖冲突。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "受納管的語言執行時期：CmdRack 建議透過 SDKs · vfox 安裝此執行時期，以避免 PATH 路徑覆蓋衝突。"
+          }
+        }
+      }
+    },
     "brew.empty.catalog_not_synced.body": {
       "localizations": {
         "en": {
@@ -485,6 +529,50 @@
         }
       }
     },
+    "brew.env.error.invalid_auto_update_secs": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "HOMEBREW_AUTO_UPDATE_SECS must be a whole number between 0 and 31536000 (or blank to unset)."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "HOMEBREW_AUTO_UPDATE_SECS 必须为 0 至 31536000 之间的整数（留空则取消设置）。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "HOMEBREW_AUTO_UPDATE_SECS 必須為 0 至 31536000 之間的整數（留空則取消設定）。"
+          }
+        }
+      }
+    },
+    "brew.env.error.invalid_cleanup_days": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "HOMEBREW_CLEANUP_MAX_AGE_DAYS must be a whole number between 0 and 3650 (or blank to unset)."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "HOMEBREW_CLEANUP_MAX_AGE_DAYS 必须为 0 至 3650 之间的整数（留空则取消设置）。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "HOMEBREW_CLEANUP_MAX_AGE_DAYS 必須為 0 至 3650 之間的整數（留空則取消設定）。"
+          }
+        }
+      }
+    },
     "brew.env.no_ask": {
       "localizations": {
         "en": {
@@ -525,6 +613,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "停用 Homebrew 自動更新（HOMEBREW_NO_AUTO_UPDATE=1）"
+          }
+        }
+      }
+    },
+    "brew.env.no_changes": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No changes to brew.env."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "brew.env 无变更。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "brew.env 無變更。"
           }
         }
       }
@@ -613,6 +723,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "已備份並儲存至 brew.env。"
+          }
+        }
+      }
+    },
+    "brew.env.saved_no_backup": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Saved to brew.env."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已保存至 brew.env。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已儲存至 brew.env。"
           }
         }
       }
@@ -4067,6 +4199,72 @@
           "stringUnit": {
             "state": "translated",
             "value": "舊版本檔案解析策略"
+          }
+        }
+      }
+    },
+    "vfox.config.load_failed_note": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Saving is disabled until the current configuration loads so existing settings are not overwritten."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在成功读取当前配置前已禁用保存，以防止覆盖现有配置。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在成功讀取目前設定前已停用儲存，以防止覆寫現有設定。"
+          }
+        }
+      }
+    },
+    "vfox.config.load_failed_title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unable to Read Current vfox Configuration"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法读取当前 vfox 配置"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "無法讀取目前 vfox 設定"
+          }
+        }
+      }
+    },
+    "vfox.config.loading": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Loading current vfox configuration…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在读取当前 vfox 配置…"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在讀取目前 vfox 設定…"
           }
         }
       }

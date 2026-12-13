@@ -38,6 +38,17 @@ enum BrewFilterCategory: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
+    var catalogStatusFilter: CatalogStatusFilter {
+        switch self {
+        case .installed:
+            .installedOnly
+        case .outdated:
+            .outdatedOnly
+        case .all, .formula, .cask:
+            .all
+        }
+    }
+
     var accessibilityID: String {
         "cmdrack.brew.filter.\(rawValue)"
     }
@@ -129,6 +140,7 @@ final class BrewStore {
     var apiDomainText = ""
     private(set) var isSavingEnvSettings = false
     private(set) var envSettingsStatusMessage: String?
+    private(set) var envSettingsValidationError: String?
 
     // MARK: - Internal Wiring
 
@@ -187,8 +199,18 @@ final class BrewStore {
         refreshMetadataCounts()
         loadBrewEnvSettings()
         if !appState.isUITestMode && !appState.isPreviewMode && !appState.hasActiveWriteTask {
-            _ = try? await appState.brewService.refreshInstalledInventory()
-            refreshMetadataCounts()
+            do {
+                _ = try await appState.brewService.refreshInstalledInventory()
+                refreshMetadataCounts()
+            } catch {
+                appState.errorCenter.present(
+                    error,
+                    context: "Refresh Homebrew Inventory",
+                    retryAction: { [weak self] in
+                        await self?.retryInventoryRefreshOnly()
+                    }
+                )
+            }
         }
         executeSearchImmediately()
         if let current = selectedResult {
@@ -232,21 +254,18 @@ final class BrewStore {
                 fetched = try loadInstalledBrowseResults(from: appState, filter: selectedFilter)
                 queryGuardrail = nil
             } else {
-                var rawResults = try appState.brewService.search(
+                let rawResults = try appState.brewService.search(
                     query: trimmed,
                     kind: selectedFilter.packageKindFilter,
+                    statusFilter: selectedFilter.catalogStatusFilter,
                     limit: Self.defaultSearchLimit
                 )
-                switch selectedFilter {
-                case .installed:
-                    rawResults = rawResults.filter(\.isInstalled)
-                case .outdated:
-                    rawResults = rawResults.filter(\.outdated)
-                case .all, .formula, .cask:
-                    break
-                }
                 fetched = rawResults
-                queryGuardrail = evaluateQueryGuardrail(query: trimmed, results: rawResults, appState: appState)
+                if selectedFilter == .all || selectedFilter == .formula {
+                    queryGuardrail = evaluateQueryGuardrail(query: trimmed, results: rawResults, appState: appState)
+                } else {
+                    queryGuardrail = nil
+                }
             }
 
             let elapsed = startedAt.duration(to: clock.now)
@@ -270,29 +289,10 @@ final class BrewStore {
         from appState: AppState,
         filter: BrewFilterCategory
     ) throws(RackError) -> [BrewSearchResult] {
-        let installed = try appState.catalogStore.listInstalledInventory(
+        try appState.catalogStore.listInstalledWithCatalogMetadata(
             kind: filter.packageKindFilter,
             outdatedOnly: filter == .outdated
         )
-        return installed.map { item in
-            let catalog =
-                (try? appState.catalogStore.catalogRecord(kind: item.kind, token: item.token))
-                ?? BrewCatalogRecord(
-                    kind: item.kind,
-                    token: item.token,
-                    version: item.installedVersion,
-                    tap: item.tap,
-                    runtimeOwner: item.kind == .formula
-                        ? RuntimeGuardrail.runtimeOwnerTag(forFormulaToken: item.token) : nil
-                )
-            return BrewSearchResult(
-                record: catalog,
-                installedVersion: item.installedVersion,
-                outdated: item.outdated,
-                rankTier: 0,
-                score: 0
-            )
-        }
     }
 
     private func evaluateQueryGuardrail(
@@ -385,9 +385,19 @@ final class BrewStore {
         let installedVersions = [result.installedVersion ?? installed?.installedVersion].compactMap { $0 }
         let sampleCaveats: String? =
             if result.record.hasPkgArtifact {
-                "This Cask installs a .pkg system installer and requires administrator authentication in the terminal drawer."
+                String(
+                    localized: "brew.caveat.fallback_pkg_elevation",
+                    defaultValue:
+                        "This Cask installs a .pkg system installer and requires administrator authentication in the terminal drawer.",
+                    table: "CoreViews"
+                )
             } else if result.record.runtimeOwner == "vfox" {
-                "Managed language runtime: CmdRack recommends installing this runtime via SDKs · vfox to avoid PATH shadowing."
+                String(
+                    localized: "brew.caveat.fallback_runtime_vfox",
+                    defaultValue:
+                        "Managed language runtime: CmdRack recommends installing this runtime via SDKs · vfox to avoid PATH shadowing.",
+                    table: "CoreViews"
+                )
             } else {
                 nil
             }
@@ -435,9 +445,6 @@ final class BrewStore {
 
         do {
             let report = try await appState.brewService.syncCatalog(force: force)
-            if !appState.hasActiveWriteTask {
-                _ = try? await appState.brewService.refreshInstalledInventory()
-            }
             refreshMetadataCounts()
             executeSearchImmediately()
             let total = report.formula.recordCount + report.cask.recordCount
@@ -446,6 +453,22 @@ final class BrewStore {
                 defaultValue: "Synced \(total) Homebrew packages in \(report.durationMS) ms.",
                 table: "CoreViews"
             )
+
+            if !appState.hasActiveWriteTask {
+                do {
+                    _ = try await appState.brewService.refreshInstalledInventory()
+                    refreshMetadataCounts()
+                    executeSearchImmediately()
+                } catch {
+                    appState.errorCenter.present(
+                        error,
+                        context: "Refresh Homebrew Inventory",
+                        retryAction: { [weak self] in
+                            await self?.retryInventoryRefreshOnly()
+                        }
+                    )
+                }
+            }
         } catch {
             recoverableErrorMessage = CredentialRedactor.redact(error.localizedDescription())
             appState.errorCenter.present(
@@ -464,7 +487,8 @@ final class BrewStore {
         action: BrewMutationAction,
         kind: PackageKind,
         target: String,
-        bypassRuntimeGuardrail: Bool = false
+        bypassRuntimeGuardrail: Bool = false,
+        expectedPresentationID: UUID? = nil
     ) async {
         guard let appState, !isPlanningMutation else { return }
 
@@ -480,6 +504,9 @@ final class BrewStore {
                 bypassRuntimeGuardrail: bypassRuntimeGuardrail,
                 appState: appState
             )
+            if let expectedPresentationID, presentedPlan?.id != expectedPresentationID {
+                return
+            }
             presentedPlan = PresentedBrewMutationPlan(plan: offlinePlan)
             return
         }
@@ -491,8 +518,14 @@ final class BrewStore {
                 target: target,
                 bypassRuntimeGuardrail: bypassRuntimeGuardrail
             )
+            if let expectedPresentationID, presentedPlan?.id != expectedPresentationID {
+                return
+            }
             presentedPlan = PresentedBrewMutationPlan(plan: plan)
         } catch {
+            if let expectedPresentationID, presentedPlan?.id != expectedPresentationID {
+                return
+            }
             appState.errorCenter.present(
                 error,
                 context: "Homebrew --dry-run Preview",
@@ -501,7 +534,8 @@ final class BrewStore {
                         action: action,
                         kind: kind,
                         target: target,
-                        bypassRuntimeGuardrail: bypassRuntimeGuardrail
+                        bypassRuntimeGuardrail: bypassRuntimeGuardrail,
+                        expectedPresentationID: expectedPresentationID
                     )
                 }
             )
@@ -586,7 +620,19 @@ final class BrewStore {
     }
 
     private func retryInventoryRefreshOnly() async {
-        guard let appState, !appState.hasActiveWriteTask else { return }
+        guard let appState else { return }
+        if appState.hasActiveWriteTask {
+            let busyTask =
+                appState.activeTask?.title ?? appState.activePlanExecution?.currentStepDescription ?? "Active task"
+            appState.errorCenter.present(
+                .engineBusy(engine: EngineKind.brew.rawValue, activeTask: busyTask),
+                context: "Refresh Homebrew Inventory",
+                retryAction: { [weak self] in
+                    await self?.retryInventoryRefreshOnly()
+                }
+            )
+            return
+        }
         do {
             _ = try await appState.brewService.refreshInstalledInventory()
             refreshMetadataCounts()
@@ -621,6 +667,8 @@ final class BrewStore {
 
     func loadBrewEnvSettings() {
         guard let appState else { return }
+        envSettingsStatusMessage = nil
+        envSettingsValidationError = nil
         if let loaded = try? appState.brewService.readBrewEnvSettings() {
             envSettings = loaded
         } else {
@@ -630,24 +678,55 @@ final class BrewStore {
     }
 
     func applyRecommendedBrewEnvDefaults() {
+        envSettingsValidationError = nil
         envSettings.noEnvHints = BrewEnvironmentSettings.recommendedDefaults.noEnvHints
         envSettings.cleanupMaxAgeDays = BrewEnvironmentSettings.recommendedDefaults.cleanupMaxAgeDays
         envSettings.autoUpdateSeconds = BrewEnvironmentSettings.recommendedDefaults.autoUpdateSeconds
-        syncEnvSettingsTextFields()
+        // Preserve unsaved advanced text fields (`downloadConcurrencyText`, `apiDomainText`).
+        cleanupDaysText = envSettings.cleanupMaxAgeDays.map(String.init) ?? ""
+        autoUpdateSecsText = envSettings.autoUpdateSeconds.map(String.init) ?? ""
     }
 
     func saveBrewEnvSettings() {
         guard let appState, !isSavingEnvSettings else { return }
         isSavingEnvSettings = true
         envSettingsStatusMessage = nil
+        envSettingsValidationError = nil
         defer { isSavingEnvSettings = false }
 
         var updated = envSettings
+
         let trimmedDays = cleanupDaysText.trimmingCharacters(in: .whitespacesAndNewlines)
-        updated.cleanupMaxAgeDays = trimmedDays.isEmpty ? nil : Int(trimmedDays)
+        if trimmedDays.isEmpty {
+            updated.cleanupMaxAgeDays = nil
+        } else {
+            guard let parsedDays = Int(trimmedDays), (0...3_650).contains(parsedDays) else {
+                envSettingsValidationError = String(
+                    localized: "brew.env.error.invalid_cleanup_days",
+                    defaultValue:
+                        "HOMEBREW_CLEANUP_MAX_AGE_DAYS must be a whole number between 0 and 3650 (or blank to unset).",
+                    table: "CoreViews"
+                )
+                return
+            }
+            updated.cleanupMaxAgeDays = parsedDays
+        }
 
         let trimmedAutoSecs = autoUpdateSecsText.trimmingCharacters(in: .whitespacesAndNewlines)
-        updated.autoUpdateSeconds = trimmedAutoSecs.isEmpty ? nil : Int(trimmedAutoSecs)
+        if trimmedAutoSecs.isEmpty {
+            updated.autoUpdateSeconds = nil
+        } else {
+            guard let parsedSecs = Int(trimmedAutoSecs), (0...31_536_000).contains(parsedSecs) else {
+                envSettingsValidationError = String(
+                    localized: "brew.env.error.invalid_auto_update_secs",
+                    defaultValue:
+                        "HOMEBREW_AUTO_UPDATE_SECS must be a whole number between 0 and 31536000 (or blank to unset).",
+                    table: "CoreViews"
+                )
+                return
+            }
+            updated.autoUpdateSeconds = parsedSecs
+        }
 
         let trimmedConcurrency = downloadConcurrencyText.trimmingCharacters(in: .whitespacesAndNewlines)
         updated.downloadConcurrency = trimmedConcurrency.isEmpty ? nil : trimmedConcurrency
@@ -656,13 +735,27 @@ final class BrewStore {
         updated.apiDomain = trimmedDomain.isEmpty ? nil : trimmedDomain
 
         do {
-            _ = try appState.brewService.applyBrewEnvSettings(updated)
+            let result = try appState.brewService.applyBrewEnvSettings(updated)
             envSettings = updated
-            envSettingsStatusMessage = String(
-                localized: "brew.env.saved",
-                defaultValue: "Saved to brew.env with backup.",
-                table: "CoreViews"
-            )
+            if !result.didModifyFile {
+                envSettingsStatusMessage = String(
+                    localized: "brew.env.no_changes",
+                    defaultValue: "No changes to brew.env.",
+                    table: "CoreViews"
+                )
+            } else if result.backupURL != nil {
+                envSettingsStatusMessage = String(
+                    localized: "brew.env.saved",
+                    defaultValue: "Saved to brew.env with backup.",
+                    table: "CoreViews"
+                )
+            } else {
+                envSettingsStatusMessage = String(
+                    localized: "brew.env.saved_no_backup",
+                    defaultValue: "Saved to brew.env.",
+                    table: "CoreViews"
+                )
+            }
         } catch {
             appState.errorCenter.present(error, context: "Save brew.env Settings")
         }
@@ -766,7 +859,13 @@ final class BrewStore {
             for await event in stream {
                 guard !Task.isCancelled, let self else { break }
                 switch event {
-                case .brewInventoryChanged, .caskInventoryChanged, .catalogUpdated:
+                case .brewInventoryChanged, .caskInventoryChanged:
+                    self.refreshMetadataCounts()
+                    self.executeSearchImmediately()
+                    if let current = self.selectedResult {
+                        self.loadDetail(for: current)
+                    }
+                case .catalogUpdated:
                     self.refreshMetadataCounts()
                     self.executeSearchImmediately()
                 case .preferencesChanged:

@@ -62,7 +62,7 @@ final class OverviewStore {
         if let probe = probeReport, !probe.isReadyForCoreWorkflows {
             return true
         }
-        if let vulns = vulnsReport, !vulns.ok {
+        if let vulns = vulnsReport, !vulns.complete {
             return true
         }
         if highSeverityFixableVulnsCount > 0 {
@@ -216,7 +216,7 @@ final class OverviewStore {
         defer { isRunningVulns = false }
 
         do {
-            let report = try await appState.brewService.vulnsSummary(severity: "high", fixAvailableOnly: true)
+            let report = try await appState.brewService.vulnsSummary()
             vulnsReport = report
             vulnsUpdatedAt = report.updatedAt
         } catch {
@@ -290,6 +290,7 @@ final class OverviewStore {
             _ = try await appState.brewService.syncCatalog(force: true)
             if probeReport?.homebrew.isReady == true {
                 _ = try? await appState.brewService.refreshInstalledInventory()
+                outdatedSummary = nil
             }
             _ = try? await appState.vfoxService.syncPluginCatalog()
             loadCachedSnapshots(from: appState)
@@ -320,8 +321,11 @@ final class OverviewStore {
             for await event in stream {
                 guard !Task.isCancelled, let self, let currentAppState = self.appState else { break }
                 switch event {
-                case .brewInventoryChanged, .caskInventoryChanged, .vfoxInventoryChanged,
-                    .catalogUpdated, .diagnosticsUpdated:
+                case .brewInventoryChanged, .caskInventoryChanged:
+                    self.outdatedSummary = nil
+                    self.loadCachedSnapshots(from: currentAppState)
+                    self.lastUpdatedAt = Date()
+                case .vfoxInventoryChanged, .catalogUpdated, .diagnosticsUpdated:
                     self.loadCachedSnapshots(from: currentAppState)
                     self.lastUpdatedAt = Date()
                 case .shellConfigChanged:
@@ -329,21 +333,21 @@ final class OverviewStore {
                     self.lastUpdatedAt = Date()
                 case .proxyConfigChanged:
                     self.loadProxySummary(from: currentAppState)
-                case .networkStatusChanged:
+                case let .networkStatusChanged(isOnline, timestamp):
                     if let existing = self.probeReport {
                         self.probeReport = EnvironmentProbeReport(
                             network: NetworkProbeResult(
                                 probeURL: existing.network.probeURL,
-                                isOnline: currentAppState.isOnline,
-                                statusCode: existing.network.statusCode,
+                                isOnline: isOnline,
+                                statusCode: isOnline ? existing.network.statusCode : nil,
                                 latencyMS: existing.network.latencyMS,
-                                errorDetail: currentAppState.isOnline ? nil : existing.network.errorDetail,
-                                probedAt: Date()
+                                errorDetail: isOnline ? nil : existing.network.errorDetail,
+                                probedAt: timestamp
                             ),
                             xcodeCLT: existing.xcodeCLT,
                             homebrew: existing.homebrew,
                             vfox: existing.vfox,
-                            probedAt: Date()
+                            probedAt: existing.probedAt
                         )
                     }
                 case .preferencesChanged, .activeTaskChanged:

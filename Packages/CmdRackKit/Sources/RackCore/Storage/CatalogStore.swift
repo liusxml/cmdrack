@@ -1,6 +1,13 @@
 public import Foundation
 import GRDB
 
+/// Status filter applied in SQL before `LIMIT` during `CatalogStore.search(...)`.
+public enum CatalogStatusFilter: String, Codable, Sendable, Equatable, Hashable, CaseIterable {
+    case all
+    case installedOnly
+    case outdatedOnly
+}
+
 /// Strongly-typed cache and full-text search store backed by `catalog.db`.
 ///
 /// Supports partial-by-`PackageKind` atomic replacement with chunked staging inserts,
@@ -226,9 +233,13 @@ public struct CatalogStore: Sendable {
     /// - Tier 0: Exact `token` or `fullName` match (case-insensitive).
     /// - Tier 1: Exact `aliasesText`/`oldnamesText` token match or `token` prefix match.
     /// - Tier 2: FTS5 `bm25(brew_catalog_fts)` ranked full-text match.
+    ///
+    /// When `statusFilter` is `.installedOnly` or `.outdatedOnly`, status filtering is pushed down
+    /// into SQL before `LIMIT` so uninstalled rows never crowd out installed/outdated matches.
     public func search(
         query: String,
         kind: PackageKind? = nil,
+        statusFilter: CatalogStatusFilter = .all,
         limit: Int = 20
     ) throws(RackError) -> [BrewSearchResult] {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -240,6 +251,7 @@ public struct CatalogStore: Sendable {
         let prefixUpperBound = folded + "\u{10FFFF}"
         let fetchCap = max(limit * 2, 40)
         let ftsExpression = Self.makeFTS5MatchExpression(for: trimmed)
+        let (joinSQL, statusWhereSQL) = Self.statusJoinAndWhereSQL(for: statusFilter)
 
         return try databaseManager.readCatalog { db in
             var bestByID: [String: BrewSearchResult] = [:]
@@ -267,12 +279,13 @@ public struct CatalogStore: Sendable {
                         c.runtime_owner, c.has_pkg_artifact, c.deprecated, c.disabled,
                         i.installed_version, i.outdated
                     FROM brew_catalog c
-                    LEFT JOIN installed_inventory i ON i.id = c.id
+                    \(joinSQL)
                     WHERE (
                         (c.token >= ? COLLATE NOCASE AND c.token <= ? COLLATE NOCASE)
                         OR c.full_name = ? COLLATE NOCASE
                     )
                     \(kindFilterSQL)
+                    \(statusWhereSQL)
                     ORDER BY
                         CASE WHEN c.token = ? COLLATE NOCASE OR c.full_name = ? COLLATE NOCASE THEN 0 ELSE 1 END,
                         length(c.token) ASC
@@ -296,6 +309,7 @@ public struct CatalogStore: Sendable {
                         in: db,
                         matchExpression: aliasFilter,
                         kind: kind,
+                        statusFilter: statusFilter,
                         limit: fetchCap,
                         foldedQuery: folded,
                         into: &bestByID
@@ -307,8 +321,21 @@ public struct CatalogStore: Sendable {
                     in: db,
                     matchExpression: ftsExpression,
                     kind: kind,
+                    statusFilter: statusFilter,
                     limit: fetchCap,
                     foldedQuery: folded,
+                    into: &bestByID
+                )
+            }
+
+            // 4. Include inventory-only (e.g. custom tap) installed packages when searching installed/outdated scopes.
+            if statusFilter != .all {
+                try Self.mergeInventoryOnlyMatches(
+                    in: db,
+                    foldedQuery: folded,
+                    kind: kind,
+                    outdatedOnly: statusFilter == .outdatedOnly,
+                    limit: fetchCap,
                     into: &bestByID
                 )
             }
@@ -318,10 +345,24 @@ public struct CatalogStore: Sendable {
         } ?? []
     }
 
+    private static func statusJoinAndWhereSQL(
+        for statusFilter: CatalogStatusFilter
+    ) -> (joinSQL: String, whereSQL: String) {
+        switch statusFilter {
+        case .all:
+            ("LEFT JOIN installed_inventory i ON i.id = c.id", "")
+        case .installedOnly:
+            ("INNER JOIN installed_inventory i ON i.id = c.id", "")
+        case .outdatedOnly:
+            ("INNER JOIN installed_inventory i ON i.id = c.id", "AND i.outdated = 1")
+        }
+    }
+
     private static func mergeExactAliasMatches(
         in db: Database,
         matchExpression: String,
         kind: PackageKind?,
+        statusFilter: CatalogStatusFilter,
         limit: Int,
         foldedQuery: String,
         into bestByID: inout [String: BrewSearchResult]
@@ -334,6 +375,7 @@ public struct CatalogStore: Sendable {
         } else {
             kindClause = ""
         }
+        let (joinSQL, statusWhereSQL) = statusJoinAndWhereSQL(for: statusFilter)
         let needle = " \(foldedQuery) "
         arguments.append(needle)
         arguments.append(needle)
@@ -355,9 +397,10 @@ public struct CatalogStore: Sendable {
                     brew_catalog_fts.rank AS rank_score
                 FROM brew_catalog_fts
                 JOIN brew_catalog c ON c.rowid_id = brew_catalog_fts.rowid
-                LEFT JOIN installed_inventory i ON i.id = c.id
+                \(joinSQL)
                 WHERE brew_catalog_fts MATCH ?
                 \(kindClause)
+                \(statusWhereSQL)
                 AND (
                     instr(' ' || \(normalizeAliases) || ' ', ?) > 0
                     OR instr(' ' || \(normalizeOldnames) || ' ', ?) > 0
@@ -377,31 +420,13 @@ public struct CatalogStore: Sendable {
         in db: Database,
         matchExpression: String,
         kind: PackageKind?,
+        statusFilter: CatalogStatusFilter,
         limit: Int,
         foldedQuery: String,
         into bestByID: inout [String: BrewSearchResult]
     ) throws {
         let cursor: RowCursor
-        if let kind {
-            cursor = try Row.fetchCursor(
-                db,
-                sql: """
-                    SELECT
-                        c.id, c.kind, c.token, c.full_name, c.display_name,
-                        c.aliases_text, c.oldnames_text, c.desc, c.version, c.tap,
-                        c.runtime_owner, c.has_pkg_artifact, c.deprecated, c.disabled,
-                        i.installed_version, i.outdated,
-                        brew_catalog_fts.rank AS rank_score
-                    FROM brew_catalog_fts
-                    JOIN brew_catalog c ON c.rowid_id = brew_catalog_fts.rowid
-                    LEFT JOIN installed_inventory i ON i.id = c.id
-                    WHERE brew_catalog_fts MATCH ? AND c.kind = ?
-                    ORDER BY brew_catalog_fts.rank
-                    LIMIT ?
-                    """,
-                arguments: [matchExpression, kind.rawValue, limit]
-            )
-        } else {
+        if kind == nil && statusFilter == .all {
             cursor = try Row.fetchCursor(
                 db,
                 sql: """
@@ -424,9 +449,117 @@ public struct CatalogStore: Sendable {
                     """,
                 arguments: [matchExpression, limit]
             )
+        } else {
+            var arguments: [any DatabaseValueConvertible] = [matchExpression]
+            let kindClause: String
+            if let kind {
+                kindClause = "AND c.kind = ?"
+                arguments.append(kind.rawValue)
+            } else {
+                kindClause = ""
+            }
+            let (joinSQL, statusWhereSQL) = statusJoinAndWhereSQL(for: statusFilter)
+            arguments.append(limit)
+
+            cursor = try Row.fetchCursor(
+                db,
+                sql: """
+                    SELECT
+                        c.id, c.kind, c.token, c.full_name, c.display_name,
+                        c.aliases_text, c.oldnames_text, c.desc, c.version, c.tap,
+                        c.runtime_owner, c.has_pkg_artifact, c.deprecated, c.disabled,
+                        i.installed_version, i.outdated,
+                        brew_catalog_fts.rank AS rank_score
+                    FROM brew_catalog_fts
+                    JOIN brew_catalog c ON c.rowid_id = brew_catalog_fts.rowid
+                    \(joinSQL)
+                    WHERE brew_catalog_fts MATCH ?
+                    \(kindClause)
+                    \(statusWhereSQL)
+                    ORDER BY brew_catalog_fts.rank
+                    LIMIT ?
+                    """,
+                arguments: StatementArguments(arguments)
+            )
         }
         while let row = try cursor.next() {
             let candidate = classifySearchRow(row, foldedQuery: foldedQuery, hasRankScore: true)
+            mergeCandidate(candidate, into: &bestByID)
+        }
+    }
+
+    private static func mergeInventoryOnlyMatches(
+        in db: Database,
+        foldedQuery: String,
+        kind: PackageKind?,
+        outdatedOnly: Bool,
+        limit: Int,
+        into bestByID: inout [String: BrewSearchResult]
+    ) throws {
+        var clauses: [String] = ["c.id IS NULL"]
+        var arguments: [any DatabaseValueConvertible] = []
+        let pattern = "%" + escapeLikePattern(foldedQuery) + "%"
+        clauses.append("(lower(i.token) LIKE ? ESCAPE '\\' OR lower(i.tap) LIKE ? ESCAPE '\\')")
+        arguments.append(pattern)
+        arguments.append(pattern)
+
+        if let kind {
+            clauses.append("i.kind = ?")
+            arguments.append(kind.rawValue)
+        }
+        if outdatedOnly {
+            clauses.append("i.outdated = 1")
+        }
+        arguments.append(limit)
+
+        let whereSQL = clauses.joined(separator: " AND ")
+        let cursor = try Row.fetchCursor(
+            db,
+            sql: """
+                SELECT i.kind, i.token, i.tap, i.installed_version, i.outdated
+                FROM installed_inventory i
+                LEFT JOIN brew_catalog c ON c.id = i.id
+                WHERE \(whereSQL)
+                ORDER BY i.token COLLATE NOCASE ASC
+                LIMIT ?
+                """,
+            arguments: StatementArguments(arguments)
+        )
+
+        while let row = try cursor.next() {
+            let kindRaw: String = row[0]
+            let itemKind: PackageKind = (kindRaw == PackageKind.cask.rawValue) ? .cask : .formula
+            let token: String = row[1]
+            let tap: String = row[2]
+            let installedVersion: String = row[3]
+            let outdated = (row[4] as Int) != 0
+            let record = BrewCatalogRecord(
+                kind: itemKind,
+                token: token,
+                version: installedVersion,
+                tap: tap,
+                runtimeOwner: itemKind == .formula ? RuntimeGuardrail.runtimeOwnerTag(forFormulaToken: token) : nil
+            )
+            let tokenLower = token.lowercased()
+            let rankTier: Int
+            let score: Double
+            if tokenLower == foldedQuery {
+                rankTier = 0
+                score = 0.0
+            } else if tokenLower.hasPrefix(foldedQuery) {
+                rankTier = 1
+                score = 1.0 + Double(tokenLower.count - foldedQuery.count) * 0.001
+            } else {
+                rankTier = 2
+                score = 0.0
+            }
+            let candidate = BrewSearchResult(
+                record: record,
+                installedVersion: installedVersion,
+                outdated: outdated,
+                rankTier: rankTier,
+                score: score
+            )
             mergeCandidate(candidate, into: &bestByID)
         }
     }
@@ -519,6 +652,71 @@ public struct CatalogStore: Sendable {
                 arguments: StatementArguments(arguments)
             )
             return try rows.map(Self.decodeInstalledRecord)
+        } ?? []
+    }
+
+    /// Returns installed packages enriched with `brew_catalog` metadata in a single batched `LEFT JOIN`
+    /// query, synthesizing fallback `BrewCatalogRecord` entries for inventory-only (custom tap) items.
+    public func listInstalledWithCatalogMetadata(
+        kind: PackageKind? = nil,
+        outdatedOnly: Bool = false
+    ) throws(RackError) -> [BrewSearchResult] {
+        try databaseManager.readCatalog { db in
+            var clauses: [String] = []
+            var arguments: [any DatabaseValueConvertible] = []
+            if let kind {
+                clauses.append("i.kind = ?")
+                arguments.append(kind.rawValue)
+            }
+            if outdatedOnly {
+                clauses.append("i.outdated = 1")
+            }
+            let whereSQL = clauses.isEmpty ? "" : "WHERE " + clauses.joined(separator: " AND ")
+            let rows = try Row.fetchAll(
+                db,
+                sql: """
+                    SELECT
+                        c.id, c.kind, c.token, c.full_name, c.display_name,
+                        c.aliases_text, c.oldnames_text, c.desc, c.version, c.tap,
+                        c.runtime_owner, c.has_pkg_artifact, c.deprecated, c.disabled,
+                        i.kind AS inv_kind, i.token AS inv_token, i.tap AS inv_tap,
+                        i.installed_version, i.outdated
+                    FROM installed_inventory i
+                    LEFT JOIN brew_catalog c ON c.id = i.id
+                    \(whereSQL)
+                    ORDER BY i.token COLLATE NOCASE ASC
+                    """,
+                arguments: StatementArguments(arguments)
+            )
+            return rows.map { row in
+                let installedVersion: String = row[17]
+                let outdated = (row[18] as Int) != 0
+                let catalogID: String? = row[0]
+                let record: BrewCatalogRecord
+                if catalogID != nil {
+                    record = Self.decodeCatalogRecord(from: row)
+                } else {
+                    let kindRaw: String = row[14]
+                    let itemKind: PackageKind = (kindRaw == PackageKind.cask.rawValue) ? .cask : .formula
+                    let token: String = row[15]
+                    let tap: String = row[16]
+                    record = BrewCatalogRecord(
+                        kind: itemKind,
+                        token: token,
+                        version: installedVersion,
+                        tap: tap,
+                        runtimeOwner: itemKind == .formula
+                            ? RuntimeGuardrail.runtimeOwnerTag(forFormulaToken: token) : nil
+                    )
+                }
+                return BrewSearchResult(
+                    record: record,
+                    installedVersion: installedVersion,
+                    outdated: outdated,
+                    rankTier: 0,
+                    score: 0
+                )
+            }
         } ?? []
     }
 

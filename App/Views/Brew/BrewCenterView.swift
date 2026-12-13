@@ -41,12 +41,14 @@ struct BrewCenterView: View {
                 },
                 onBypassGuardrail: {
                     let plan = presented.plan
+                    let presentationID = presented.id
                     Task {
                         await store.preparePlan(
                             action: plan.action,
                             kind: plan.kind,
                             target: plan.target,
-                            bypassRuntimeGuardrail: true
+                            bypassRuntimeGuardrail: true,
+                            expectedPresentationID: presentationID
                         )
                     }
                 },
@@ -984,7 +986,7 @@ struct BrewCenterView: View {
                     .textSelection(.enabled)
                 }
 
-                if !detail.homepage.isEmpty, let homepageURL = URL(string: detail.homepage) {
+                if !detail.homepage.isEmpty {
                     GridRow {
                         Text(
                             String(
@@ -993,9 +995,17 @@ struct BrewCenterView: View {
                         )
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                        Link(detail.homepage, destination: homepageURL)
-                            .font(.caption)
-                            .lineLimit(1)
+                        if let homepageURL = Self.validatedHTTPURL(from: detail.homepage) {
+                            Link(detail.homepage, destination: homepageURL)
+                                .font(.caption)
+                                .lineLimit(1)
+                        } else {
+                            Text(CredentialRedactor.sanitizeUntrustedText(detail.homepage, maxLength: 200))
+                                .font(.caption.monospaced())
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .textSelection(.enabled)
+                        }
                     }
                 }
             }
@@ -1091,6 +1101,19 @@ struct BrewCenterView: View {
     private func jumpToVfox(plugin: String) {
         VfoxStore.pendingPluginSelection = plugin
         appState.selectedSection = .vfox
+    }
+
+    private static func validatedHTTPURL(from raw: String) -> URL? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: trimmed),
+            let scheme = url.scheme?.lowercased(),
+            scheme == "http" || scheme == "https",
+            let host = url.host,
+            !host.isEmpty
+        else {
+            return nil
+        }
+        return url
     }
 }
 
@@ -1561,6 +1584,14 @@ private struct BrewEnvSettingsSheet: View {
                             }
                             .buttonStyle(.bordered)
                         }
+                    }
+                }
+
+                if let validationError = store.envSettingsValidationError {
+                    Section {
+                        Label(validationError, systemImage: "exclamationmark.triangle.fill")
+                            .font(.caption)
+                            .foregroundStyle(.red)
                     }
                 }
 

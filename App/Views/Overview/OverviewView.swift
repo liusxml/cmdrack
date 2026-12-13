@@ -394,7 +394,7 @@ struct OverviewView: View {
                     systemImage: "network",
                     versionText: proxyModeLabel,
                     detailText: networkStatusDetail,
-                    isReady: appState.isOnline,
+                    isReady: store.probeReport?.network.isOnline ?? appState.isOnline,
                     actionTitle: String(
                         localized: "overview.jump.proxy_settings",
                         defaultValue: "Proxy Settings",
@@ -803,25 +803,31 @@ struct OverviewView: View {
                 }
             }
 
-            if let report = store.vulnsReport, !report.findings.isEmpty {
-                Divider()
-                VStack(alignment: .leading, spacing: 6) {
-                    ForEach(Array(report.findings.prefix(5).enumerated()), id: \.offset) { _, finding in
+            if let report = store.vulnsReport {
+                let fixableHighFindings: [(finding: BrewVulnerabilityFinding, entries: [BrewVulnerabilityEntry])] =
+                    report.findings.compactMap { finding in
                         let highEntries = finding.vulnerabilities.filter { $0.isHighOrCritical && $0.hasFixAvailable }
-                        let displayEntries = highEntries.isEmpty ? finding.vulnerabilities : highEntries
-                        HStack(alignment: .top, spacing: 8) {
-                            Text(finding.formula)
-                                .font(.caption.monospaced().weight(.semibold))
-                            Text(finding.version)
-                                .font(.caption.monospaced())
-                                .foregroundStyle(.secondary)
-                            Spacer()
-                            if let first = displayEntries.first {
-                                let label = first.aliases.first ?? first.id
-                                let fix = first.fixedVersions.first ?? ""
-                                Text(fix.isEmpty ? "\(label) (\(first.severity))" : "\(label) → \(fix)")
+                        guard !highEntries.isEmpty else { return nil }
+                        return (finding, highEntries)
+                    }
+                if !fixableHighFindings.isEmpty {
+                    Divider()
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(Array(fixableHighFindings.prefix(5).enumerated()), id: \.offset) { _, item in
+                            HStack(alignment: .top, spacing: 8) {
+                                Text(item.finding.formula)
+                                    .font(.caption.monospaced().weight(.semibold))
+                                Text(item.finding.version)
                                     .font(.caption.monospaced())
-                                    .foregroundStyle(.red)
+                                    .foregroundStyle(.secondary)
+                                Spacer()
+                                if let first = item.entries.first {
+                                    let label = first.aliases.first ?? first.id
+                                    let fix = first.fixedVersions.first ?? ""
+                                    Text(fix.isEmpty ? "\(label) (\(first.severity))" : "\(label) → \(fix)")
+                                        .font(.caption.monospaced())
+                                        .foregroundStyle(.red)
+                                }
                             }
                         }
                     }
