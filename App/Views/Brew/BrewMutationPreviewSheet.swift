@@ -1,0 +1,196 @@
+import RackCore
+import SwiftUI
+
+/// Two-stage `--dry-run` mutation confirmation sheet unified on `RackSheetScaffold`.
+struct BrewMutationPreviewSheet: View {
+    let presentedPlan: PresentedBrewMutationPlan
+    let sanitizedDryRunOutput: String
+    let isExecuting: Bool
+    let onSwitchToVfox: (String) -> Void
+    let onBypassGuardrail: () -> Void
+    let onConfirm: () -> Void
+    let onCancel: () -> Void
+
+    @State private var isBypassExpanded = false
+
+    private var plan: BrewMutationPlan { presentedPlan.plan }
+
+    var body: some View {
+        RackSheetScaffold(
+            title: String(
+                localized: "brew.plan.sheet.title",
+                defaultValue: "Review Homebrew --dry-run Plan",
+                table: "CoreViews"
+            ),
+            subtitle:
+                "\(plan.action.rawValue.capitalized) · \(plan.kind == .cask ? "Cask" : "Formula") · \(plan.target)",
+            isMonospacedSubtitle: true,
+            systemImage: "doc.text.magnifyingglass",
+            tone: plan.action == .uninstall ? .destructive : .accent,
+            sizing: RackSheetSizing(minWidth: 560, idealWidth: 600, minHeight: 420, idealHeight: 480),
+            cancel: RackSheetCancelAction(
+                String(localized: "brew.plan.sheet.cancel", defaultValue: "Cancel", table: "CoreViews"),
+                accessibilityID: "cmdrack.brew.planCancel",
+                isDisabled: isExecuting,
+                action: onCancel
+            ),
+            primary: RackSheetPrimaryAction(
+                String(localized: "brew.plan.sheet.confirm", defaultValue: "Confirm & Execute", table: "CoreViews"),
+                role: plan.action == .uninstall ? .destructive : nil,
+                accessibilityID: "cmdrack.brew.planConfirm",
+                isDisabled: plan.shouldRedirectToVfox,
+                isSubmitting: isExecuting,
+                action: onConfirm
+            )
+        ) {
+            VStack(alignment: .leading, spacing: RackSpacing.md) {
+                commandSummarySection
+
+                if plan.shouldRedirectToVfox, let guardrail = plan.guardrailClassification {
+                    guardrailRedirectSection(guardrail: guardrail)
+                } else {
+                    if plan.requiresElevation {
+                        elevationNoticeBanner
+                    }
+
+                    if !plan.affectedPackages.isEmpty {
+                        affectedPackagesSection
+                    }
+
+                    dryRunOutputSection
+                }
+            }
+        }
+    }
+
+    private var commandSummarySection: some View {
+        VStack(alignment: .leading, spacing: RackSpacing.xxs) {
+            Text(
+                String(
+                    localized: "brew.plan.sheet.command",
+                    defaultValue: "Command",
+                    table: "CoreViews"
+                )
+            )
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(.secondary)
+
+            RackCodeContainer(text: "brew \(plan.arguments.joined(separator: " "))", axes: .horizontal)
+        }
+    }
+
+    private func guardrailRedirectSection(guardrail: OwnershipClassification) -> some View {
+        let plugin = guardrail.vfoxPlugin ?? "vfox"
+        return VStack(alignment: .leading, spacing: RackSpacing.sm) {
+            RackInlineBanner(
+                severity: .warning,
+                style: .insetCard,
+                message: String(
+                    localized: "brew.plan.sheet.guardrail_blocked",
+                    defaultValue:
+                        "Blocked by runtime guardrail: '\(plan.target)' is a language runtime recommended for vfox plugin '\(plugin)'.",
+                    table: "CoreViews"
+                ),
+                symbolName: "arrow.triangle.branch",
+                actionTitle: String(
+                    localized: "brew.guardrail.jump_vfox",
+                    defaultValue: "Open '\(plugin)' in SDKs · vfox",
+                    table: "CoreViews"
+                ),
+                actionProminent: true,
+                onAction: { onSwitchToVfox(plugin) }
+            )
+
+            DisclosureGroup(
+                isExpanded: $isBypassExpanded,
+                content: {
+                    Button(
+                        String(
+                            localized: "brew.plan.sheet.bypass_replan",
+                            defaultValue: "Override Guardrail & Preview Homebrew --dry-run",
+                            table: "CoreViews"
+                        ),
+                        action: onBypassGuardrail
+                    )
+                    .buttonStyle(.bordered)
+                    .controlSize(.regular)
+                    .padding(.top, RackSpacing.xs)
+                },
+                label: {
+                    Text(
+                        String(
+                            localized: "brew.guardrail.escape_toggle",
+                            defaultValue: "Advanced Override: Install via Homebrew Instead",
+                            table: "CoreViews"
+                        )
+                    )
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .rackTouchHitTarget()
+                }
+            )
+        }
+    }
+
+    private var elevationNoticeBanner: some View {
+        let reasonsText = plan.elevationReasons.joined(separator: ", ")
+        return RackInlineBanner(
+            severity: .warning,
+            style: .insetCard,
+            title: String(
+                localized: "brew.plan.sheet.elevation_title",
+                defaultValue: "Administrator Authentication Required",
+                table: "CoreViews"
+            ),
+            message: String(
+                localized: "brew.plan.sheet.elevation_body",
+                defaultValue:
+                    "Reasons: \(reasonsText). The interactive terminal drawer will open and focus automatically for password or Touch ID.",
+                table: "CoreViews"
+            ),
+            symbolName: "lock.fill"
+        )
+    }
+
+    private var affectedPackagesSection: some View {
+        RackSectionCard(
+            title: String(
+                localized: "brew.plan.sheet.affected",
+                defaultValue: "Affected Packages (\(plan.affectedPackages.count))",
+                table: "CoreViews"
+            ),
+            systemImage: "shippingbox"
+        ) {
+            Text(plan.affectedPackages.joined(separator: ", "))
+                .font(RackTypography.code)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private var dryRunOutputSection: some View {
+        VStack(alignment: .leading, spacing: RackSpacing.xxs) {
+            Text(
+                String(
+                    localized: "brew.plan.sheet.dry_run_output",
+                    defaultValue: "Live --dry-run Output",
+                    table: "CoreViews"
+                )
+            )
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(.secondary)
+
+            RackCodeContainer(
+                text: sanitizedDryRunOutput,
+                emptyPlaceholder: String(
+                    localized: "brew.plan.sheet.dry_run_empty",
+                    defaultValue: "No additional dry-run output reported.",
+                    table: "CoreViews"
+                ),
+                minHeight: 100,
+                axes: .horizontal
+            )
+        }
+    }
+}

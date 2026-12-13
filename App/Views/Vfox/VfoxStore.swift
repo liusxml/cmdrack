@@ -3,12 +3,58 @@ import Foundation
 import Observation
 import RackCore
 
+enum VfoxPluginFilter: String, CaseIterable, Identifiable, Sendable {
+    case all
+    case installed
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .all:
+            String(localized: "vfox.filter.all", defaultValue: "All", table: "CoreViews")
+        case .installed:
+            String(localized: "vfox.filter.installed", defaultValue: "Installed", table: "CoreViews")
+        }
+    }
+
+    var accessibilityID: String {
+        "cmdrack.vfox.filter.\(rawValue)"
+    }
+}
+
+enum VfoxWorkspaceTab: String, CaseIterable, Identifiable, Sendable {
+    case installedAndProject
+    case availableVersions
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .installedAndProject:
+            String(
+                localized: "vfox.tab.installed_project",
+                defaultValue: "Installed & Project",
+                table: "CoreViews"
+            )
+        case .availableVersions:
+            String(
+                localized: "vfox.tab.available",
+                defaultValue: "Available Versions",
+                table: "CoreViews"
+            )
+        }
+    }
+}
+
 struct VfoxPluginRowItem: Identifiable, Sendable, Equatable {
     var id: String { name }
     let name: String
     let description: String
     let sanitizedDescription: String
+    let sanitizedFullDescription: String
     let homepage: String
+    let sanitizedHomepage: String
     let registryURL: String
     let isInstalled: Bool
     let localEntry: VfoxLocalSDKEntry?
@@ -38,6 +84,18 @@ final class VfoxStore {
         }
     }
 
+    var pluginFilter: VfoxPluginFilter = .all {
+        didSet {
+            guard pluginFilter != oldValue else { return }
+            rebuildPluginRows()
+            if hasLoadedCatalog {
+                ensureValidSelection()
+            }
+        }
+    }
+
+    var activeWorkspaceTab: VfoxWorkspaceTab = .installedAndProject
+
     var versionSearchQuery = "" {
         didSet {
             guard versionSearchQuery != oldValue else { return }
@@ -50,6 +108,8 @@ final class VfoxStore {
             recomputeSelectedPluginState()
         }
     }
+    private(set) var installedPluginCount = 0
+    private(set) var totalPluginCount = 0
     private(set) var localMatrix: [VfoxLocalSDKEntry] = [] {
         didSet {
             recomputeSelectedPluginState()
@@ -82,6 +142,7 @@ final class VfoxStore {
         }
     }
     private(set) var filteredRemoteVersions: [VfoxAvailableVersionDTO] = []
+    private(set) var sanitizedRemoteNotesByVersion: [String: String] = [:]
     private(set) var isLoadingVersions = false
     private(set) var rateLimitNotice: VfoxRateLimitNotice?
     private(set) var versionsErrorMessage: String?
@@ -97,6 +158,7 @@ final class VfoxStore {
 
     // MARK: - Project `.vfox.toml` Binding State
 
+    var isProjectImporterPresented = false
     private(set) var selectedProjectURL: URL?
     private(set) var recentProjects: [RecentProjectRecord] = []
 
@@ -153,17 +215,43 @@ final class VfoxStore {
     private func recomputeFilteredRemoteVersions() {
         let versions = availableVersionsResult?.versions ?? []
         let trimmed = versionSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
-            filteredRemoteVersions = Array(versions.prefix(120))
-            return
+        let filtered: [VfoxAvailableVersionDTO]
+        if trimmed.isEmpty {
+            filtered = Array(versions.prefix(120))
+        } else {
+            let lowered = trimmed.lowercased()
+            filtered = Array(
+                versions.filter { item in
+                    item.version.lowercased().contains(lowered)
+                        || (item.note?.lowercased().contains(lowered) ?? false)
+                }.prefix(120)
+            )
         }
-        let lowered = trimmed.lowercased()
-        filteredRemoteVersions = Array(
-            versions.filter { item in
-                item.version.lowercased().contains(lowered)
-                    || (item.note?.lowercased().contains(lowered) ?? false)
-            }.prefix(120)
-        )
+        filteredRemoteVersions = filtered
+        var notes: [String: String] = [:]
+        notes.reserveCapacity(filtered.count)
+        for item in filtered {
+            if let note = item.note, !note.isEmpty {
+                notes[item.version] = CredentialRedactor.sanitizeUntrustedText(note, maxLength: 60)
+            }
+        }
+        sanitizedRemoteNotesByVersion = notes
+    }
+
+    func dismissStatusMessage() {
+        statusMessage = nil
+    }
+
+    func dismissVerificationMessage() {
+        lastVerificationMessage = nil
+    }
+
+    func dismissNewTerminalReminder() {
+        showNewTerminalReminder = false
+    }
+
+    func copyText(_ text: String) {
+        RackPasteboard.copy(text)
     }
 
     // MARK: - Lifecycle & Cross-Module Navigation
@@ -225,8 +313,12 @@ final class VfoxStore {
         pendingPluginSelection = nil
         catalogPlugins = []
         pluginSearchQuery = ""
+        pluginFilter = .all
+        activeWorkspaceTab = .installedAndProject
         versionSearchQuery = ""
         pluginRows = []
+        installedPluginCount = 0
+        totalPluginCount = 0
         localMatrix = []
         registrySyncState = nil
         selectedPluginName = nil
@@ -239,6 +331,7 @@ final class VfoxStore {
         showNewTerminalReminder = false
         lastChangedSummary = nil
         lastVerificationMessage = nil
+        isProjectImporterPresented = false
         selectedProjectURL = nil
         recentProjects = []
         isVfoxConfigSheetPresented = false
@@ -270,6 +363,10 @@ final class VfoxStore {
         }
 
         let previousQuery = pluginSearchQuery
+        let previousFilter = pluginFilter
+        if previousFilter != .all {
+            pluginFilter = .all
+        }
         if !previousQuery.isEmpty {
             pluginSearchQuery = ""
         }
@@ -283,6 +380,7 @@ final class VfoxStore {
         }
 
         if pluginRows.isEmpty {
+            pluginFilter = previousFilter
             pluginSearchQuery = previousQuery
             return false
         }
@@ -419,20 +517,13 @@ final class VfoxStore {
 
         var rows: [VfoxPluginRowItem] = []
         rows.reserveCapacity(allNames.count)
+        var installedTotal = 0
 
         for key in allNames {
             let catalog = catalogByName[key]
             let local = matrixByName[key]
             let canonicalName = catalog?.name ?? local?.plugin ?? key
             let description = catalog?.description ?? ""
-
-            if !trimmed.isEmpty {
-                let matchesName = canonicalName.lowercased().contains(trimmed)
-                let matchesDesc = description.lowercased().contains(trimmed)
-                if !matchesName && !matchesDesc {
-                    continue
-                }
-            }
 
             let isInstalled: Bool
             if let appState, appState.isUITestMode || appState.isPreviewMode {
@@ -443,16 +534,43 @@ final class VfoxStore {
                     || (appState?.vfoxService.installedPluginDirectory(for: canonicalName) != nil)
             }
 
+            if isInstalled {
+                installedTotal += 1
+            }
+
+            if pluginFilter == .installed && !isInstalled {
+                continue
+            }
+
+            if !trimmed.isEmpty {
+                let matchesName = canonicalName.lowercased().contains(trimmed)
+                let matchesDesc = description.lowercased().contains(trimmed)
+                if !matchesName && !matchesDesc {
+                    continue
+                }
+            }
+
             let sanitizedDesc =
                 description.isEmpty
                 ? ""
                 : CredentialRedactor.sanitizeUntrustedText(description, maxLength: 90)
+            let sanitizedFullDesc =
+                description.isEmpty
+                ? ""
+                : CredentialRedactor.sanitizeUntrustedText(description, maxLength: 240)
+            let homepage = catalog?.homepage ?? ""
+            let sanitizedHome =
+                homepage.isEmpty
+                ? ""
+                : CredentialRedactor.sanitizeUntrustedText(homepage, maxLength: 160)
             rows.append(
                 VfoxPluginRowItem(
                     name: canonicalName,
                     description: description,
                     sanitizedDescription: sanitizedDesc,
-                    homepage: catalog?.homepage ?? "",
+                    sanitizedFullDescription: sanitizedFullDesc,
+                    homepage: homepage,
+                    sanitizedHomepage: sanitizedHome,
                     registryURL: catalog?.registryURL ?? VfoxService.defaultRegistryAddress,
                     isInstalled: isInstalled,
                     localEntry: local
@@ -467,6 +585,8 @@ final class VfoxStore {
             return lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending
         }
 
+        totalPluginCount = allNames.count
+        installedPluginCount = installedTotal
         pluginRows = rows
     }
 
@@ -788,38 +908,33 @@ final class VfoxStore {
         }
     }
 
-    func chooseProjectDirectory() {
-        let panel = NSOpenPanel()
-        panel.canChooseFiles = false
-        panel.canChooseDirectories = true
-        panel.allowsMultipleSelection = false
-        panel.canCreateDirectories = false
-        panel.prompt = String(
-            localized: "vfox.project.panel_prompt",
-            defaultValue: "Select Project Folder",
-            table: "CoreViews"
-        )
-        panel.message = String(
-            localized: "vfox.project.panel_message",
-            defaultValue: "Choose a project directory to bind SDK versions via .vfox.toml (vfox use -p).",
-            table: "CoreViews"
-        )
+    func requestProjectDirectoryPicker() {
+        isProjectImporterPresented = true
+    }
 
-        guard panel.runModal() == .OK, let chosenURL = panel.url else {
-            return
-        }
-
-        guard isExistingDirectory(chosenURL) else {
-            recoverableErrorMessage = String(
-                localized: "vfox.project.invalid_dir",
-                defaultValue: "Selected path is not a valid directory.",
-                table: "CoreViews"
-            )
-            return
-        }
-
-        Task {
+    func handleProjectDirectoryImport(_ result: Result<URL, any Error>) async {
+        switch result {
+        case let .success(chosenURL):
+            let accessed = chosenURL.startAccessingSecurityScopedResource()
+            defer {
+                if accessed {
+                    chosenURL.stopAccessingSecurityScopedResource()
+                }
+            }
+            guard isExistingDirectory(chosenURL) else {
+                recoverableErrorMessage = String(
+                    localized: "vfox.project.invalid_dir",
+                    defaultValue: "Selected path is not a valid directory.",
+                    table: "CoreViews"
+                )
+                return
+            }
             await selectProjectDirectory(chosenURL)
+        case let .failure(error):
+            if let cocoaError = error as? CocoaError, cocoaError.code == .userCancelled {
+                return
+            }
+            recoverableErrorMessage = CredentialRedactor.redact(error.localizedDescription)
         }
     }
 

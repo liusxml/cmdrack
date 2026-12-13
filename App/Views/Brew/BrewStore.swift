@@ -1,4 +1,3 @@
-import AppKit
 import Foundation
 import Observation
 import RackCore
@@ -133,7 +132,14 @@ final class BrewStore {
 
     private(set) var selectedResult: BrewSearchResult?
     private(set) var sanitizedDescriptionsByID: [String: String] = [:]
-    private(set) var selectedDetail: BrewPackageDetail?
+    private(set) var selectedDetail: BrewPackageDetail? {
+        didSet {
+            recomputeSanitizedSelectedDetail()
+        }
+    }
+    private(set) var sanitizedSelectedDetailDescription: String?
+    private(set) var sanitizedSelectedDetailCaveats: String?
+    private(set) var sanitizedSelectedDetailHomepage: String?
     private(set) var isLoadingDetail = false
     private(set) var detailErrorMessage: String?
     private(set) var queryGuardrail: OwnershipClassification?
@@ -145,7 +151,19 @@ final class BrewStore {
     private(set) var syncStatusMessage: String?
     private(set) var isPlanningMutation = false
     private(set) var isExecutingMutation = false
-    var presentedPlan: PresentedBrewMutationPlan?
+    var presentedPlan: PresentedBrewMutationPlan? {
+        didSet {
+            if let dryRunOutput = presentedPlan?.plan.dryRunOutput, !dryRunOutput.isEmpty {
+                sanitizedPresentedPlanDryRunOutput = Self.sanitizeMultilineUntrustedText(
+                    dryRunOutput,
+                    maxLength: 4_000
+                )
+            } else {
+                sanitizedPresentedPlanDryRunOutput = ""
+            }
+        }
+    }
+    private(set) var sanitizedPresentedPlanDryRunOutput = ""
 
     // MARK: - Non-Proxy brew.env Settings Sheet State
 
@@ -207,6 +225,45 @@ final class BrewStore {
             return
         }
         selectedResult = results.first { $0.id == selectedResultID }
+    }
+
+    private func recomputeSanitizedSelectedDetail() {
+        guard let detail = selectedDetail else {
+            sanitizedSelectedDetailDescription = nil
+            sanitizedSelectedDetailCaveats = nil
+            sanitizedSelectedDetailHomepage = nil
+            return
+        }
+
+        if detail.desc.isEmpty {
+            sanitizedSelectedDetailDescription = nil
+        } else {
+            sanitizedSelectedDetailDescription = CredentialRedactor.sanitizeUntrustedText(
+                detail.desc,
+                maxLength: 320
+            )
+        }
+
+        if let rawCaveats = detail.caveats,
+            !rawCaveats.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        {
+            sanitizedSelectedDetailCaveats = Self.sanitizeMultilineUntrustedText(rawCaveats, maxLength: 2_000)
+        } else {
+            sanitizedSelectedDetailCaveats = nil
+        }
+
+        if detail.homepage.isEmpty {
+            sanitizedSelectedDetailHomepage = nil
+        } else {
+            sanitizedSelectedDetailHomepage = CredentialRedactor.sanitizeUntrustedText(
+                detail.homepage,
+                maxLength: 200
+            )
+        }
+    }
+
+    func dismissSyncStatusMessage() {
+        syncStatusMessage = nil
     }
 
     // MARK: - Lifecycle & Cross-Module Navigation
@@ -789,16 +846,43 @@ final class BrewStore {
         }
     }
 
-    func copyCLICommand(for result: BrewSearchResult, action: BrewMutationAction) {
+    /// Builds the primary non-destructive CLI command matching the package's current state:
+    /// `brew install` for uninstalled packages, `brew upgrade` for outdated packages, and
+    /// `brew info` for installed up-to-date packages (never silently copying `brew uninstall`).
+    func primaryCLICommand(for result: BrewSearchResult) -> String {
+        if !result.isInstalled {
+            return cliCommand(for: result, action: .install)
+        }
+        if result.outdated {
+            return cliCommand(for: result, action: .upgrade)
+        }
+        var parts = ["brew", "info"]
+        if result.record.kind == .cask {
+            parts.append("--cask")
+        }
+        parts.append(result.record.token)
+        return parts.joined(separator: " ")
+    }
+
+    func cliCommand(for result: BrewSearchResult, action: BrewMutationAction) -> String {
         var parts = ["brew", action.rawValue]
         if result.record.kind == .cask {
             parts.append("--cask")
         }
         parts.append(result.record.token)
-        let command = parts.joined(separator: " ")
-        let pasteboard = NSPasteboard.general
-        pasteboard.clearContents()
-        pasteboard.setString(command, forType: .string)
+        return parts.joined(separator: " ")
+    }
+
+    func copyPrimaryCLICommand(for result: BrewSearchResult) {
+        RackPasteboard.copy(primaryCLICommand(for: result))
+    }
+
+    func copyCLICommand(for result: BrewSearchResult, action: BrewMutationAction) {
+        RackPasteboard.copy(cliCommand(for: result, action: action))
+    }
+
+    func copyPackageName(_ result: BrewSearchResult) {
+        RackPasteboard.copy(result.record.token)
     }
 
     // MARK: - Non-Proxy brew.env Settings

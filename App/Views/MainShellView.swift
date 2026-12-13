@@ -109,7 +109,28 @@ struct MainShellView: View {
                 defaultValue: "Read-only status across Homebrew, vfox, security checks, and Zsh startup order.",
                 table: "CoreViews"
             )
-        case .brew, .vfox, .quickLaunch, .terminal, .aiMCP:
+        case .brew:
+            let brewStore = appState.workspaceStores.brew
+            if let duration = brewStore.lastSearchDurationMS, !brewStore.searchQuery.isEmpty {
+                return String(
+                    localized: "brew.meta.search_latency",
+                    defaultValue: "\(brewStore.results.count) results · \(duration) ms",
+                    table: "CoreViews"
+                )
+            }
+            return String(
+                localized: "brew.meta.counts",
+                defaultValue: "\(brewStore.installedCount) installed · \(brewStore.totalCatalogCount) indexed",
+                table: "CoreViews"
+            )
+        case .vfox:
+            let vfoxStore = appState.workspaceStores.vfox
+            return String(
+                localized: "vfox.meta.counts",
+                defaultValue: "\(vfoxStore.installedPluginCount) installed · \(vfoxStore.totalPluginCount) plugins",
+                table: "CoreViews"
+            )
+        case .quickLaunch, .terminal, .aiMCP:
             return ""
         }
     }
@@ -157,28 +178,15 @@ struct MainShellView: View {
                 Button {
                     Task { await overviewStore.runDoctorDiagnostics() }
                 } label: {
-                    if overviewStore.isRunningDoctor {
-                        HStack(spacing: RackSpacing.xxs) {
-                            ProgressView()
-                                .controlSize(.small)
-                            Text(
-                                String(
-                                    localized: "overview.action.run_doctor",
-                                    defaultValue: "Run Doctor",
-                                    table: "CoreViews"
-                                )
-                            )
-                        }
-                    } else {
-                        Label(
-                            String(
-                                localized: "overview.action.run_doctor",
-                                defaultValue: "Run Doctor",
-                                table: "CoreViews"
-                            ),
-                            systemImage: "stethoscope"
-                        )
-                    }
+                    ShellProgressLabel(
+                        title: String(
+                            localized: "overview.action.run_doctor",
+                            defaultValue: "Run Doctor",
+                            table: "CoreViews"
+                        ),
+                        systemImage: "stethoscope",
+                        isProgressing: overviewStore.isRunningDoctor
+                    )
                 }
                 .disabled(overviewStore.isRunningDoctor)
                 .accessibilityIdentifier("cmdrack.overview.runDiagnostics")
@@ -199,6 +207,132 @@ struct MainShellView: View {
                 }
                 .accessibilityIdentifier("cmdrack.overview.openOnboarding")
             }
+
+            ToolbarSpacer(.fixed, placement: .primaryAction)
+        } else if appState.selectedSection == .brew {
+            let brewStore = appState.workspaceStores.brew
+
+            ShellPriorityToolbarItem(priority: .automatic) {
+                Button {
+                    Task { await brewStore.syncCatalog(force: true) }
+                } label: {
+                    ShellProgressLabel(
+                        title: String(
+                            localized: "brew.action.sync_catalog",
+                            defaultValue: "Sync Catalog",
+                            table: "CoreViews"
+                        ),
+                        systemImage: "arrow.triangle.2.circlepath",
+                        isProgressing: brewStore.isSyncingCatalog
+                    )
+                }
+                .disabled(brewStore.isSyncingCatalog)
+                .accessibilityIdentifier("cmdrack.brew.syncCatalog")
+            }
+
+            ShellPriorityToolbarItem(priority: .low) {
+                Button {
+                    brewStore.loadBrewEnvSettings()
+                    brewStore.isEnvSettingsPresented = true
+                } label: {
+                    Label(
+                        String(
+                            localized: "brew.action.env_settings",
+                            defaultValue: "brew.env",
+                            table: "CoreViews"
+                        ),
+                        systemImage: "slider.horizontal.3"
+                    )
+                }
+                .accessibilityIdentifier("cmdrack.brew.envSettings")
+            }
+
+            // Reserved slot (Phase 6 / v0.1.5 & v0.2): secondary menu for `Maintenance…`,
+            // `Taps & Trust…`, and `Brewfile…`.
+
+            ShellPriorityToolbarItem(priority: .high) {
+                Button {
+                    appState.toggleBrewInspector()
+                } label: {
+                    Label(
+                        String(
+                            localized: "brew.action.toggle_inspector",
+                            defaultValue: "Toggle Inspector",
+                            table: "CoreViews"
+                        ),
+                        systemImage: "sidebar.right"
+                    )
+                }
+                .help(
+                    String(
+                        localized: "brew.action.toggle_inspector",
+                        defaultValue: "Toggle Inspector",
+                        table: "CoreViews"
+                    )
+                )
+                .accessibilityIdentifier("cmdrack.brew.toggleInspector")
+            }
+
+            ToolbarSpacer(.fixed, placement: .primaryAction)
+        } else if appState.selectedSection == .vfox {
+            let vfoxStore = appState.workspaceStores.vfox
+
+            ShellPriorityToolbarItem(priority: .automatic) {
+                Button {
+                    Task { await vfoxStore.syncPluginCatalog() }
+                } label: {
+                    ShellProgressLabel(
+                        title: String(
+                            localized: "vfox.action.sync_registry",
+                            defaultValue: "Sync Registry",
+                            table: "CoreViews"
+                        ),
+                        systemImage: "arrow.triangle.2.circlepath",
+                        isProgressing: vfoxStore.isSyncingRegistry
+                    )
+                }
+                .disabled(vfoxStore.isSyncingRegistry)
+                .accessibilityIdentifier("cmdrack.vfox.syncRegistry")
+            }
+
+            ShellPriorityToolbarItem(priority: .low) {
+                Button {
+                    vfoxStore.isVfoxConfigSheetPresented = true
+                    Task { await vfoxStore.loadVfoxConfig() }
+                } label: {
+                    Label(
+                        String(
+                            localized: "vfox.action.config",
+                            defaultValue: "vfox Config",
+                            table: "CoreViews"
+                        ),
+                        systemImage: "slider.horizontal.3"
+                    )
+                }
+                .accessibilityIdentifier("cmdrack.vfox.config")
+            }
+
+            if appState.viewMode == .advanced {
+                ShellPriorityToolbarItem(priority: .low) {
+                    Button {
+                        vfoxStore.customPluginAlias = ""
+                        vfoxStore.customPluginSourceURLText = ""
+                        vfoxStore.isCustomPluginSheetPresented = true
+                    } label: {
+                        Label(
+                            String(
+                                localized: "vfox.action.custom_plugin",
+                                defaultValue: "Custom Source",
+                                table: "CoreViews"
+                            ),
+                            systemImage: "plus.circle"
+                        )
+                    }
+                    .accessibilityIdentifier("cmdrack.vfox.customSource")
+                }
+            }
+
+            // Reserved slot (Phase 6 / v0.1.5): `Update All Plugins` secondary menu entry.
 
             ToolbarSpacer(.fixed, placement: .primaryAction)
         }
@@ -406,6 +540,24 @@ private struct MainShellSidebarFooter: View {
 }
 
 // MARK: - Progressive macOS 26.1+ Toolbar Visibility Priority
+
+private struct ShellProgressLabel: View {
+    let title: String
+    let systemImage: String
+    let isProgressing: Bool
+
+    var body: some View {
+        if isProgressing {
+            HStack(spacing: RackSpacing.xxs) {
+                ProgressView()
+                    .controlSize(.small)
+                Text(title)
+            }
+        } else {
+            Label(title, systemImage: systemImage)
+        }
+    }
+}
 
 private enum ShellToolbarPriority {
     case automatic
