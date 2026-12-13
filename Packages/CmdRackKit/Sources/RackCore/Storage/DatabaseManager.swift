@@ -13,7 +13,7 @@ import System
 ///   the file inode remains stable for long-lived read-only CLI/MCP clients; unlinking only occurs
 ///   on genuine `SQLITE_CORRUPT` / `SQLITE_NOTADB` recovery.
 public final class DatabaseManager: Sendable {
-    public static let currentCatalogSchemaVersion: Int32 = 1
+    public static let currentCatalogSchemaVersion: Int32 = 2
     public static let busyTimeoutSeconds: TimeInterval = 5.0
 
     public let paths: AppPaths
@@ -55,13 +55,31 @@ public final class DatabaseManager: Sendable {
             )
             let catalogPool: DatabasePool?
             do {
-                catalogPool = try Self.openExistingReadOnlyPool(
+                let openedCatalog = try Self.openExistingReadOnlyPool(
                     at: paths.catalogDBURL,
                     label: "CmdRack.CatalogDB.RO"
                 )
+                if let openedCatalog {
+                    let userVersion = try openedCatalog.read { db in
+                        try Int32.fetchOne(db, sql: "PRAGMA user_version") ?? 0
+                    }
+                    if userVersion == Self.currentCatalogSchemaVersion {
+                        catalogPool = openedCatalog
+                    } else {
+                        try? openedCatalog.close()
+                        catalogPool = nil
+                    }
+                } else {
+                    catalogPool = nil
+                }
+            } catch let rackError as RackError {
+                try? statePool?.close()
+                throw rackError
             } catch {
                 try? statePool?.close()
-                throw error
+                throw .databaseError(
+                    detail: "Failed to verify read-only catalog.db schema: \(error.localizedDescription)"
+                )
             }
             self.pools = Mutex(PoolBox(statePool: statePool, catalogPool: catalogPool))
             return
@@ -403,6 +421,12 @@ public final class DatabaseManager: Sendable {
                     tap TEXT NOT NULL,
                     installed_version TEXT NOT NULL,
                     outdated INTEGER NOT NULL DEFAULT 0,
+                    pinned INTEGER NOT NULL DEFAULT 0,
+                    pinned_version TEXT,
+                    installed_on_request INTEGER,
+                    has_service INTEGER NOT NULL DEFAULT 0,
+                    keg_only INTEGER NOT NULL DEFAULT 0,
+                    auto_updates INTEGER NOT NULL DEFAULT 0,
                     app_paths_json TEXT NOT NULL DEFAULT '[]',
                     updated_at REAL NOT NULL
                 );

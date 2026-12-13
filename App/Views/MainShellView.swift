@@ -298,24 +298,48 @@ struct MainShellView: View {
         }
 
         ShellPriorityToolbarItem(priority: .low) {
-            Button {
-                brewStore.loadBrewEnvSettings()
-                brewStore.isEnvSettingsPresented = true
+            Menu {
+                Button {
+                    brewStore.openMaintenanceSheet()
+                } label: {
+                    Label(
+                        String(
+                            localized: "brew.action.maintenance",
+                            defaultValue: "Maintenance…",
+                            table: "CoreViews"
+                        ),
+                        systemImage: "sparkles"
+                    )
+                }
+                .disabled(brewStore.isRunningMaintenance || appState.hasActiveWriteTask)
+                .accessibilityIdentifier("cmdrack.brew.maintenance")
+
+                Button {
+                    brewStore.loadBrewEnvSettings()
+                    brewStore.isEnvSettingsPresented = true
+                } label: {
+                    Label(
+                        String(
+                            localized: "brew.action.env_settings",
+                            defaultValue: "brew.env",
+                            table: "CoreViews"
+                        ),
+                        systemImage: "slider.horizontal.3"
+                    )
+                }
+                .accessibilityIdentifier("cmdrack.brew.envSettings")
             } label: {
                 Label(
                     String(
-                        localized: "brew.action.env_settings",
-                        defaultValue: "brew.env",
+                        localized: "brew.action.more",
+                        defaultValue: "More Actions",
                         table: "CoreViews"
                     ),
-                    systemImage: "slider.horizontal.3"
+                    systemImage: "ellipsis.circle"
                 )
             }
-            .accessibilityIdentifier("cmdrack.brew.envSettings")
+            .accessibilityIdentifier("cmdrack.brew.toolsMenu")
         }
-
-        // Reserved slot (Phase 6 / v0.1.5 & v0.2): secondary menu for `Maintenance…`,
-        // `Taps & Trust…`, and `Brewfile…`.
 
         ShellPriorityToolbarItem(priority: .high) {
             Button {
@@ -364,43 +388,72 @@ struct MainShellView: View {
         }
 
         ShellPriorityToolbarItem(priority: .low) {
-            Button {
-                vfoxStore.isVfoxConfigSheetPresented = true
-                Task { await vfoxStore.loadVfoxConfig() }
-            } label: {
-                Label(
-                    String(
-                        localized: "vfox.action.config",
-                        defaultValue: "vfox Config…",
-                        table: "CoreViews"
-                    ),
-                    systemImage: "slider.horizontal.3"
-                )
-            }
-            .accessibilityIdentifier("cmdrack.vfox.config")
-        }
-
-        if appState.viewMode == .advanced {
-            ShellPriorityToolbarItem(priority: .low) {
+            Menu {
                 Button {
-                    vfoxStore.customPluginAlias = ""
-                    vfoxStore.customPluginSourceURLText = ""
-                    vfoxStore.isCustomPluginSheetPresented = true
+                    Task { await vfoxStore.updateAllPlugins() }
                 } label: {
                     Label(
                         String(
-                            localized: "vfox.action.custom_plugin",
-                            defaultValue: "Custom Source…",
+                            localized: "vfox.action.update_all_plugins",
+                            defaultValue: "Update All Plugins",
                             table: "CoreViews"
                         ),
-                        systemImage: "plus.circle"
+                        systemImage: "arrow.triangle.2.circlepath.circle"
                     )
                 }
-                .accessibilityIdentifier("cmdrack.vfox.customSource")
-            }
-        }
+                .disabled(
+                    vfoxStore.isUpdatingPlugins
+                        || vfoxStore.installedPluginCount == 0
+                        || appState.hasActiveWriteTask
+                )
+                .accessibilityIdentifier("cmdrack.vfox.updateAllPlugins")
 
-        // Reserved slot (Phase 6 / v0.1.5): `Update All Plugins` secondary menu entry.
+                Divider()
+
+                Button {
+                    vfoxStore.isVfoxConfigSheetPresented = true
+                    Task { await vfoxStore.loadVfoxConfig() }
+                } label: {
+                    Label(
+                        String(
+                            localized: "vfox.action.config",
+                            defaultValue: "vfox Config…",
+                            table: "CoreViews"
+                        ),
+                        systemImage: "slider.horizontal.3"
+                    )
+                }
+                .accessibilityIdentifier("cmdrack.vfox.config")
+
+                if appState.viewMode == .advanced {
+                    Button {
+                        vfoxStore.customPluginAlias = ""
+                        vfoxStore.customPluginSourceURLText = ""
+                        vfoxStore.isCustomPluginSheetPresented = true
+                    } label: {
+                        Label(
+                            String(
+                                localized: "vfox.action.custom_plugin",
+                                defaultValue: "Custom Source…",
+                                table: "CoreViews"
+                            ),
+                            systemImage: "plus.circle"
+                        )
+                    }
+                    .accessibilityIdentifier("cmdrack.vfox.customSource")
+                }
+            } label: {
+                Label(
+                    String(
+                        localized: "brew.action.more",
+                        defaultValue: "More Actions",
+                        table: "CoreViews"
+                    ),
+                    systemImage: "ellipsis.circle"
+                )
+            }
+            .accessibilityIdentifier("cmdrack.vfox.toolsMenu")
+        }
     }
 
     @ToolbarContentBuilder

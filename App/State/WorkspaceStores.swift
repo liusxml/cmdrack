@@ -90,6 +90,7 @@ final class WorkspaceStores {
         }
         let created = BrewStore()
         if let appState {
+            created.bindAppStateIfNeeded(appState)
             created.isInspectorPresented = appState.isBrewInspectorPresented
         }
         brewStore = created

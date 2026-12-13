@@ -43,6 +43,7 @@ final class OverviewStore {
     private(set) var isProbing = false
     private(set) var isRunningVulns = false
     private(set) var isRunningDoctor = false
+    private(set) var isAdoptingVfoxReceipts = false
     private(set) var isSyncingCatalogs = false
     private(set) var lastUpdatedAt: Date?
     private(set) var recoverableErrorMessage: String?
@@ -136,6 +137,10 @@ final class OverviewStore {
         vulnsReport?.highSeverityFixableCount ?? 0
     }
 
+    var hasAdoptableVfoxReceipts: Bool {
+        vfoxDoctorReport?.hasAdoptableReceipts ?? false
+    }
+
     var hasAnyDiagnosticWarning: Bool {
         if let probe = probeReport, !probe.isReadyForCoreWorkflows {
             return true
@@ -201,6 +206,7 @@ final class OverviewStore {
         isProbing = false
         isRunningVulns = false
         isRunningDoctor = false
+        isAdoptingVfoxReceipts = false
         isSyncingCatalogs = false
         lastUpdatedAt = nil
         recoverableErrorMessage = nil
@@ -450,6 +456,50 @@ final class OverviewStore {
         }
         guard !Task.isCancelled, generation == cleanupGeneration else { return }
         publishSidebarBadges(to: appState)
+    }
+
+    func adoptVfoxDoctorReceipts() async {
+        guard let appState, !isAdoptingVfoxReceipts else { return }
+        guard !appState.hasActiveWriteTask else {
+            let busyTask =
+                appState.activeTask?.title ?? appState.activePlanExecution?.currentStepDescription ?? "Active task"
+            appState.errorCenter.present(
+                .engineBusy(engine: EngineKind.vfox.rawValue, activeTask: busyTask),
+                context: "Adopt Existing vfox Receipts"
+            )
+            return
+        }
+
+        if appState.isUITestMode || appState.isPreviewMode {
+            let now = Date()
+            vfoxDoctorReport = VfoxDoctorReport(ok: true, findings: [], updatedAt: now)
+            vfoxDoctorUpdatedAt = now
+            publishSidebarBadges(to: appState)
+            return
+        }
+
+        let generation = cleanupGeneration
+        isAdoptingVfoxReceipts = true
+        recoverableErrorMessage = nil
+        defer {
+            if generation == cleanupGeneration {
+                isAdoptingVfoxReceipts = false
+            }
+        }
+
+        do {
+            let updatedReport = try await appState.vfoxService.adoptDoctorReceipts()
+            guard !Task.isCancelled, generation == cleanupGeneration else { return }
+            vfoxDoctorReport = updatedReport
+            vfoxDoctorUpdatedAt = updatedReport.updatedAt
+            publishSidebarBadges(to: appState)
+        } catch {
+            guard !Task.isCancelled, generation == cleanupGeneration else { return }
+            loadCachedSnapshots(from: appState)
+            publishSidebarBadges(to: appState)
+            recoverableErrorMessage = CredentialRedactor.redact(error.localizedDescription())
+            appState.errorCenter.present(error, context: "Adopt Existing vfox Receipts")
+        }
     }
 
     func syncAllCatalogs() async {

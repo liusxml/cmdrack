@@ -52,13 +52,19 @@ struct VfoxPluginListPane: View {
                         VfoxPluginRow(
                             row: row,
                             isSelected: store.selectedPluginName == row.name,
-                            isBusy: store.isAddingPlugin || isAppWriteTaskActive,
+                            isBusy: store.isMutating || isAppWriteTaskActive,
                             onAddPlugin: {
                                 Task { await store.addPlugin(name: row.name, sourceURL: nil, alias: nil) }
                             },
                             onRefreshVersions: {
                                 store.selectedPluginName = row.name
                                 store.loadVersionsIfInstalled(forceRefresh: true)
+                            },
+                            onUpdatePlugin: {
+                                Task { await store.updatePlugin(row.name) }
+                            },
+                            onRemovePlugin: {
+                                store.requestRemovePlugin(row)
                             },
                             onCopyPluginName: { store.copyText(row.name) }
                         )
@@ -137,6 +143,8 @@ private struct VfoxPluginRow: View {
     let isBusy: Bool
     let onAddPlugin: () -> Void
     let onRefreshVersions: () -> Void
+    let onUpdatePlugin: () -> Void
+    let onRemovePlugin: () -> Void
     let onCopyPluginName: () -> Void
 
     private var isActiveSelection: Bool {
@@ -227,17 +235,12 @@ private struct VfoxPluginRow: View {
                 }
                 .disabled(isBusy)
             } else {
-                Button(action: onRefreshVersions) {
-                    Label(
-                        String(
-                            localized: "vfox.action.refresh_versions",
-                            defaultValue: "Refresh Versions",
-                            table: "CoreViews"
-                        ),
-                        systemImage: "arrow.clockwise"
-                    )
-                }
-                // Reserved slot (Phase 6 / v0.1.5): `Update Plugin` and `Remove Plugin…`.
+                VfoxInstalledPluginMenuItems(
+                    isBusy: isBusy,
+                    onRefreshVersions: onRefreshVersions,
+                    onUpdatePlugin: onUpdatePlugin,
+                    onRemovePlugin: onRemovePlugin
+                )
             }
 
             Divider()

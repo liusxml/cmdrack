@@ -540,6 +540,12 @@ public struct BrewSearchResult: Codable, Sendable, Equatable, Identifiable {
     public let record: BrewCatalogRecord
     public let installedVersion: String?
     public let outdated: Bool
+    public let pinned: Bool
+    public let pinnedVersion: String?
+    public let installedOnRequest: Bool?
+    public let hasService: Bool
+    public let kegOnly: Bool
+    public let autoUpdates: Bool
     public let rankTier: Int
     public let score: Double
 
@@ -547,12 +553,24 @@ public struct BrewSearchResult: Codable, Sendable, Equatable, Identifiable {
         record: BrewCatalogRecord,
         installedVersion: String? = nil,
         outdated: Bool = false,
+        pinned: Bool = false,
+        pinnedVersion: String? = nil,
+        installedOnRequest: Bool? = nil,
+        hasService: Bool = false,
+        kegOnly: Bool = false,
+        autoUpdates: Bool = false,
         rankTier: Int = 2,
         score: Double = 0
     ) {
         self.record = record
         self.installedVersion = installedVersion
         self.outdated = outdated
+        self.pinned = pinned
+        self.pinnedVersion = pinnedVersion
+        self.installedOnRequest = installedOnRequest
+        self.hasService = hasService
+        self.kegOnly = kegOnly
+        self.autoUpdates = autoUpdates
         self.rankTier = rankTier
         self.score = score
     }
@@ -569,6 +587,12 @@ public struct InstalledInventoryRecord: Codable, Sendable, Equatable, Identifiab
     public let tap: String
     public let installedVersion: String
     public let outdated: Bool
+    public let pinned: Bool
+    public let pinnedVersion: String?
+    public let installedOnRequest: Bool?
+    public let hasService: Bool
+    public let kegOnly: Bool
+    public let autoUpdates: Bool
     public let appPaths: [String]
     public let updatedAt: Date
 
@@ -578,6 +602,12 @@ public struct InstalledInventoryRecord: Codable, Sendable, Equatable, Identifiab
         tap: String,
         installedVersion: String,
         outdated: Bool = false,
+        pinned: Bool = false,
+        pinnedVersion: String? = nil,
+        installedOnRequest: Bool? = nil,
+        hasService: Bool = false,
+        kegOnly: Bool = false,
+        autoUpdates: Bool = false,
         appPaths: [String] = [],
         updatedAt: Date = Date()
     ) {
@@ -587,6 +617,12 @@ public struct InstalledInventoryRecord: Codable, Sendable, Equatable, Identifiab
         self.tap = tap
         self.installedVersion = installedVersion
         self.outdated = outdated
+        self.pinned = pinned
+        self.pinnedVersion = pinnedVersion
+        self.installedOnRequest = installedOnRequest
+        self.hasService = hasService
+        self.kegOnly = kegOnly
+        self.autoUpdates = autoUpdates
         self.appPaths = appPaths
         self.updatedAt = updatedAt
     }

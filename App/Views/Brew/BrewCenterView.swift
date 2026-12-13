@@ -16,7 +16,7 @@ struct BrewCenterView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            BrewScopeBar(store: store)
+            BrewScopeBar(store: store, isAppWriteTaskActive: appState.hasActiveWriteTask)
 
             if let syncMessage = store.syncStatusMessage {
                 RackInlineBanner(
@@ -139,6 +139,12 @@ struct BrewCenterView: View {
                 }
             )
         }
+        .sheet(isPresented: $store.isMaintenanceSheetPresented) {
+            BrewMaintenanceSheet(
+                store: store,
+                isAppWriteTaskActive: appState.hasActiveWriteTask
+            )
+        }
     }
 
     // MARK: - Results List / Empty / Loading States
@@ -170,6 +176,7 @@ struct BrewCenterView: View {
                         resolvedHomepageURL: homepageURL,
                         isSelected: store.selectedResultID == item.id,
                         isBusy: isBusy,
+                        isPinning: store.isPinningPackage,
                         onPlanMutation: { action in
                             Task {
                                 await store.preparePlan(
@@ -177,6 +184,15 @@ struct BrewCenterView: View {
                                     kind: item.record.kind,
                                     target: item.record.token,
                                     bypassRuntimeGuardrail: false
+                                )
+                            }
+                        },
+                        onTogglePin: {
+                            Task {
+                                await store.togglePin(
+                                    kind: item.record.kind,
+                                    target: item.record.token,
+                                    currentlyPinned: item.pinned
                                 )
                             }
                         },

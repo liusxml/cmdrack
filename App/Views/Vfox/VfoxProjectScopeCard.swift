@@ -8,9 +8,14 @@ struct VfoxProjectScopeCard: View {
     let pluginRow: VfoxPluginRowItem
     let selectedProjectURL: URL?
     let selectedRemoteVersion: String?
+    let missingProjectSDKCount: Int
+    let canInstallProjectSDKs: Bool
+    let isSyncingProjectSDKs: Bool
+    let isBusy: Bool
     let recentProjects: [RecentProjectRecord]
     let onChooseFolder: () -> Void
     let onClearProject: () -> Void
+    let onInstallProjectSDKs: () -> Void
     let onSelectRecent: (String) -> Void
     let onRemoveRecent: (String) -> Void
     let onCopyPath: (String) -> Void
@@ -46,33 +51,69 @@ struct VfoxProjectScopeCard: View {
             }
         ) {
             if let projectURL = selectedProjectURL {
-                HStack(spacing: RackSpacing.xs) {
-                    Image(systemName: "folder.fill")
-                        .foregroundStyle(RackSemanticColor.accent)
-                        .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: RackSpacing.xs) {
+                    HStack(spacing: RackSpacing.xs) {
+                        Image(systemName: "folder.fill")
+                            .foregroundStyle(RackSemanticColor.accent)
+                            .accessibilityHidden(true)
 
-                    Text(projectURL.path)
-                        .font(RackTypography.code)
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .textSelection(.enabled)
+                        Text(projectURL.path)
+                            .font(RackTypography.code)
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .textSelection(.enabled)
 
-                    Spacer(minLength: RackSpacing.xs)
+                        Spacer(minLength: RackSpacing.xs)
 
-                    // Reserved slot (Phase 6 / v0.1.5): conditional `Install Project SDKs` CTA
-                    // when `.vfox.toml` declares versions not yet installed locally.
+                        if canInstallProjectSDKs || isSyncingProjectSDKs {
+                            Button(action: onInstallProjectSDKs) {
+                                HStack(spacing: RackSpacing.xxs) {
+                                    if isSyncingProjectSDKs {
+                                        ProgressView()
+                                            .controlSize(.small)
+                                    } else {
+                                        Image(systemName: "arrow.down.circle.fill")
+                                    }
+                                    Text(
+                                        String(
+                                            localized: "vfox.project.install_all",
+                                            defaultValue: "Install Project SDKs",
+                                            table: "CoreViews"
+                                        )
+                                    )
+                                }
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                            .disabled(isBusy)
+                            .accessibilityIdentifier("cmdrack.vfox.installProjectSDKs")
+                        }
 
-                    Button(
-                        String(localized: "vfox.project.clear", defaultValue: "Clear", table: "CoreViews"),
-                        action: onClearProject
-                    )
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
+                        Button(
+                            String(localized: "vfox.project.clear", defaultValue: "Clear", table: "CoreViews"),
+                            action: onClearProject
+                        )
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+                    .padding(.horizontal, RackSpacing.sm)
+                    .padding(.vertical, RackSpacing.xs)
+                    .background(RackSemanticColor.accent.opacity(0.10), in: RackRadius.controlShape)
+
+                    if missingProjectSDKCount > 0 {
+                        Text(
+                            String(
+                                localized: "vfox.project.missing_sdks_hint",
+                                defaultValue:
+                                    "\(missingProjectSDKCount) SDK version(s) declared in .vfox.toml are not yet installed locally.",
+                                table: "CoreViews"
+                            )
+                        )
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    }
                 }
-                .padding(.horizontal, RackSpacing.sm)
-                .padding(.vertical, RackSpacing.xs)
-                .background(RackSemanticColor.accent.opacity(0.10), in: RackRadius.controlShape)
             }
 
             if !recentProjects.isEmpty {
