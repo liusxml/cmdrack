@@ -247,13 +247,19 @@ struct BrewCenterView: View {
 
     // MARK: - Split Workspace (Dense List + Inspector — Zero Liquid Glass on Content)
 
+    @ViewBuilder
     private var mainSplitWorkspace: some View {
-        HSplitView {
-            resultsPane
-                .frame(minWidth: 320, idealWidth: 400, maxWidth: 520, maxHeight: .infinity)
+        if store.isInspectorPresented {
+            HSplitView {
+                resultsPane
+                    .frame(minWidth: 320, idealWidth: 400, maxWidth: 520, maxHeight: .infinity)
 
-            inspectorPane
-                .frame(minWidth: 340, maxWidth: .infinity, maxHeight: .infinity)
+                inspectorPane
+                    .frame(minWidth: 340, maxWidth: .infinity, maxHeight: .infinity)
+            }
+        } else {
+            resultsPane
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 

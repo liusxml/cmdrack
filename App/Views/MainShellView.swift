@@ -5,28 +5,57 @@ struct MainShellView: View {
     @Environment(AppState.self) private var appState
     @Environment(\.openSettings) private var openSettings
 
+    @State private var detailContainerHeight: CGFloat = 0
+
     var body: some View {
         @Bindable var state = appState
         @Bindable var errorCenter = appState.errorCenter
 
         NavigationSplitView {
-            sidebarContent(selection: $state.selectedSection)
+            MainShellSidebar(
+                selection: $state.selectedSection,
+                badges: appState.sidebarBadges,
+                isOnline: appState.isOnline,
+                viewMode: appState.viewMode,
+                onOpenSettings: { openSettings() }
+            )
         } detail: {
             VStack(spacing: 0) {
                 if !appState.isOnline {
-                    offlineBanner
+                    RackInlineBanner(
+                        severity: .warning,
+                        style: .topStrip,
+                        message: String(
+                            localized: "shell.offline_banner.message",
+                            defaultValue:
+                                "Network or proxy unreachable. Local catalog search and installed management remain available."
+                        ),
+                        symbolName: "wifi.exclamationmark",
+                        actionTitle: String(
+                            localized: "shell.offline_banner.proxy_settings",
+                            defaultValue: "Proxy Settings"
+                        ),
+                        onAction: { openSettings() }
+                    )
                 }
 
                 sectionView(for: appState.selectedSection)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                TerminalDrawerView()
+                TerminalDrawerView(availableDetailHeight: detailContainerHeight)
+            }
+            .onGeometryChange(for: CGFloat.self) { proxy in
+                proxy.size.height
+            } action: { newHeight in
+                detailContainerHeight = newHeight
             }
             .navigationTitle(appState.selectedSection.title)
+            .navigationSubtitle(navigationSubtitle)
             .toolbar {
                 shellToolbarItems
             }
         }
+        .frame(minWidth: 920, minHeight: 620)
         .sheet(isPresented: $state.isOnboardingPresented) {
             OnboardingSheetView()
                 .environment(appState)
@@ -63,141 +92,148 @@ struct MainShellView: View {
         }
     }
 
-    // MARK: - Sidebar Navigation
+    // MARK: - Window Navigation Subtitle
 
-    private func sidebarContent(selection: Binding<SidebarSection>) -> some View {
-        List(SidebarSection.allCases, selection: selection) { section in
-            Label(section.title, systemImage: section.systemImage)
-                .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
-                .contentShape(Rectangle())
-                .tag(section)
-                .accessibilityIdentifier(section.accessibilityID)
-        }
-        .navigationSplitViewColumnWidth(min: 196, ideal: 220, max: 260)
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            sidebarStatusFooter
-        }
-    }
-
-    private var sidebarStatusFooter: some View {
-        VStack(spacing: 6) {
-            Divider()
-            HStack(spacing: 8) {
-                Circle()
-                    .fill(appState.isOnline ? Color.green : Color.orange)
-                    .frame(width: 8, height: 8)
-                Text(
-                    appState.isOnline
-                        ? String(localized: "shell.status.online", defaultValue: "Online")
-                        : String(localized: "shell.status.offline", defaultValue: "Offline Mode")
+    private var navigationSubtitle: String {
+        switch appState.selectedSection {
+        case .overview:
+            if let updatedAt = appState.workspaceStores.overview.lastUpdatedAt {
+                return String(
+                    localized: "overview.header.updated_at",
+                    defaultValue: "Last checked \(updatedAt.formatted(date: .omitted, time: .shortened))",
+                    table: "CoreViews"
                 )
-                .font(.caption.weight(.medium))
-                .foregroundStyle(.secondary)
-
-                Spacer()
-
-                Text(
-                    appState.viewMode == .advanced
-                        ? String(localized: "settings.view_mode.advanced", defaultValue: "Advanced")
-                        : String(localized: "settings.view_mode.recommended", defaultValue: "Recommended")
-                )
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3)
-                .background(.quaternary, in: Capsule())
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 8)
-        }
-    }
-
-    // MARK: - Offline Banner
-
-    private var offlineBanner: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "wifi.exclamationmark")
-                .foregroundStyle(.orange)
-            Text(
-                String(
-                    localized: "shell.offline_banner.message",
-                    defaultValue:
-                        "Network or proxy unreachable. Local catalog search and installed management remain available."
-                )
+            return String(
+                localized: "overview.header.subtitle",
+                defaultValue: "Read-only status across Homebrew, vfox, security checks, and Zsh startup order.",
+                table: "CoreViews"
             )
-            .font(.callout)
-            .lineLimit(2)
-
-            Spacer()
-
-            Button {
-                openSettings()
-            } label: {
-                Text(String(localized: "shell.offline_banner.proxy_settings", defaultValue: "Proxy Settings"))
-                    .frame(minHeight: 36)
-                    .padding(.horizontal, 8)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.bordered)
+        case .brew, .vfox, .quickLaunch, .terminal, .aiMCP:
+            return ""
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 8)
-        .background(.orange.opacity(0.12))
     }
 
-    // MARK: - Section Router
+    // MARK: - Section Router (Stable `cmdrack.section.*` Accessibility Landmarks)
 
     @ViewBuilder
     private func sectionView(for section: SidebarSection) -> some View {
         switch section {
         case .overview:
             OverviewView(store: appState.workspaceStores.overview)
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier(section.sectionAccessibilityID)
         case .brew:
             BrewCenterView(store: appState.workspaceStores.brew)
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier(section.sectionAccessibilityID)
         case .vfox:
             VfoxCenterView(store: appState.workspaceStores.vfox)
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier(section.sectionAccessibilityID)
         case .quickLaunch:
             QuickLaunchView(store: appState.workspaceStores.quickLaunch)
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier(section.sectionAccessibilityID)
         case .terminal:
             TerminalToolsView(store: appState.workspaceStores.terminal)
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier(section.sectionAccessibilityID)
         case .aiMCP:
             AIMCPView(store: appState.workspaceStores.aiMCP)
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier(section.sectionAccessibilityID)
         }
     }
 
-    // MARK: - Toolbar Chrome (Inherits macOS 26 Liquid Glass Automatically)
+    // MARK: - Single-Layer Context + Global Window Toolbar
 
     @ToolbarContentBuilder
     private var shellToolbarItems: some ToolbarContent {
-        ToolbarItemGroup(placement: .primaryAction) {
-            if let activeLabel = appState.activeTask?.title ?? appState.activePlanExecution?.currentStepDescription {
+        if appState.selectedSection == .overview {
+            let overviewStore = appState.workspaceStores.overview
+
+            ShellPriorityToolbarItem(priority: .high) {
+                Button {
+                    Task { await overviewStore.runDoctorDiagnostics() }
+                } label: {
+                    if overviewStore.isRunningDoctor {
+                        HStack(spacing: RackSpacing.xxs) {
+                            ProgressView()
+                                .controlSize(.small)
+                            Text(
+                                String(
+                                    localized: "overview.action.run_doctor",
+                                    defaultValue: "Run Doctor",
+                                    table: "CoreViews"
+                                )
+                            )
+                        }
+                    } else {
+                        Label(
+                            String(
+                                localized: "overview.action.run_doctor",
+                                defaultValue: "Run Doctor",
+                                table: "CoreViews"
+                            ),
+                            systemImage: "stethoscope"
+                        )
+                    }
+                }
+                .disabled(overviewStore.isRunningDoctor)
+                .accessibilityIdentifier("cmdrack.overview.runDiagnostics")
+            }
+
+            ShellPriorityToolbarItem(priority: .low) {
+                Button {
+                    appState.presentOnboarding()
+                } label: {
+                    Label(
+                        String(
+                            localized: "overview.action.setup_wizard",
+                            defaultValue: "Setup Wizard",
+                            table: "CoreViews"
+                        ),
+                        systemImage: "wand.and.stars"
+                    )
+                }
+                .accessibilityIdentifier("cmdrack.overview.openOnboarding")
+            }
+
+            ToolbarSpacer(.fixed, placement: .primaryAction)
+        }
+
+        if let activeLabel = appState.activeTask?.title ?? appState.activePlanExecution?.currentStepDescription,
+            !appState.isTerminalDrawerExpanded
+        {
+            ShellPriorityToolbarItem(priority: .high) {
                 Button {
                     appState.expandAndFocusTerminalDrawer()
                 } label: {
-                    HStack(spacing: 6) {
+                    HStack(spacing: RackSpacing.xxs) {
                         ProgressView()
                             .controlSize(.small)
                         Text(activeLabel)
                             .lineLimit(1)
                     }
-                    .frame(minHeight: 36)
-                    .padding(.horizontal, 6)
-                    .contentShape(Rectangle())
                 }
                 .help(String(localized: "shell.toolbar.active_task_help", defaultValue: "Show active task output"))
             }
+        }
 
+        ShellPriorityToolbarItem(priority: .automatic) {
             Button {
                 appState.requestRefresh()
             } label: {
                 Label(
-                    String(localized: "shell.toolbar.refresh", defaultValue: "Refresh"), systemImage: "arrow.clockwise"
+                    String(localized: "shell.toolbar.refresh", defaultValue: "Refresh"),
+                    systemImage: "arrow.clockwise"
                 )
-                .frame(minWidth: 36, minHeight: 36)
-                .contentShape(Rectangle())
             }
             .help(String(localized: "shell.toolbar.refresh_help", defaultValue: "Refresh current section (⌘R)"))
+        }
 
+        ShellPriorityToolbarItem(priority: .high) {
             Button {
                 appState.toggleQuickLauncher()
             } label: {
@@ -205,11 +241,12 @@ struct MainShellView: View {
                     String(localized: "shell.toolbar.quick_launch", defaultValue: "Quick Launch"),
                     systemImage: "bolt.circle"
                 )
-                .frame(minWidth: 36, minHeight: 36)
-                .contentShape(Rectangle())
             }
             .help(String(localized: "shell.toolbar.quick_launch_help", defaultValue: "Open Quick Launcher"))
+            .accessibilityIdentifier("cmdrack.quicklaunch.testLauncher")
+        }
 
+        ShellPriorityToolbarItem(priority: .high) {
             Button {
                 appState.toggleTerminalDrawer()
             } label: {
@@ -217,8 +254,6 @@ struct MainShellView: View {
                     String(localized: "shell.toolbar.terminal", defaultValue: "Terminal"),
                     systemImage: appState.isTerminalDrawerExpanded ? "rectangle.bottomhalf.inset.filled" : "terminal"
                 )
-                .frame(minWidth: 36, minHeight: 36)
-                .contentShape(Rectangle())
             }
             .help(String(localized: "shell.toolbar.terminal_help", defaultValue: "Toggle Terminal Drawer"))
             .accessibilityIdentifier("cmdrack.toolbar.drawer")
@@ -244,7 +279,195 @@ struct MainShellView: View {
     }
 }
 
-#Preview {
+// MARK: - Grouped Sidebar Subviews
+
+private struct MainShellSidebar: View {
+    @Binding var selection: SidebarSection
+    let badges: SidebarBadgesSnapshot
+    let isOnline: Bool
+    let viewMode: UIViewMode
+    let onOpenSettings: () -> Void
+
+    var body: some View {
+        List(selection: $selection) {
+            MainShellSidebarRow(section: .overview, isSelected: selection == .overview, badges: badges)
+
+            Section(String(localized: "nav.group.engines", defaultValue: "Engines")) {
+                MainShellSidebarRow(section: .brew, isSelected: selection == .brew, badges: badges)
+                MainShellSidebarRow(section: .vfox, isSelected: selection == .vfox, badges: badges)
+            }
+
+            Section(String(localized: "nav.group.workspace", defaultValue: "Workspace")) {
+                MainShellSidebarRow(section: .quickLaunch, isSelected: selection == .quickLaunch, badges: badges)
+                MainShellSidebarRow(section: .terminal, isSelected: selection == .terminal, badges: badges)
+                MainShellSidebarRow(section: .aiMCP, isSelected: selection == .aiMCP, badges: badges)
+            }
+        }
+        .listStyle(.sidebar)
+        .navigationSplitViewColumnWidth(min: 200, ideal: 220, max: 240)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            MainShellSidebarFooter(
+                isOnline: isOnline,
+                viewMode: viewMode,
+                onOpenSettings: onOpenSettings
+            )
+        }
+    }
+}
+
+private struct MainShellSidebarRow: View {
+    @Environment(\.controlActiveState) private var controlActiveState
+
+    let section: SidebarSection
+    let isSelected: Bool
+    let badges: SidebarBadgesSnapshot
+
+    var body: some View {
+        let badgeTint: Color = (isSelected && controlActiveState == .key) ? .white : RackSemanticColor.warning
+
+        HStack(spacing: RackSpacing.xs) {
+            Label(section.title, systemImage: section.systemImage)
+                .lineLimit(1)
+
+            Spacer(minLength: RackSpacing.xxs)
+
+            if section == .overview, badges.hasOverviewWarning {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.caption)
+                    .foregroundStyle(badgeTint)
+                    .accessibilityLabel(
+                        String(localized: "shell.sidebar.badge.warning", defaultValue: "Needs Attention")
+                    )
+            } else if section == .terminal, badges.hasPendingShellSync {
+                Image(systemName: "arrow.triangle.2.circlepath")
+                    .font(.caption)
+                    .foregroundStyle(badgeTint)
+                    .accessibilityLabel(
+                        String(localized: "shell.sidebar.badge.pending_sync", defaultValue: "Pending shell.zsh sync")
+                    )
+            } else if section == .aiMCP, badges.hasMCPAttention {
+                Image(systemName: "exclamationmark.circle.fill")
+                    .font(.caption)
+                    .foregroundStyle(badgeTint)
+                    .accessibilityLabel(
+                        String(localized: "shell.sidebar.badge.warning", defaultValue: "Needs Attention")
+                    )
+            }
+        }
+        .badge(section == .brew ? badges.outdatedBrewCount : 0)
+        .tag(section)
+        .accessibilityIdentifier(section.accessibilityID)
+    }
+}
+
+private struct MainShellSidebarFooter: View {
+    let isOnline: Bool
+    let viewMode: UIViewMode
+    let onOpenSettings: () -> Void
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Divider()
+            HStack(spacing: RackSpacing.xs) {
+                HStack(spacing: RackSpacing.xxs) {
+                    Image(systemName: isOnline ? "wifi" : "wifi.slash")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(isOnline ? Color.secondary : RackSemanticColor.warning)
+                        .accessibilityHidden(true)
+                    Text(
+                        isOnline
+                            ? String(localized: "shell.status.online", defaultValue: "Online")
+                            : String(localized: "shell.status.offline", defaultValue: "Offline Mode")
+                    )
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(isOnline ? .secondary : .primary)
+                    .lineLimit(1)
+                }
+
+                Spacer(minLength: RackSpacing.xxs)
+
+                Button(action: onOpenSettings) {
+                    RackStatusBadge(
+                        viewMode == .advanced
+                            ? String(localized: "settings.view_mode.advanced", defaultValue: "Advanced")
+                            : String(localized: "settings.view_mode.recommended", defaultValue: "Recommended"),
+                        tone: .neutral,
+                        systemImage: viewMode == .advanced ? "slider.horizontal.3" : "sparkles"
+                    )
+                    .rackTouchHitTarget()
+                }
+                .buttonStyle(RackPlainPressButtonStyle())
+                .help(String(localized: "shell.sidebar.mode_help", defaultValue: "Open Settings"))
+            }
+            .padding(.horizontal, RackSpacing.sm)
+            .frame(minHeight: 36)
+        }
+    }
+}
+
+// MARK: - Progressive macOS 26.1+ Toolbar Visibility Priority
+
+private enum ShellToolbarPriority {
+    case automatic
+    case high
+    case low
+}
+
+private struct ShellPriorityToolbarItem<Content: View>: ToolbarContent {
+    let placement: ToolbarItemPlacement
+    let priority: ShellToolbarPriority
+    @ViewBuilder let content: () -> Content
+
+    init(
+        placement: ToolbarItemPlacement = .primaryAction,
+        priority: ShellToolbarPriority = .automatic,
+        @ViewBuilder content: @escaping () -> Content
+    ) {
+        self.placement = placement
+        self.priority = priority
+        self.content = content
+    }
+
+    var body: some ToolbarContent {
+        if #available(macOS 26.1, *) {
+            ToolbarItem(placement: placement) {
+                content()
+            }
+            .visibilityPriority(resolvedPriority)
+        } else {
+            ToolbarItem(placement: placement) {
+                content()
+            }
+        }
+    }
+
+    @available(macOS 26.1, *)
+    private var resolvedPriority: ToolbarItemVisibilityPriority {
+        switch priority {
+        case .automatic: .automatic
+        case .high: .high
+        case .low: .low
+        }
+    }
+}
+
+#Preview("Main Shell — Light (1160×760)") {
     MainShellView()
         .environment(AppState.preview())
+        .frame(width: 1160, height: 760)
+        .preferredColorScheme(.light)
+}
+
+#Preview("Main Shell — Dark (1160×760)") {
+    MainShellView()
+        .environment(AppState.preview())
+        .frame(width: 1160, height: 760)
+        .preferredColorScheme(.dark)
+}
+
+#Preview("Main Shell — Narrow (920×620)") {
+    MainShellView()
+        .environment(AppState.preview())
+        .frame(width: 920, height: 620)
+        .preferredColorScheme(.light)
 }
