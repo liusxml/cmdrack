@@ -145,7 +145,7 @@ struct MainShellView: View {
         .background(.orange.opacity(0.12))
     }
 
-    // MARK: - Section Router (PR 4.2 & PR 4.3 Swap Target)
+    // MARK: - Section Router
 
     @ViewBuilder
     private func sectionView(for section: SidebarSection) -> some View {
@@ -241,68 +241,6 @@ struct MainShellView: View {
         case .retry:
             break
         }
-    }
-}
-
-/// Clean host placeholder for modules 1–6 until PR 4.2 and PR 4.3 mount their full feature views.
-private struct SectionPlaceholderView: View {
-    @Environment(AppState.self) private var appState
-    let section: SidebarSection
-
-    var body: some View {
-        VStack(spacing: 14) {
-            Image(systemName: section.systemImage)
-                .font(.system(size: 40))
-                .foregroundStyle(.secondary)
-                .accessibilityHidden(true)
-
-            Text(section.title)
-                .font(.title2.weight(.semibold))
-
-            Text(section.subtitle)
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: 480)
-
-            Text(
-                String(
-                    localized: "shell.subtitle",
-                    defaultValue: "CmdRack v\(RackCoreInfo.version) — Apple Silicon macOS Native Platform"
-                )
-            )
-            .font(.caption)
-            .foregroundStyle(.tertiary)
-
-            HStack(spacing: 10) {
-                Button {
-                    appState.presentOnboarding()
-                } label: {
-                    Label(
-                        String(localized: "shell.placeholder.open_setup", defaultValue: "Environment Setup"),
-                        systemImage: "wand.and.stars"
-                    )
-                    .frame(minHeight: 36)
-                    .padding(.horizontal, 8)
-                    .contentShape(Rectangle())
-                }
-
-                Button {
-                    appState.toggleQuickLauncher()
-                } label: {
-                    Label(
-                        String(localized: "shell.placeholder.open_launcher", defaultValue: "Open Quick Launcher"),
-                        systemImage: "bolt.circle"
-                    )
-                    .frame(minHeight: 36)
-                    .padding(.horizontal, 8)
-                    .contentShape(Rectangle())
-                }
-            }
-            .padding(.top, 4)
-        }
-        .padding(32)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 

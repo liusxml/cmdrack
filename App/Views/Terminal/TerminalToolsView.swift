@@ -987,8 +987,11 @@ struct TerminalToolsView: View {
     }
 
     private func shellEntryRow(entry: ShellEntry, prefix: String, onEdit: @escaping () -> Void) -> some View {
-        HStack(spacing: 10) {
-            Text("\(prefix)\(entry.name)=\(ShellConfigStore.posixSingleQuoted(entry.value))")
+        let renderedLine = CredentialRedactor.redact(
+            "\(prefix)\(entry.name)=\(ShellConfigStore.posixSingleQuoted(entry.value))"
+        )
+        return HStack(spacing: 10) {
+            Text(renderedLine)
                 .font(.caption.monospaced())
                 .foregroundStyle(entry.enabled ? .primary : .secondary)
                 .lineLimit(1)
@@ -1395,7 +1398,7 @@ private struct ZshrcFenceDiffSheet: View {
 
                 ScrollView([.vertical, .horizontal]) {
                     if pending.preview.hasChanges {
-                        UnifiedDiffCodeView(diffText: pending.preview.unifiedDiff)
+                        UnifiedDiffCodeView(diffText: CredentialRedactor.redact(pending.preview.unifiedDiff))
                     } else {
                         Text(
                             String(
@@ -1566,7 +1569,7 @@ private struct PresetInstallPlanSheet: View {
                 Spacer()
 
                 Button {
-                    Task { await store.confirmPendingPresetInstall() }
+                    store.confirmPendingPresetInstall()
                 } label: {
                     Label(
                         String(

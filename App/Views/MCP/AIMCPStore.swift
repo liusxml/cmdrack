@@ -554,7 +554,7 @@ final class AIMCPStore {
         let lines = filteredAuditLogEntries.map { entry in
             let ts = ISO8601DateFormatter().string(from: entry.timestamp)
             let status = entry.ok ? "ok" : "error(\(entry.errorCode ?? "unknown"))"
-            let summary = CredentialRedactor.redact(entry.summary)
+            let summary = CredentialRedactor.sanitizeAndRedact(entry.summary, maxLength: 400)
             return
                 "[\(ts)] \(entry.tool) \(status) \(entry.durationMS)ms cid=\(entry.correlationID.uuidString.lowercased()) \(summary)"
         }

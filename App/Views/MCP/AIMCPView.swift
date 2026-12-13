@@ -678,19 +678,41 @@ struct AIMCPView: View {
         }
 
         if let activeURL = status.activeManagedSymlinkURL {
+            let activeState = (activeURL == status.primaryURL) ? status.primaryState : status.fallbackState
+            if case let .managedSymlink(_, isExecutable, matchesExpected) = activeState {
+                if !isExecutable {
+                    return String(
+                        localized: "mcp.symlink.broken_desc",
+                        defaultValue:
+                            "Symlink at \(activeURL.path) points to a missing or non-executable binary. Re-enable to repair.",
+                        table: "AuxViews"
+                    )
+                }
+                if matchesExpected == false {
+                    return String(
+                        localized: "mcp.symlink.stale_desc",
+                        defaultValue:
+                            "Symlink at \(activeURL.path) points to a different CmdRack.app location. Re-enable to update.",
+                        table: "AuxViews"
+                    )
+                }
+            }
             return String(
                 localized: "mcp.symlink.active_desc",
                 defaultValue: "Active symlink at \(activeURL.path).",
                 table: "AuxViews"
             )
         }
-        if case .unrelatedFile = status.primaryState {
+        switch status.primaryState {
+        case .unrelatedFile, .unrelatedSymlink:
             return String(
                 localized: "mcp.symlink.conflict_desc",
                 defaultValue:
                     "An unrelated non-CmdRack file exists at \(status.primaryURL.path). CmdRack will not overwrite it.",
                 table: "AuxViews"
             )
+        case .notPresent, .managedSymlink:
+            break
         }
         return String(
             localized: "mcp.symlink.inactive_desc",

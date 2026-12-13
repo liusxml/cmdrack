@@ -37,6 +37,7 @@ final class QuickLaunchStore {
 
     private(set) var isLoading = false
     private(set) var isSaving = false
+    private(set) var hasPendingShellSync = false
     private(set) var statusBannerMessage: String?
     private(set) var errorBannerMessage: String?
 
@@ -255,6 +256,7 @@ final class QuickLaunchStore {
 
             aliases = loadedAliases
             discoveredApps = loadedApps
+            hasPendingShellSync = await appState.quickLaunchEngine.hasPendingShellSync
         } catch {
             errorBannerMessage = error.localizedDescription()
             appState.errorCenter.present(error, context: "Load Quick Launch Registry") { [weak self] in
@@ -336,7 +338,10 @@ final class QuickLaunchStore {
         panel.directoryURL = appState.paths.defaultApplicationsDirectoryURL
         panel.prompt = String(localized: "quicklaunch.open_panel.prompt", defaultValue: "Select App", table: "AuxViews")
 
-        guard panel.runModal() == .OK, let selectedURL = panel.url else {
+        guard panel.runModal() == .OK,
+            let selectedURL = panel.url,
+            selectedURL.pathExtension.lowercased() == "app"
+        else {
             return
         }
 
@@ -351,9 +356,15 @@ final class QuickLaunchStore {
 
         do {
             let issue = try await appState.quickLaunchEngine.validateAlias(candidate, excludingID: excludingID)
+            guard draftAliasText == candidate && editingAlias?.id == excludingID else {
+                return
+            }
             validationIssue = issue
             isAliasValidated = (issue == nil)
         } catch {
+            guard draftAliasText == candidate && editingAlias?.id == excludingID else {
+                return
+            }
             isAliasValidated = false
             errorBannerMessage = error.localizedDescription()
         }
@@ -506,6 +517,27 @@ final class QuickLaunchStore {
     }
 
     // MARK: - App Launch, Icons & Finder Helpers
+
+    func retryPendingShellSync() async {
+        guard let appState else { return }
+        isSaving = true
+        errorBannerMessage = nil
+        defer { isSaving = false }
+
+        do {
+            _ = try await appState.shellConfigStore.syncManagedShellFromStateStore()
+            hasPendingShellSync = false
+            statusBannerMessage = String(
+                localized: "quicklaunch.status.shell_resynced",
+                defaultValue: "Synced quick-launch Zsh functions to ~/.config/cmdrack/shell.zsh.",
+                table: "AuxViews"
+            )
+            await refresh(rescanApplications: false)
+        } catch {
+            errorBannerMessage = error.localizedDescription()
+            appState.errorCenter.present(error, context: "Sync Quick Launch Functions to shell.zsh")
+        }
+    }
 
     func dismissStatusBanner() {
         statusBannerMessage = nil

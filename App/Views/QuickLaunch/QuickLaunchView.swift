@@ -17,6 +17,9 @@ struct QuickLaunchView: View {
             filterBar
             Divider()
 
+            if store.hasPendingShellSync {
+                pendingShellSyncBanner
+            }
             if let errorMessage = store.errorBannerMessage {
                 errorBanner(message: errorMessage)
             }
@@ -346,6 +349,43 @@ struct QuickLaunchView: View {
     }
 
     // MARK: - Banners
+
+    private var pendingShellSyncBanner: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(.orange)
+            Text(
+                String(
+                    localized: "quicklaunch.banner.pending_shell_sync",
+                    defaultValue:
+                        "Aliases were saved, but syncing Zsh functions to ~/.config/cmdrack/shell.zsh is pending.",
+                    table: "AuxViews"
+                )
+            )
+            .font(.callout)
+            .lineLimit(2)
+            Spacer()
+            Button {
+                Task { await store.retryPendingShellSync() }
+            } label: {
+                Text(
+                    String(
+                        localized: "quicklaunch.action.retry_shell_sync",
+                        defaultValue: "Retry Sync",
+                        table: "AuxViews"
+                    )
+                )
+                .frame(minHeight: 36)
+                .padding(.horizontal, 8)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.bordered)
+            .disabled(store.isSaving)
+        }
+        .padding(.horizontal, 20)
+        .padding(.vertical, 8)
+        .background(.orange.opacity(0.12))
+    }
 
     private func errorBanner(message: String) -> some View {
         HStack(spacing: 10) {

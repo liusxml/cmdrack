@@ -1761,6 +1761,28 @@
         }
       }
     },
+    "mcp.symlink.broken_desc": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Symlink at %@ points to a missing or non-executable binary. Re-enable to repair."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "位于 %@ 的软链指向缺失或不可执行的二进制文件，请重新开关以修复。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "位於 %@ 的符號連結指向缺失或不可執行的二進位檔，請重新開關以修復。"
+          }
+        }
+      }
+    },
     "mcp.symlink.conflict_desc": {
       "localizations": {
         "en": {
@@ -1823,6 +1845,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "將 %1$@（備選 %2$@）符號連結至內嵌 cmdrack 二進位檔。"
+          }
+        }
+      }
+    },
+    "mcp.symlink.stale_desc": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Symlink at %@ points to a different CmdRack.app location. Re-enable to update."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "位于 %@ 的软链指向其他位置的 CmdRack.app，请重新开关以更新。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "位於 %@ 的符號連結指向其他位置的 CmdRack.app，請重新開關以更新。"
           }
         }
       }
@@ -2179,6 +2223,28 @@
         }
       }
     },
+    "quicklaunch.action.retry_shell_sync": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Retry Sync"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重试同步"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重試同步"
+          }
+        }
+      }
+    },
     "quicklaunch.action.test_launcher": {
       "localizations": {
         "en": {
@@ -2197,6 +2263,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "測試浮動快速啟動視窗"
+          }
+        }
+      }
+    },
+    "quicklaunch.banner.pending_shell_sync": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aliases were saved, but syncing Zsh functions to ~/.config/cmdrack/shell.zsh is pending."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "短别名已保存，但同步 Zsh 启动函数至 ~/.config/cmdrack/shell.zsh 尚未完成。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "短別名已儲存，但同步 Zsh 啟動函式至 ~/.config/cmdrack/shell.zsh 尚未完成。"
           }
         }
       }
@@ -3297,6 +3385,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "已清理 %lld 個失效的自動 Cask 短別名。"
+          }
+        }
+      }
+    },
+    "quicklaunch.status.shell_resynced": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Synced quick-launch Zsh functions to ~/.config/cmdrack/shell.zsh."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已将快速启动 Zsh 函数同步至 ~/.config/cmdrack/shell.zsh。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已將快速啟動 Zsh 函式同步至 ~/.config/cmdrack/shell.zsh。"
           }
         }
       }
@@ -5501,6 +5611,28 @@
         }
       }
     },
+    "terminal.status.preset_cancelled": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cancelled installation of %@."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已取消安装 %@。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已取消安裝 %@。"
+          }
+        }
+      }
+    },
     "terminal.status.preset_init_off": {
       "localizations": {
         "en": {
@@ -5563,6 +5695,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "已透過 Homebrew 安裝 %@ 並同步 shell.zsh。"
+          }
+        }
+      }
+    },
+    "terminal.status.preset_inventory_refresh_warning": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Installed %@, but refreshing Homebrew inventory failed. Press Refresh to update installed badges."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已安装 %@，但刷新 Homebrew 已装清单失败，请点击刷新更新状态标记。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已安裝 %@，但重新整理 Homebrew 已裝清單失敗，請點擊重新整理更新狀態標記。"
           }
         }
       }

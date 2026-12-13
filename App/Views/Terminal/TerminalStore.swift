@@ -83,10 +83,24 @@ struct PendingPresetInstallPlan: Identifiable, Sendable, Equatable {
     }
 }
 
+private actor PresetInstallOutcomeRecorder {
+    private(set) var wasCancelled = false
+    private(set) var inventoryRefreshFailures: [(token: String, error: RackError?)] = []
+
+    func markCancelled() {
+        wasCancelled = true
+    }
+
+    func recordInventoryRefreshFailure(token: String, error: RackError?) {
+        inventoryRefreshFailures.append((token: token, error: error))
+    }
+}
+
 private struct BrewServicePresetInstaller: PresetPackageInstalling {
     let brewService: BrewService
     let interactiveRunner: any InteractiveCommandRunning
     let plannedMutations: [String: BrewMutationPlan]
+    let recorder: PresetInstallOutcomeRecorder
 
     func installPresetPackage(token: String, kind: PackageKind) async throws(RackError) {
         let key = "\(kind.rawValue):\(token)"
@@ -98,11 +112,15 @@ private struct BrewServicePresetInstaller: PresetPackageInstalling {
         }
         let result = try await brewService.execute(plan: plan, interactiveRunner: interactiveRunner)
         if result.wasCancelled {
+            await recorder.markCancelled()
             throw .commandFailed(
                 command: "brew install \(token)",
                 exitCode: 130,
                 stderrSummary: "Installation of \(token) was cancelled."
             )
+        }
+        if !result.inventoryRefreshSucceeded {
+            await recorder.recordInventoryRefreshFailure(token: token, error: result.inventoryRefreshError)
         }
     }
 }
@@ -417,10 +435,48 @@ final class TerminalStore {
     // MARK: - Modern Terminal / CLI Presets (100% Delegated to BrewService)
 
     func preparePresetInstall(for preset: ShellToolPreset) async {
-        guard let appState else { return }
+        guard let appState, planningPresetID == nil else { return }
         planningPresetID = preset.id
         errorBannerMessage = nil
         defer { planningPresetID = nil }
+
+        if appState.isUITestMode || appState.isPreviewMode {
+            var offlinePlans: [BrewMutationPlan] = [
+                BrewMutationPlan(
+                    action: .install,
+                    kind: preset.packageKind,
+                    target: preset.brewToken,
+                    arguments: preset.packageKind == .cask
+                        ? ["install", "--cask", preset.brewToken]
+                        : ["install", preset.brewToken],
+                    dryRunOutput: "==> Would install \(preset.brewToken)",
+                    affectedPackages: [preset.brewToken],
+                    requiresElevation: false,
+                    elevationReasons: []
+                )
+            ]
+            if preset.id == "starship", starshipStyle == .nerdFont, let companion = preset.companionCaskToken {
+                offlinePlans.append(
+                    BrewMutationPlan(
+                        action: .install,
+                        kind: .cask,
+                        target: companion,
+                        arguments: ["install", "--cask", companion],
+                        dryRunOutput: "==> Would install \(companion)",
+                        affectedPackages: [companion],
+                        requiresElevation: false,
+                        elevationReasons: []
+                    )
+                )
+            }
+            pendingPresetInstall = PendingPresetInstallPlan(
+                preset: preset,
+                starshipStyle: starshipStyle,
+                plans: offlinePlans,
+                registerShellInit: preset.shellInitSnippet != nil
+            )
+            return
+        }
 
         do {
             var plans: [BrewMutationPlan] = []
@@ -452,53 +508,96 @@ final class TerminalStore {
         }
     }
 
-    func confirmPendingPresetInstall() async {
-        guard let appState, let pending = pendingPresetInstall else { return }
+    func confirmPendingPresetInstall() {
+        guard let appState, let pending = pendingPresetInstall, !isInstallingPreset else { return }
+
+        guard !appState.hasActiveWriteTask else {
+            let busyTask =
+                appState.activeTask?.title ?? appState.activePlanExecution?.currentStepDescription ?? "Active task"
+            appState.errorCenter.present(
+                .engineBusy(engine: EngineKind.brew.rawValue, activeTask: busyTask),
+                context: "Install Terminal Preset"
+            )
+            return
+        }
+
+        // Dismiss modal confirmation sheet immediately BEFORE starting interactive PTY execution
+        // so elevated sudo / Touch ID prompts in TerminalDrawerView are never blocked by a modal sheet.
+        pendingPresetInstall = nil
+        appState.expandAndFocusTerminalDrawer()
+
+        if appState.isUITestMode || appState.isPreviewMode {
+            return
+        }
+
         isInstallingPreset = true
         errorBannerMessage = nil
-        defer { isInstallingPreset = false }
-
-        appState.expandAndFocusTerminalDrawer()
 
         let planMap = Dictionary(
             uniqueKeysWithValues: pending.plans.map { ("\($0.kind.rawValue):\($0.target)", $0) }
         )
+        let recorder = PresetInstallOutcomeRecorder()
         let installer = BrewServicePresetInstaller(
             brewService: appState.brewService,
             interactiveRunner: appState.terminalRunner,
-            plannedMutations: planMap
+            plannedMutations: planMap,
+            recorder: recorder
         )
 
-        do {
-            let includeCompanion = pending.preset.id == "starship" && pending.starshipStyle == .nerdFont
-            _ = try await appState.shellConfigStore.installPreset(
-                id: pending.preset.id,
-                includeCompanionCask: includeCompanion,
-                registerShellInitEntry: pending.registerShellInit,
-                using: installer
-            )
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.isInstallingPreset = false }
 
-            if pending.preset.id == "starship" && pending.starshipStyle == .plainText {
-                try applyStarshipPlainTextPresetIfSafe(paths: appState.paths)
+            do throws(RackError) {
+                let includeCompanion = pending.preset.id == "starship" && pending.starshipStyle == .nerdFont
+                _ = try await appState.shellConfigStore.installPreset(
+                    id: pending.preset.id,
+                    includeCompanionCask: includeCompanion,
+                    registerShellInitEntry: pending.registerShellInit,
+                    using: installer
+                )
+
+                if pending.preset.id == "starship" && pending.starshipStyle == .plainText {
+                    try self.applyStarshipPlainTextPresetIfSafe(paths: appState.paths)
+                }
+
+                if pending.registerShellInit {
+                    let writeResult = try await appState.shellConfigStore.syncManagedShellFromStateStore()
+                    self.lastBackupURL = writeResult.backupURL
+                    self.syntaxValidationError = nil
+                    self.syntaxValidationSucceededAt = Date()
+                }
+
+                let refreshFailures = await recorder.inventoryRefreshFailures
+                if !refreshFailures.isEmpty {
+                    let tokens = refreshFailures.map(\.token).joined(separator: ", ")
+                    self.errorBannerMessage = String(
+                        localized: "terminal.status.preset_inventory_refresh_warning",
+                        defaultValue:
+                            "Installed \(tokens), but refreshing Homebrew inventory failed. Press Refresh to update installed badges.",
+                        table: "AuxViews"
+                    )
+                } else {
+                    self.statusBannerMessage = String(
+                        localized: "terminal.status.preset_installed",
+                        defaultValue: "Installed \(pending.preset.displayName) via Homebrew and synced shell.zsh.",
+                        table: "AuxViews"
+                    )
+                }
+                await self.refresh()
+            } catch {
+                if await recorder.wasCancelled {
+                    self.statusBannerMessage = String(
+                        localized: "terminal.status.preset_cancelled",
+                        defaultValue: "Cancelled installation of \(pending.preset.displayName).",
+                        table: "AuxViews"
+                    )
+                    await self.refresh()
+                    return
+                }
+                self.errorBannerMessage = error.localizedDescription()
+                appState.errorCenter.present(error, context: "Install Terminal Preset")
             }
-
-            if pending.registerShellInit {
-                let writeResult = try await appState.shellConfigStore.syncManagedShellFromStateStore()
-                lastBackupURL = writeResult.backupURL
-                syntaxValidationError = nil
-                syntaxValidationSucceededAt = Date()
-            }
-
-            pendingPresetInstall = nil
-            statusBannerMessage = String(
-                localized: "terminal.status.preset_installed",
-                defaultValue: "Installed \(pending.preset.displayName) via Homebrew and synced shell.zsh.",
-                table: "AuxViews"
-            )
-            await refresh()
-        } catch {
-            errorBannerMessage = error.localizedDescription()
-            appState.errorCenter.present(error, context: "Install Terminal Preset")
         }
     }
 
@@ -880,6 +979,15 @@ final class TerminalStore {
     private func applyStarshipPlainTextPresetIfSafe(paths: AppPaths) throws(RackError) {
         let configDir = paths.homeDirectoryURL.appendingPathComponent(".config", isDirectory: true)
         let starshipConfigURL = configDir.appendingPathComponent("starship.toml", isDirectory: false)
+
+        if let dirValues = try? configDir.resourceValues(forKeys: [.isSymbolicLinkKey]),
+            dirValues.isSymbolicLink == true
+        {
+            throw .configSymlinkDetected(
+                path: configDir.path,
+                target: configDir.resolvingSymlinksInPath().path
+            )
+        }
 
         if let values = try? starshipConfigURL.resourceValues(forKeys: [.isSymbolicLinkKey]),
             values.isSymbolicLink == true
