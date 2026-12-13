@@ -18,7 +18,7 @@ Instead of inventing proprietary config files, CmdRack edits native Homebrew (`b
 - **Floating Quick Launcher & Safe Zsh Management**: Borderless macOS 26 Liquid Glass `NSPanel` (`⌥ + Space` via `KeyboardShortcuts`, `< 5 ms` in-memory search over installed `.app` bundles + `launch_aliases`), automatic short-alias generation/cleanup for standard `.app` Casks, and non-destructive Zsh editing confined to a 4-line fenced block.
 - **Dual-Track AI Integration**:
   - **Coding Agents (Cursor, Claude Code, Codex CLI)**: Export a concise ~30-line `SKILL.md` backed by `cmdrack --json` with zero persistent MCP token overhead.
-  - **Desktop AI Clients (Claude Desktop & MCP Hosts)**: Built-in 4-tool / 0-resource stdio MCP server (`<= 3,600 B` schema, `<= 8 KB` JSON responses) that creates single-use `cmdrack://review-plan/<uuid>` deep links re-verified live via `--dry-run` in `CmdRack.app`.
+  - **Desktop AI Clients (Claude Desktop & MCP Hosts)**: Built-in 4-tool / 0-resource stdio MCP server (`<= 3,600 B` schema, `<= 8 KB` JSON responses) that creates single-use `cmdrack://review-plan/<uuid>` deep links re-verified live inside `CmdRack.app` (`--dry-run` + guardrails for Homebrew; directory/target validation and action summary for `vfox`).
 - **Tri-Lingual Native UX**: Full `en`, `zh-Hans`, and `zh-Hant` localization across modular String Catalogs (794 App keys across `Localizable`, `CoreViews`, and `AuxViews` + 45 `RackCore` keys = 839 total), macOS 26/27 Liquid Glass on navigation/control chrome only, Touch on Mac (`>= 36×36 pt` native `Button` hit targets, no hover-only critical actions), visible `MenuBarExtra`, and active-task quit guard.
 
 ---
@@ -63,7 +63,7 @@ flowchart TD
    - Zero `/bin/zsh -c` / `/bin/sh -c` shell interpolation and zero `print`/`debugPrint`/`dump` in Core/CLI, enforced by [`scripts/static_guardrails.sh`](scripts/static_guardrails.sh).
 5. **Zero-Trust AI Plan Handoff**:
    - `cmdrack` CLI/MCP runs with `DatabaseManager(readonly: true)`, `HOMEBREW_NO_SUDO=1`, and `HOMEBREW_NO_AUTO_UPDATE=1`.
-   - Planning writes a `0o600` pure-intent JSON file under `plans/<uuid>.json` (30-minute TTL, 50-plan LRU cap, no raw shell commands or flags) and returns `cmdrack://review-plan/<uuid>`. Opening the deep link in `CmdRack.app` validates strict UUIDv4, `lstat` ownership, deletes the plan immediately to prevent replay, and re-runs live `--dry-run` + guardrail checks before human confirmation.
+   - Planning writes a `0o600` pure-intent JSON file under `plans/<uuid>.json` (30-minute TTL, 50-plan LRU cap, no raw shell commands or flags) and returns `cmdrack://review-plan/<uuid>`. Opening the deep link in `CmdRack.app` validates strict UUIDv4, `lstat` ownership, deletes the plan immediately to prevent replay, and re-verifies each operation before human confirmation: Homebrew plans re-run live `--dry-run` + runtime guardrail checks, while `vfox` `switch-sdk` plans validate that any specified project directory exists and show a `vfox use` summary (without a `vfox` dry-run or runtime guardrail).
 6. **macOS Bundle Isolation**:
    - Per Apple's *Placing content in a bundle* specification, the embedded CLI binary resides at `CmdRack.app/Contents/Helpers/cmdrack` rather than `Contents/MacOS/cmdrack`, avoiding APFS case-insensitive collisions with `Contents/MacOS/CmdRack` and passing `codesign --verify --deep --strict`.
 
@@ -136,7 +136,7 @@ cmdrack search node --limit 10 --json
 
 # Generate a single-use pure-intent plan and GUI review deep link
 cmdrack plan --action install --target jq node --json
-cmdrack plan --action switch-sdk --target nodejs --version 22.14.0 --project . --json
+cmdrack plan --action switch-sdk --target nodejs --version 22.14.0 --project "$PWD" --json
 
 # Export the low-token Coding Agent SKILL.md (writes to stdout by default)
 cmdrack skill export
