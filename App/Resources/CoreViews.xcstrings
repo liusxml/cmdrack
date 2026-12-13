@@ -5413,6 +5413,28 @@
         }
       }
     },
+    "vfox.project.use_recent": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use This Project"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "使用此项目"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "使用此專案"
+          }
+        }
+      }
+    },
     "vfox.ratelimit.body_generic": {
       "localizations": {
         "en": {

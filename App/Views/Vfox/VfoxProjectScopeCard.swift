@@ -134,11 +134,11 @@ struct VfoxProjectScopeCard: View {
                             } label: {
                                 Label(
                                     String(
-                                        localized: "vfox.project.choose_folder",
-                                        defaultValue: "Choose Folder…",
+                                        localized: "vfox.project.use_recent",
+                                        defaultValue: "Use This Project",
                                         table: "CoreViews"
                                     ),
-                                    systemImage: "folder"
+                                    systemImage: "checkmark.circle"
                                 )
                             }
 

@@ -15,15 +15,26 @@ struct VfoxCenterView: View {
     @FocusState private var isPluginSearchFocused: Bool
 
     var body: some View {
-        HSplitView {
-            VfoxPluginListPane(
-                store: store,
-                isAppWriteTaskActive: appState.hasActiveWriteTask
-            )
-            .frame(minWidth: 220, idealWidth: 250, maxWidth: 280, maxHeight: .infinity)
+        VStack(spacing: 0) {
+            if let statusMessage = store.statusMessage {
+                RackInlineBanner(
+                    severity: .info,
+                    style: .topStrip,
+                    message: statusMessage,
+                    onDismiss: { store.dismissStatusMessage() }
+                )
+            }
 
-            sdkWorkbenchPane
-                .frame(minWidth: 440, maxWidth: .infinity, maxHeight: .infinity)
+            HSplitView {
+                VfoxPluginListPane(
+                    store: store,
+                    isAppWriteTaskActive: appState.hasActiveWriteTask
+                )
+                .frame(minWidth: 220, idealWidth: 250, maxWidth: 280, maxHeight: .infinity)
+
+                sdkWorkbenchPane
+                    .frame(minWidth: 440, maxWidth: .infinity, maxHeight: .infinity)
+            }
         }
         .searchable(
             text: $store.pluginSearchQuery,
@@ -79,15 +90,6 @@ struct VfoxCenterView: View {
         if let pluginRow = store.selectedPluginRow {
             ScrollView {
                 VStack(alignment: .leading, spacing: RackSpacing.md) {
-                    if let statusMessage = store.statusMessage {
-                        RackInlineBanner(
-                            severity: .info,
-                            style: .insetCard,
-                            message: statusMessage,
-                            onDismiss: { store.dismissStatusMessage() }
-                        )
-                    }
-
                     VfoxPluginHeader(
                         pluginRow: pluginRow,
                         onVerifyInTerminal: {
