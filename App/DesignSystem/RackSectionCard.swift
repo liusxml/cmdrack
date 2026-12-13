@@ -4,8 +4,6 @@ import SwiftUI
 ///
 /// Always renders on an opaque/subtle L1 control surface — never applies Liquid Glass.
 struct RackSectionCard<Trailing: View, Content: View>: View {
-    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
-
     let title: String?
     let systemImage: String?
     let subtitle: String?
@@ -43,14 +41,7 @@ struct RackSectionCard<Trailing: View, Content: View>: View {
             content()
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(RackSpacing.md)
-        .background(RackSurface.cardFill(contrast: colorSchemeContrast), in: RackRadius.cardShape)
-        .overlay {
-            RackRadius.cardShape.strokeBorder(
-                RackSurface.cardBorder(contrast: colorSchemeContrast),
-                lineWidth: RackSurface.borderLineWidth(contrast: colorSchemeContrast)
-            )
-        }
+        .rackSectionCardSurface()
     }
 }
 

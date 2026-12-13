@@ -91,29 +91,8 @@
                 }
 
                 HStack(spacing: RackSpacing.sm) {
-                    Button(action: {}) {
-                        VStack(alignment: .leading, spacing: RackSpacing.xxs) {
-                            Text("Homebrew")
-                                .font(RackTypography.cardTitle)
-                            Text("7.0.21")
-                                .font(RackTypography.kpiNumber)
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(RackSpacing.sm)
-                    }
-                    .buttonStyle(RackInteractiveCardButtonStyle())
-
-                    Button(action: {}) {
-                        VStack(alignment: .leading, spacing: RackSpacing.xxs) {
-                            Text("vfox")
-                                .font(RackTypography.cardTitle)
-                            Text("1.1.1")
-                                .font(RackTypography.kpiNumber)
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(RackSpacing.sm)
-                    }
-                    .buttonStyle(RackInteractiveCardButtonStyle())
+                    PreviewStatTile(title: "Homebrew", value: "7.0.21")
+                    PreviewStatTile(title: "vfox", value: "1.1.1")
                 }
             }
         }
@@ -197,6 +176,25 @@
         }
     }
 
+    private struct PreviewStatTile: View {
+        let title: String
+        let value: String
+
+        var body: some View {
+            Button(action: {}) {
+                VStack(alignment: .leading, spacing: RackSpacing.xxs) {
+                    Text(title)
+                        .font(RackTypography.cardTitle)
+                    Text(value)
+                        .font(RackTypography.kpiNumber)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(RackSpacing.sm)
+            }
+            .buttonStyle(RackInteractiveCardButtonStyle())
+        }
+    }
+
     private struct RackSheetScaffoldPreviewView: View {
         var body: some View {
             RackSheetScaffold(
@@ -205,12 +203,9 @@
                 isMonospacedSubtitle: true,
                 systemImage: "arrow.up.circle.fill",
                 tone: .accent,
-                minWidth: 520,
-                idealWidth: 560,
-                minHeight: 300,
-                onCancel: {},
-                primaryTitle: "Upgrade",
-                onPrimary: {}
+                sizing: RackSheetSizing(minWidth: 520, idealWidth: 560, minHeight: 300),
+                cancel: RackSheetCancelAction(action: {}),
+                primary: RackSheetPrimaryAction("Upgrade", action: {})
             ) {
                 VStack(alignment: .leading, spacing: RackSpacing.sm) {
                     RackInlineBanner(
@@ -225,6 +220,9 @@
                         maxHeight: 120
                     )
                 }
+            }
+            .headerTrailing {
+                RackStatusBadge("Dry-Run Verified", tone: .success)
             }
         }
     }
