@@ -47,6 +47,7 @@ struct RackInlineBanner: View {
     let actionProminent: Bool
     let isActionDisabled: Bool
     let actionAccessibilityID: String?
+    let expandsMessage: Bool
     let onAction: (() -> Void)?
     let onDismiss: (() -> Void)?
 
@@ -60,6 +61,7 @@ struct RackInlineBanner: View {
         actionProminent: Bool = false,
         isActionDisabled: Bool = false,
         actionAccessibilityID: String? = nil,
+        expandsMessage: Bool = false,
         onAction: (() -> Void)? = nil,
         onDismiss: (() -> Void)? = nil
     ) {
@@ -72,6 +74,7 @@ struct RackInlineBanner: View {
         self.actionProminent = actionProminent
         self.isActionDisabled = isActionDisabled
         self.actionAccessibilityID = actionAccessibilityID
+        self.expandsMessage = expandsMessage
         self.onAction = onAction
         self.onDismiss = onDismiss
     }
@@ -136,7 +139,7 @@ struct RackInlineBanner: View {
                 Text(message)
                     .font(hasTitle ? .caption : .callout)
                     .foregroundStyle(hasTitle ? .secondary : .primary)
-                    .lineLimit(hasTitle ? 4 : 2)
+                    .lineLimit(expandsMessage ? nil : (hasTitle ? 4 : 2))
                     .fixedSize(horizontal: false, vertical: true)
             }
 

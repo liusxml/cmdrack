@@ -65,6 +65,7 @@ targets:
           - UITests
           - Info.plist
           - CmdRack.entitlements
+          - Resources/AppIconLayers
     dependencies:
       - package: CmdRackKit
         product: RackCore

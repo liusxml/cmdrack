@@ -19,6 +19,8 @@ private struct ReviewedOperationItem: Identifiable {
 struct PlanReviewSheet: View {
     @Environment(AppState.self) private var appState
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+    @Environment(\.accessibilityDifferentiateWithoutColor) private var differentiateWithoutColor
 
     let presentedPlan: PresentedActionPlan
 
@@ -26,144 +28,139 @@ struct PlanReviewSheet: View {
     @State private var isReverifying = true
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            headerSection
-            Divider()
+        RackSheetScaffold(
+            title: String(localized: "plan.review.title", defaultValue: "Review Proposed Action Plan"),
+            subtitle: headerMetadata,
+            systemImage: "checkmark.shield.fill",
+            tone: .accent,
+            scrollsBody: true,
+            sizing: RackSheetSizing(minWidth: 620, idealWidth: 680, minHeight: 440, idealHeight: 540),
+            cancel: RackSheetCancelAction(
+                String(localized: "common.cancel", defaultValue: "Cancel"),
+                accessibilityID: "cmdrack.plan.cancel"
+            ) {
+                appState.dismissPlanReview(id: presentedPlan.id)
+                dismiss()
+            },
+            primary: RackSheetPrimaryAction(
+                String(localized: "plan.review.approve_execute", defaultValue: "Approve & Execute"),
+                accessibilityID: "cmdrack.plan.confirm",
+                isDisabled: !canApprove
+            ) {
+                approveAndLaunchExecution()
+            }
+        ) {
+            VStack(alignment: .leading, spacing: RackSpacing.md) {
+                RackInlineBanner(
+                    severity: .info,
+                    style: .insetCard,
+                    title: String(
+                        localized: "plan.review.security_notice_title",
+                        defaultValue: "Single-Use Verification"
+                    ),
+                    message: String(
+                        localized: "plan.review.security_notice",
+                        defaultValue:
+                            "This single-use plan has been consumed to prevent replay. Every operation below was re-verified locally with live Homebrew dry-run and vfox runtime guardrails before execution."
+                    ),
+                    symbolName: "lock.shield"
+                )
 
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    singleUseNoticeBanner
-
-                    if isReverifying && items.isEmpty {
-                        HStack(spacing: 10) {
-                            ProgressView()
-                                .controlSize(.small)
-                            Text(
-                                String(
-                                    localized: "plan.review.running_live_preview",
-                                    defaultValue: "Re-running live --dry-run and runtime guardrail checks…"
-                                )
+                if isReverifying && items.isEmpty {
+                    HStack(spacing: RackSpacing.sm) {
+                        ProgressView()
+                            .controlSize(.small)
+                        Text(
+                            String(
+                                localized: "plan.review.running_live_preview",
+                                defaultValue: "Re-running live dry-run and runtime guardrail checks…"
                             )
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
-                        }
-                        .padding(.vertical, 20)
-                    } else {
-                        ForEach(items) { item in
-                            operationCard(for: item)
-                        }
+                        )
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                    }
+                    .padding(.vertical, RackSpacing.lg)
+                } else {
+                    ForEach(items) { item in
+                        operationCard(for: item)
                     }
                 }
-                .padding(20)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-            Divider()
-            footerActions
         }
-        .frame(width: 660, height: 540)
-        .task(id: presentedPlan.id) {
-            await runLiveVerification()
-        }
-    }
-
-    // MARK: - Header & Security Banner
-
-    private var headerSection: some View {
-        HStack(alignment: .top, spacing: 12) {
-            Image(systemName: "checkmark.shield.fill")
-                .font(.title2)
-                .foregroundStyle(Color.accentColor)
-                .accessibilityHidden(true)
-
-            VStack(alignment: .leading, spacing: 3) {
-                Text(String(localized: "plan.review.title", defaultValue: "Review Proposed Action Plan"))
-                    .font(.headline)
-
-                let sourceLabel =
-                    presentedPlan.plan.source == .mcp
-                    ? String(localized: "plan.source.mcp", defaultValue: "MCP Client")
-                    : String(localized: "plan.source.cli", defaultValue: "CLI")
-                let timestamp = presentedPlan.plan.createdAt.formatted(date: .abbreviated, time: .shortened)
-                let shortID = String(presentedPlan.plan.planID.uuidString.lowercased().prefix(8))
-
-                Text(
-                    String(
-                        localized: "plan.review.metadata",
-                        defaultValue: "Source: \(sourceLabel) · Plan \(shortID) · Generated \(timestamp)"
-                    )
-                )
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            }
-
-            Spacer()
-
+        .headerTrailing {
             if isReverifying {
                 ProgressView()
                     .controlSize(.small)
             }
         }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 14)
+        .secondaryFooter {
+            Button {
+                Task { await runLiveVerification() }
+            } label: {
+                Label(
+                    String(localized: "plan.review.reverify", defaultValue: "Re-verify"),
+                    systemImage: "arrow.clockwise"
+                )
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.regular)
+            .disabled(isReverifying)
+        }
+        .task(id: presentedPlan.id) {
+            await runLiveVerification()
+        }
     }
 
-    private var singleUseNoticeBanner: some View {
-        HStack(alignment: .top, spacing: 8) {
-            Image(systemName: "lock.shield")
-                .foregroundStyle(.secondary)
-            Text(
-                String(
-                    localized: "plan.review.security_notice",
-                    defaultValue:
-                        "This single-use plan has been consumed to prevent replay. Every operation below was re-verified locally with live Homebrew --dry-run and vfox runtime guardrails before execution."
-                )
-            )
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            .fixedSize(horizontal: false, vertical: true)
-        }
-        .padding(10)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+    // MARK: - Header Metadata
+
+    private var headerMetadata: String {
+        let sourceLabel =
+            presentedPlan.plan.source == .mcp
+            ? String(localized: "plan.source.mcp", defaultValue: "MCP Client")
+            : String(localized: "plan.source.cli", defaultValue: "CLI")
+        let timestamp = presentedPlan.plan.createdAt.formatted(date: .abbreviated, time: .shortened)
+        let shortID = String(presentedPlan.plan.planID.uuidString.lowercased().prefix(8))
+
+        return String(
+            localized: "plan.review.metadata",
+            defaultValue: "Source: \(sourceLabel) · Plan \(shortID) · Generated \(timestamp)"
+        )
     }
 
     // MARK: - Operation Preview Card
 
     private func operationCard(for item: ReviewedOperationItem) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                Text(item.operation.engine == .brew ? "Homebrew" : "vfox")
-                    .font(.caption.weight(.semibold))
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(Color.accentColor.opacity(0.14), in: Capsule())
+        VStack(alignment: .leading, spacing: RackSpacing.sm) {
+            HStack(spacing: RackSpacing.xs) {
+                RackStatusBadge(
+                    item.operation.engine == .brew ? "Homebrew" : "vfox",
+                    tone: .accent,
+                    systemImage: item.operation.engine == .brew ? "shippingbox" : "wrench.and.screwdriver"
+                )
 
                 Text(actionTitle(for: item.operation.action))
-                    .font(.subheadline.weight(.semibold))
+                    .font(RackTypography.cardTitle)
 
                 Text(displayTarget(for: item.operation))
                     .font(.subheadline.monospaced())
                     .textSelection(.enabled)
 
                 if let resolvedKind = item.resolvedKind, item.operation.engine == .brew {
-                    Text(resolvedKind == .cask ? "Cask" : "Formula")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(.quaternary, in: Capsule())
+                    RackStatusBadge(
+                        resolvedKind == .cask ? "Cask" : "Formula",
+                        tone: .neutral,
+                        systemImage: resolvedKind == .cask ? "macwindow" : "terminal"
+                    )
                 }
 
-                Spacer()
+                Spacer(minLength: RackSpacing.xs)
 
                 if item.isCompleted {
-                    Label(
+                    RackStatusBadge(
                         String(localized: "plan.review.operation_completed", defaultValue: "Completed"),
+                        tone: .success,
                         systemImage: "checkmark.circle.fill"
                     )
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.green)
                 } else if item.isLoading {
                     ProgressView()
                         .controlSize(.small)
@@ -179,153 +176,22 @@ struct PlanReviewSheet: View {
                 )
                 .font(.caption)
                 .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
             } else if item.needsKindSelection {
-                VStack(alignment: .leading, spacing: 8) {
-                    Label(
-                        String(
-                            localized: "plan.review.ambiguous_kind",
-                            defaultValue:
-                                "'\(item.operation.target)' exists as both a Homebrew Formula and Cask. Choose which package kind to verify and execute:"
-                        ),
-                        systemImage: "questionmark.circle.fill"
-                    )
-                    .font(.callout.weight(.medium))
-                    .foregroundStyle(.orange)
-
-                    HStack(spacing: 10) {
-                        Button {
-                            Task { await selectBrewPackageKind(itemID: item.id, kind: .formula) }
-                        } label: {
-                            Text(String(localized: "plan.review.choose_formula", defaultValue: "Choose Formula"))
-                                .frame(minHeight: 36)
-                                .padding(.horizontal, 10)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.bordered)
-
-                        Button {
-                            Task { await selectBrewPackageKind(itemID: item.id, kind: .cask) }
-                        } label: {
-                            Text(String(localized: "plan.review.choose_cask", defaultValue: "Choose Cask"))
-                                .frame(minHeight: 36)
-                                .padding(.horizontal, 10)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.borderedProminent)
-                    }
-                }
-                .padding(10)
-                .background(.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                ambiguousKindWarning(for: item)
             }
 
             if !item.isCompleted, let errorText = item.previewError {
-                Label(errorText, systemImage: "exclamationmark.triangle.fill")
-                    .font(.caption)
-                    .foregroundStyle(.red)
+                RackInlineBanner(
+                    severity: .error,
+                    style: .insetCard,
+                    message: errorText,
+                    expandsMessage: true
+                )
             }
 
             if !item.isCompleted, let brewPlan = item.brewPlan {
-                if brewPlan.shouldRedirectToVfox, let classification = brewPlan.guardrailClassification {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Label(
-                            String(
-                                localized: "plan.review.guardrail_warning",
-                                defaultValue:
-                                    "Language runtime '\(item.operation.target)' should be managed by vfox plugin '\(classification.vfoxPlugin ?? "vfox")' to avoid PATH shadowing."
-                            ),
-                            systemImage: "arrow.triangle.branch"
-                        )
-                        .font(.callout.weight(.medium))
-                        .foregroundStyle(.orange)
-
-                        HStack(spacing: 10) {
-                            if let plugin = classification.vfoxPlugin {
-                                Button {
-                                    Task {
-                                        await switchOperationToVfox(
-                                            itemID: item.id,
-                                            plugin: plugin,
-                                            version: classification.suggestedVersion ?? "latest"
-                                        )
-                                    }
-                                } label: {
-                                    Label(
-                                        String(
-                                            localized: "plan.review.switch_to_vfox",
-                                            defaultValue: "Switch to vfox (\(plugin))"
-                                        ),
-                                        systemImage: "wrench.and.screwdriver"
-                                    )
-                                    .frame(minHeight: 36)
-                                    .padding(.horizontal, 8)
-                                    .contentShape(Rectangle())
-                                }
-                                .buttonStyle(.borderedProminent)
-                            }
-
-                            Button {
-                                Task { await bypassGuardrailForOperation(itemID: item.id) }
-                            } label: {
-                                Text(
-                                    String(
-                                        localized: "plan.review.bypass_guardrail",
-                                        defaultValue: "Still Plan via Homebrew"
-                                    )
-                                )
-                                .frame(minHeight: 36)
-                                .padding(.horizontal, 8)
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.bordered)
-                        }
-                    }
-                    .padding(10)
-                    .background(.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                } else {
-                    if brewPlan.requiresElevation {
-                        Label(
-                            String(
-                                localized: "plan.review.elevation_warning",
-                                defaultValue:
-                                    "Administrator privileges required (\(brewPlan.elevationReasons.joined(separator: ", "))). The terminal drawer will open for secure authentication."
-                            ),
-                            systemImage: "lock.fill"
-                        )
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(.orange)
-                    }
-
-                    if !brewPlan.affectedPackages.isEmpty {
-                        Text(
-                            String(
-                                localized: "plan.review.affected_packages",
-                                defaultValue: "Affected packages: \(brewPlan.affectedPackages.joined(separator: ", "))"
-                            )
-                        )
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    }
-
-                    if !brewPlan.dryRunOutput.isEmpty {
-                        DisclosureGroup(
-                            String(localized: "plan.review.live_dry_run", defaultValue: "Live --dry-run Output")
-                        ) {
-                            ScrollView {
-                                Text(brewPlan.dryRunOutput)
-                                    .font(.caption.monospaced())
-                                    .textSelection(.enabled)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .padding(8)
-                            }
-                            .frame(maxHeight: 110)
-                            .background(
-                                Color(nsColor: .textBackgroundColor),
-                                in: RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            )
-                        }
-                        .font(.caption.weight(.medium))
-                    }
-                }
+                brewPlanSection(for: item, brewPlan: brewPlan)
             }
 
             if !item.isCompleted, let vfoxSummary = item.vfoxPreviewSummary {
@@ -335,58 +201,161 @@ struct PlanReviewSheet: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.quaternary.opacity(0.32), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .rackSectionCardSurface(padding: RackSpacing.md)
     }
 
-    // MARK: - Footer Buttons (Locked Accessibility Identifiers)
+    private func ambiguousKindWarning(for item: ReviewedOperationItem) -> some View {
+        VStack(alignment: .leading, spacing: RackSpacing.xs) {
+            Label(
+                String(
+                    localized: "plan.review.ambiguous_kind",
+                    defaultValue:
+                        "'\(item.operation.target)' exists as both a Homebrew Formula and Cask. Choose which package kind to verify and execute:"
+                ),
+                systemImage: "questionmark.circle.fill"
+            )
+            .font(.callout.weight(.medium))
+            .foregroundStyle(RackSemanticTone.warning.foregroundColor)
+            .fixedSize(horizontal: false, vertical: true)
 
-    private var footerActions: some View {
-        HStack(spacing: 10) {
-            Button {
-                appState.dismissPlanReview(id: presentedPlan.id)
-                dismiss()
-            } label: {
-                Text(String(localized: "common.cancel", defaultValue: "Cancel"))
-                    .frame(minWidth: 84, minHeight: 36)
-                    .contentShape(Rectangle())
+            HStack(spacing: RackSpacing.xs) {
+                Button(String(localized: "plan.review.choose_formula", defaultValue: "Choose Formula")) {
+                    Task { await selectBrewPackageKind(itemID: item.id, kind: .formula) }
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.regular)
+
+                Button(String(localized: "plan.review.choose_cask", defaultValue: "Choose Cask")) {
+                    Task { await selectBrewPackageKind(itemID: item.id, kind: .cask) }
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.regular)
             }
-            .keyboardShortcut(.cancelAction)
-            .accessibilityIdentifier("cmdrack.plan.cancel")
-
-            Spacer()
-
-            Button {
-                Task { await runLiveVerification() }
-            } label: {
-                Label(
-                    String(localized: "plan.review.reverify", defaultValue: "Re-verify"),
-                    systemImage: "arrow.clockwise"
-                )
-                .frame(minHeight: 36)
-                .padding(.horizontal, 8)
-                .contentShape(Rectangle())
-            }
-            .disabled(isReverifying)
-
-            Button {
-                approveAndLaunchExecution()
-            } label: {
-                Label(
-                    String(localized: "plan.review.approve_execute", defaultValue: "Approve & Execute"),
-                    systemImage: "play.fill"
-                )
-                .frame(minHeight: 36)
-                .padding(.horizontal, 10)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.borderedProminent)
-            .disabled(!canApprove)
-            .accessibilityIdentifier("cmdrack.plan.confirm")
         }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(RackSpacing.sm)
+        .background(
+            RackSemanticTone.warning.backgroundTint(contrast: colorSchemeContrast),
+            in: RackRadius.controlShape
+        )
+        .overlay {
+            RackRadius.controlShape.strokeBorder(
+                RackSemanticTone.warning.borderColor(
+                    contrast: colorSchemeContrast,
+                    differentiateWithoutColor: differentiateWithoutColor
+                ),
+                lineWidth: RackSurface.borderLineWidth(contrast: colorSchemeContrast)
+            )
+        }
+    }
+
+    @ViewBuilder
+    private func brewPlanSection(for item: ReviewedOperationItem, brewPlan: BrewMutationPlan) -> some View {
+        if brewPlan.shouldRedirectToVfox, let classification = brewPlan.guardrailClassification {
+            VStack(alignment: .leading, spacing: RackSpacing.xs) {
+                Label(
+                    String(
+                        localized: "plan.review.guardrail_warning",
+                        defaultValue:
+                            "Language runtime '\(item.operation.target)' should be managed by vfox plugin '\(classification.vfoxPlugin ?? "vfox")' to avoid PATH shadowing."
+                    ),
+                    systemImage: "arrow.triangle.branch"
+                )
+                .font(.callout.weight(.medium))
+                .foregroundStyle(RackSemanticTone.warning.foregroundColor)
+                .fixedSize(horizontal: false, vertical: true)
+
+                HStack(spacing: RackSpacing.xs) {
+                    if let plugin = classification.vfoxPlugin {
+                        Button {
+                            Task {
+                                await switchOperationToVfox(
+                                    itemID: item.id,
+                                    plugin: plugin,
+                                    version: classification.suggestedVersion ?? "latest"
+                                )
+                            }
+                        } label: {
+                            Label(
+                                String(
+                                    localized: "plan.review.switch_to_vfox",
+                                    defaultValue: "Switch to vfox (\(plugin))"
+                                ),
+                                systemImage: "wrench.and.screwdriver"
+                            )
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.regular)
+                    }
+
+                    Button(
+                        String(
+                            localized: "plan.review.bypass_guardrail",
+                            defaultValue: "Still Plan via Homebrew"
+                        )
+                    ) {
+                        Task { await bypassGuardrailForOperation(itemID: item.id) }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.regular)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(RackSpacing.sm)
+            .background(
+                RackSemanticTone.warning.backgroundTint(contrast: colorSchemeContrast),
+                in: RackRadius.controlShape
+            )
+            .overlay {
+                RackRadius.controlShape.strokeBorder(
+                    RackSemanticTone.warning.borderColor(
+                        contrast: colorSchemeContrast,
+                        differentiateWithoutColor: differentiateWithoutColor
+                    ),
+                    lineWidth: RackSurface.borderLineWidth(contrast: colorSchemeContrast)
+                )
+            }
+        } else {
+            if brewPlan.requiresElevation {
+                RackInlineBanner(
+                    severity: .warning,
+                    style: .insetCard,
+                    message: String(
+                        localized: "plan.review.elevation_warning",
+                        defaultValue:
+                            "Administrator privileges required (\(brewPlan.elevationReasons.joined(separator: ", "))). The terminal drawer will open for secure authentication."
+                    ),
+                    symbolName: "lock.fill"
+                )
+            }
+
+            if !brewPlan.affectedPackages.isEmpty {
+                Text(
+                    String(
+                        localized: "plan.review.affected_packages",
+                        defaultValue: "Affected packages: \(brewPlan.affectedPackages.joined(separator: ", "))"
+                    )
+                )
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if !brewPlan.dryRunOutput.isEmpty {
+                DisclosureGroup(
+                    String(localized: "plan.review.live_dry_run", defaultValue: "Live Dry-Run Output")
+                ) {
+                    RackCodeContainer(
+                        text: brewPlan.dryRunOutput,
+                        axes: .horizontal
+                    )
+                    .padding(.top, RackSpacing.xxs)
+                }
+                .font(.caption.weight(.medium))
+            }
+        }
     }
 
     // MARK: - Live Verification & Execution Logic
@@ -658,7 +627,7 @@ struct PlanReviewSheet: View {
     }
 }
 
-#Preview {
+#Preview("Plan Review") {
     let plan = ActionPlan(
         source: .mcp,
         operations: [

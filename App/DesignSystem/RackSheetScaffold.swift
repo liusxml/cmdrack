@@ -51,6 +51,7 @@ struct RackSheetPrimaryAction {
     let accessibilityID: String?
     let isDisabled: Bool
     let isSubmitting: Bool
+    let isDefaultAction: Bool
     let action: () -> Void
 
     init(
@@ -59,6 +60,7 @@ struct RackSheetPrimaryAction {
         accessibilityID: String? = nil,
         isDisabled: Bool = false,
         isSubmitting: Bool = false,
+        isDefaultAction: Bool? = nil,
         action: @escaping () -> Void
     ) {
         self.title = title
@@ -66,6 +68,7 @@ struct RackSheetPrimaryAction {
         self.accessibilityID = accessibilityID
         self.isDisabled = isDisabled
         self.isSubmitting = isSubmitting
+        self.isDefaultAction = isDefaultAction ?? (role != .destructive)
         self.action = action
     }
 }
@@ -92,21 +95,24 @@ private struct RackSheetConfig {
 /// 3. Standard macOS Footer: left `Cancel` (`.cancelAction`), optional secondary footer controls, and rightmost
 ///    single primary/destructive action (`.defaultAction`) with Category A native button sizing and `>= 8 pt` spacing.
 ///
-/// Attach optional slots via `.headerTrailing { ... }` and `.secondaryFooter { ... }`.
-struct RackSheetScaffold<HeaderTrailing: View, SecondaryFooter: View, BodyContent: View>: View {
+/// Attach optional slots via `.headerTrailing { ... }`, `.subHeader { ... }`, and `.secondaryFooter { ... }`.
+struct RackSheetScaffold<HeaderTrailing: View, SubHeader: View, SecondaryFooter: View, BodyContent: View>: View {
     private let config: RackSheetConfig
     private let headerTrailingContent: () -> HeaderTrailing
+    private let subHeaderContent: () -> SubHeader
     private let secondaryFooterContent: () -> SecondaryFooter
     private let bodyContent: () -> BodyContent
 
     fileprivate init(
         config: RackSheetConfig,
         headerTrailing: @escaping () -> HeaderTrailing,
+        subHeader: @escaping () -> SubHeader,
         secondaryFooter: @escaping () -> SecondaryFooter,
         body: @escaping () -> BodyContent
     ) {
         self.config = config
         self.headerTrailingContent = headerTrailing
+        self.subHeaderContent = subHeader
         self.secondaryFooterContent = secondaryFooter
         self.bodyContent = body
     }
@@ -123,6 +129,11 @@ struct RackSheetScaffold<HeaderTrailing: View, SecondaryFooter: View, BodyConten
             )
 
             Divider()
+
+            if SubHeader.self != EmptyView.self {
+                subHeaderContent()
+                Divider()
+            }
 
             if config.scrollsBody {
                 ScrollView {
@@ -155,10 +166,25 @@ struct RackSheetScaffold<HeaderTrailing: View, SecondaryFooter: View, BodyConten
     /// Attaches a trailing badge or metadata view to the sheet header.
     func headerTrailing<NewTrailing: View>(
         @ViewBuilder _ content: @escaping () -> NewTrailing
-    ) -> RackSheetScaffold<NewTrailing, SecondaryFooter, BodyContent> {
-        RackSheetScaffold<NewTrailing, SecondaryFooter, BodyContent>(
+    ) -> RackSheetScaffold<NewTrailing, SubHeader, SecondaryFooter, BodyContent> {
+        RackSheetScaffold<NewTrailing, SubHeader, SecondaryFooter, BodyContent>(
             config: config,
             headerTrailing: content,
+            subHeader: subHeaderContent,
+            secondaryFooter: secondaryFooterContent,
+            body: bodyContent
+        )
+    }
+
+    /// Attaches an edge-to-edge sub-header strip (such as a multi-step stepper bar) between the
+    /// header divider and the scrollable sheet body.
+    func subHeader<NewSubHeader: View>(
+        @ViewBuilder _ content: @escaping () -> NewSubHeader
+    ) -> RackSheetScaffold<HeaderTrailing, NewSubHeader, SecondaryFooter, BodyContent> {
+        RackSheetScaffold<HeaderTrailing, NewSubHeader, SecondaryFooter, BodyContent>(
+            config: config,
+            headerTrailing: headerTrailingContent,
+            subHeader: content,
             secondaryFooter: secondaryFooterContent,
             body: bodyContent
         )
@@ -167,17 +193,18 @@ struct RackSheetScaffold<HeaderTrailing: View, SecondaryFooter: View, BodyConten
     /// Attaches optional secondary controls between `Cancel` and the primary button in the sheet footer.
     func secondaryFooter<NewFooter: View>(
         @ViewBuilder _ content: @escaping () -> NewFooter
-    ) -> RackSheetScaffold<HeaderTrailing, NewFooter, BodyContent> {
-        RackSheetScaffold<HeaderTrailing, NewFooter, BodyContent>(
+    ) -> RackSheetScaffold<HeaderTrailing, SubHeader, NewFooter, BodyContent> {
+        RackSheetScaffold<HeaderTrailing, SubHeader, NewFooter, BodyContent>(
             config: config,
             headerTrailing: headerTrailingContent,
+            subHeader: subHeaderContent,
             secondaryFooter: content,
             body: bodyContent
         )
     }
 }
 
-extension RackSheetScaffold where HeaderTrailing == EmptyView, SecondaryFooter == EmptyView {
+extension RackSheetScaffold where HeaderTrailing == EmptyView, SubHeader == EmptyView, SecondaryFooter == EmptyView {
     init(
         title: String,
         subtitle: String? = nil,
@@ -203,6 +230,7 @@ extension RackSheetScaffold where HeaderTrailing == EmptyView, SecondaryFooter =
                 primary: primary
             ),
             headerTrailing: { EmptyView() },
+            subHeader: { EmptyView() },
             secondaryFooter: { EmptyView() },
             body: body
         )
@@ -268,23 +296,31 @@ private struct RackSheetFooter<SecondaryFooter: View>: View {
             secondaryFooter()
 
             if let primary {
-                Button(role: primary.role, action: primary.action) {
-                    HStack(spacing: RackSpacing.xs) {
-                        if primary.isSubmitting {
-                            ProgressView()
-                                .controlSize(.small)
-                        }
-                        Text(primary.title)
-                    }
+                if primary.isDefaultAction {
+                    primaryButton(primary)
+                        .keyboardShortcut(.defaultAction)
+                } else {
+                    primaryButton(primary)
                 }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.regular)
-                .keyboardShortcut(.defaultAction)
-                .disabled(primary.isDisabled || primary.isSubmitting)
-                .accessibilityIdentifier(primary.accessibilityID ?? "")
             }
         }
         .padding(.horizontal, RackSpacing.lg)
         .padding(.vertical, RackSpacing.sm)
+    }
+
+    private func primaryButton(_ primary: RackSheetPrimaryAction) -> some View {
+        Button(role: primary.role, action: primary.action) {
+            HStack(spacing: RackSpacing.xs) {
+                if primary.isSubmitting {
+                    ProgressView()
+                        .controlSize(.small)
+                }
+                Text(primary.title)
+            }
+        }
+        .buttonStyle(.borderedProminent)
+        .controlSize(.regular)
+        .disabled(primary.isDisabled || primary.isSubmitting)
+        .accessibilityIdentifier(primary.accessibilityID ?? "")
     }
 }

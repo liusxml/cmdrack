@@ -57,6 +57,7 @@ struct RackAsyncToggle: View {
 
     @State private var localValue: Bool
     @State private var isPending = false
+    @State private var reconciliationToken: UInt64 = 0
 
     init(
         _ title: String,
@@ -91,9 +92,14 @@ struct RackAsyncToggle: View {
                 Task { @MainActor in
                     await onToggle(newValue)
                     isPending = false
-                    if localValue != value {
-                        localValue = value
-                    }
+                    reconciliationToken &+= 1
+                }
+            }
+            .onChange(of: reconciliationToken) { _, _ in
+                // Evaluated on the next top-down SwiftUI pass so `self.value` reflects
+                // the post-mutation model state rather than the stale pre-toggle capture.
+                if !isPending && localValue != value {
+                    localValue = value
                 }
             }
     }

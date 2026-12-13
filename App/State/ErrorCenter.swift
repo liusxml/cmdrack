@@ -302,150 +302,126 @@ struct ErrorPresentationSheet: View {
     @State private var isDiagnosticExpanded = false
     @State private var didCopyDetails = false
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            // Part 1: Structured Title & Description
-            HStack(alignment: .top, spacing: 12) {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .font(.title2)
-                    .foregroundStyle(.orange)
-                    .accessibilityHidden(true)
+    private var nonRetryRecoveryAction: ErrorRecoveryActionKind? {
+        guard let action = error.primaryAction, action != .retry else {
+            return nil
+        }
+        return action
+    }
 
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(spacing: 8) {
-                        Text(error.title)
-                            .font(.headline)
-                        Text(error.errorCode)
-                            .font(.caption.monospaced())
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(.quaternary, in: Capsule())
-                    }
-                    Text(error.description)
-                        .font(.body)
+    private var primarySheetAction: RackSheetPrimaryAction? {
+        if let recovery = nonRetryRecoveryAction {
+            return RackSheetPrimaryAction(
+                recovery.buttonTitle,
+                accessibilityID: "cmdrack.error.primaryAction"
+            ) {
+                onPrimaryAction(recovery)
+            }
+        }
+        if error.hasRetryAction {
+            return RackSheetPrimaryAction(
+                String(localized: "error.action.retry", defaultValue: "Retry"),
+                accessibilityID: "cmdrack.error.retry",
+                action: onRetry
+            )
+        }
+        return nil
+    }
+
+    var body: some View {
+        RackSheetScaffold(
+            title: error.title,
+            systemImage: "exclamationmark.triangle.fill",
+            tone: .warning,
+            scrollsBody: true,
+            sizing: RackSheetSizing(minWidth: 500, idealWidth: 560, minHeight: 300, idealHeight: 380),
+            cancel: RackSheetCancelAction(
+                String(localized: "common.dismiss", defaultValue: "Dismiss"),
+                accessibilityID: "cmdrack.error.dismiss",
+                action: onDismiss
+            ),
+            primary: primarySheetAction
+        ) {
+            VStack(alignment: .leading, spacing: RackSpacing.md) {
+                // Part 1: Structured Description
+                Text(error.description)
+                    .font(.body)
+                    .foregroundStyle(.primary)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                // Part 2: Recovery Suggestion
+                RackSectionCard(
+                    title: String(localized: "error.sheet.recovery_heading", defaultValue: "Suggested Next Step"),
+                    systemImage: "wrench.and.screwdriver",
+                    contentSpacing: RackSpacing.xs
+                ) {
+                    Text(error.recoverySuggestion)
+                        .font(.callout)
                         .foregroundStyle(.primary)
                         .textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-            }
 
-            // Part 2: Recovery Suggestion
-            VStack(alignment: .leading, spacing: 6) {
-                Label(
-                    String(localized: "error.sheet.recovery_heading", defaultValue: "Suggested Next Step"),
-                    systemImage: "wrench.and.screwdriver"
+                // Part 3: Sanitized Diagnostic Detail (single outer scroll axis; no nested vertical ScrollView)
+                DisclosureGroup(
+                    isExpanded: $isDiagnosticExpanded,
+                    content: {
+                        RackCodeContainer(
+                            text: error.diagnosticDetail,
+                            axes: .horizontal
+                        )
+                        .padding(.top, RackSpacing.xs)
+                    },
+                    label: {
+                        Text(
+                            String(
+                                localized: "error.sheet.diagnostics_heading",
+                                defaultValue: "Sanitized Diagnostic Details"
+                            )
+                        )
+                        .font(.subheadline.weight(.medium))
+                    }
                 )
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.secondary)
-
-                Text(error.recoverySuggestion)
-                    .font(.callout)
-                    .foregroundStyle(.primary)
-                    .textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(12)
-            .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-
-            // Part 3: Sanitized Diagnostic Detail
-            DisclosureGroup(
-                isExpanded: $isDiagnosticExpanded,
-                content: {
-                    ScrollView {
-                        Text(error.diagnosticDetail)
-                            .font(.caption.monospaced())
-                            .foregroundStyle(.secondary)
-                            .textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(10)
-                    }
-                    .frame(maxHeight: 120)
-                    .background(
-                        Color(nsColor: .textBackgroundColor),
-                        in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    )
-                    .padding(.top, 4)
-                },
-                label: {
-                    Text(
-                        String(
-                            localized: "error.sheet.diagnostics_heading",
-                            defaultValue: "Sanitized Diagnostic Details"
-                        )
-                    )
-                    .font(.subheadline.weight(.medium))
-                }
-            )
-
-            Divider()
-
-            // Action Buttons (all >= 36 pt touch-friendly SwiftUI Buttons)
-            HStack(spacing: 10) {
-                Button {
-                    onCopyDetails()
-                    didCopyDetails = true
-                } label: {
-                    Label(
-                        didCopyDetails
-                            ? String(localized: "error.action.copied", defaultValue: "Copied")
-                            : String(localized: "error.action.copy_details", defaultValue: "Copy Details"),
-                        systemImage: didCopyDetails ? "checkmark" : "doc.on.doc"
-                    )
-                    .frame(minHeight: 36)
-                    .padding(.horizontal, 6)
-                    .contentShape(Rectangle())
-                }
-                .accessibilityIdentifier("cmdrack.error.copy")
-
-                Spacer()
-
-                if error.hasRetryAction {
-                    Button {
-                        onRetry()
-                    } label: {
-                        Label(
-                            String(localized: "error.action.retry", defaultValue: "Retry"),
-                            systemImage: "arrow.clockwise"
-                        )
-                        .frame(minHeight: 36)
-                        .padding(.horizontal, 6)
-                        .contentShape(Rectangle())
-                    }
-                    .accessibilityIdentifier("cmdrack.error.retry")
-                }
-
-                if let action = error.primaryAction, action != .retry {
-                    Button {
-                        onPrimaryAction(action)
-                    } label: {
-                        Label(action.buttonTitle, systemImage: action.systemImage)
-                            .frame(minHeight: 36)
-                            .padding(.horizontal, 6)
-                            .contentShape(Rectangle())
-                    }
-                    .accessibilityIdentifier("cmdrack.error.primaryAction")
-                }
-
-                Button {
-                    onDismiss()
-                } label: {
-                    Text(String(localized: "common.dismiss", defaultValue: "Dismiss"))
-                        .frame(minWidth: 72, minHeight: 36)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.borderedProminent)
-                .keyboardShortcut(.defaultAction)
-                .accessibilityIdentifier("cmdrack.error.dismiss")
             }
         }
-        .padding(20)
-        .frame(width: 520)
+        .headerTrailing {
+            RackStatusBadge(error.errorCode, tone: .neutral, systemImage: "number")
+        }
+        .secondaryFooter {
+            Button {
+                onCopyDetails()
+                didCopyDetails = true
+            } label: {
+                Label(
+                    didCopyDetails
+                        ? String(localized: "error.action.copied", defaultValue: "Copied")
+                        : String(localized: "error.action.copy_details", defaultValue: "Copy Details"),
+                    systemImage: didCopyDetails ? "checkmark" : "doc.on.doc"
+                )
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.regular)
+            .accessibilityIdentifier("cmdrack.error.copy")
+
+            if nonRetryRecoveryAction != nil && error.hasRetryAction {
+                Button {
+                    onRetry()
+                } label: {
+                    Label(
+                        String(localized: "error.action.retry", defaultValue: "Retry"),
+                        systemImage: "arrow.clockwise"
+                    )
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.regular)
+                .accessibilityIdentifier("cmdrack.error.retry")
+            }
+        }
     }
 }
 
-#Preview {
+#Preview("Error Presentation") {
     ErrorPresentationSheet(
         error: PresentedError(
             id: UUID(),

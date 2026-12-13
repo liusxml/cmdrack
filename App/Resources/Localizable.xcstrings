@@ -3446,19 +3446,19 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Live --dry-run Output"
+            "value": "Live Dry-Run Output"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "实时 --dry-run 变更输出"
+            "value": "实时预演输出"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "即時 --dry-run 變更輸出"
+            "value": "即時預演輸出"
           }
         }
       }
@@ -3558,19 +3558,19 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Re-running live --dry-run and runtime guardrail checks…"
+            "value": "Re-running live dry-run and runtime guardrail checks…"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "正在现场重跑实时 --dry-run 与运行时护栏校验…"
+            "value": "正在重新运行实时预演与运行时护栏检查…"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "正在現場重跑即時 --dry-run 與執行階段護欄驗證…"
+            "value": "正在重新執行即時預演與執行環境護欄檢查…"
           }
         }
       }
@@ -3580,19 +3580,41 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "This single-use plan has been consumed to prevent replay. Every operation below was re-verified locally with live Homebrew --dry-run and vfox runtime guardrails before execution."
+            "value": "This single-use plan has been consumed to prevent replay. Every operation below was re-verified locally with live Homebrew dry-run and vfox runtime guardrails before execution."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "该单次计划文件已消费删除以防重放。下方所有变更均已在本地现场重跑实时 Homebrew --dry-run 与 vfox 运行时护栏校验，经您确认后才会执行。"
+            "value": "此一次性执行计划已被消费以防止重放。以下每项操作在执行前均已在本地重新通过 Homebrew 实时预演与 vfox 运行时护栏校验。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "此單次計畫檔案已消費刪除以防重放。下方所有變更均已在本機現場重跑即時 Homebrew --dry-run 與 vfox 執行階段護欄驗證，經您確認後才會執行。"
+            "value": "此一次性執行計畫已被消費以防止重放。以下每項操作在執行前均已在本地重新透過 Homebrew 即時預演與 vfox 執行環境護欄校驗。"
+          }
+        }
+      }
+    },
+    "plan.review.security_notice_title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Single-Use Verification"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "一次性计划验证"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "一次性計畫驗證"
           }
         }
       }

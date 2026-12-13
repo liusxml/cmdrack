@@ -1722,19 +1722,19 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Live --dry-run Output"
+            "value": "Live Dry-Run Output"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "实时 --dry-run 输出"
+            "value": "实时预演输出"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "即時 --dry-run 輸出"
+            "value": "即時預演輸出"
           }
         }
       }
@@ -1810,19 +1810,19 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Review Homebrew --dry-run Plan"
+            "value": "Review Homebrew Execution Plan"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "确认 Homebrew --dry-run 变更计划"
+            "value": "审查 Homebrew 执行计划"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "確認 Homebrew --dry-run 變更計畫"
+            "value": "審查 Homebrew 執行計畫"
           }
         }
       }
@@ -3834,19 +3834,19 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Homebrew Security Audit (brew vulns --json)"
+            "value": "Homebrew Security Audit"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "Homebrew 安全漏洞审计（brew vulns --json）"
+            "value": "Homebrew 安全审计"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "Homebrew 安全漏洞稽核（brew vulns --json）"
+            "value": "Homebrew 安全稽核"
           }
         }
       }
@@ -3900,19 +3900,19 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "vfox Config"
+            "value": "vfox Config…"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "vfox 配置"
+            "value": "vfox 配置…"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "vfox 設定"
+            "value": "vfox 設定…"
           }
         }
       }
@@ -3988,19 +3988,19 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Custom Source"
+            "value": "Custom Source…"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "自定义源"
+            "value": "自定义源…"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "自訂來源"
+            "value": "自訂來源…"
           }
         }
       }
@@ -4758,19 +4758,19 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Add Custom --source vfox Plugin"
+            "value": "Add Custom vfox Plugin"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "添加自定义 --source vfox 插件"
+            "value": "添加自定义 vfox 插件"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "新增自訂 --source vfox 外掛"
+            "value": "新增自訂 vfox 外掛"
           }
         }
       }
