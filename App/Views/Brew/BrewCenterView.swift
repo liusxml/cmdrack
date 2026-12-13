@@ -34,7 +34,7 @@ struct BrewCenterView: View {
         .sheet(item: $store.presentedPlan) { presented in
             BrewMutationPreviewSheet(
                 presentedPlan: presented,
-                isExecuting: store.isExecutingMutation,
+                isExecuting: store.isExecutingMutation || appState.hasActiveWriteTask,
                 onSwitchToVfox: { plugin in
                     store.presentedPlan = nil
                     jumpToVfox(plugin: plugin)
@@ -51,7 +51,7 @@ struct BrewCenterView: View {
                     }
                 },
                 onConfirm: {
-                    Task { await store.executePresentedPlan() }
+                    store.executePresentedPlan()
                 },
                 onCancel: {
                     store.presentedPlan = nil

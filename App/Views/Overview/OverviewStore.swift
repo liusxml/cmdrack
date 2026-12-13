@@ -62,6 +62,9 @@ final class OverviewStore {
         if let probe = probeReport, !probe.isReadyForCoreWorkflows {
             return true
         }
+        if let vulns = vulnsReport, !vulns.ok {
+            return true
+        }
         if highSeverityFixableVulnsCount > 0 {
             return true
         }

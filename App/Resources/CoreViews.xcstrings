@@ -1277,6 +1277,50 @@
         }
       }
     },
+    "brew.mutation.inventory_refresh_fallback_detail": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unable to read updated Homebrew inventory."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法读取更新后的 Homebrew 已装清单。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "無法讀取更新後的 Homebrew 已裝清單。"
+          }
+        }
+      }
+    },
+    "brew.mutation.inventory_refresh_warning": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Homebrew action succeeded for %@, but refreshing local inventory failed (%@). Retry to refresh inventory only."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Homebrew 操作（%@）已成功，但刷新本地已装清单失败（%@）。点击重试可仅刷新清单而不重复执行变更。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Homebrew 操作（%@）已成功，但重新整理本地已裝清單失敗（%@）。點擊重試可僅重新整理清單而不重複執行變更。"
+          }
+        }
+      }
+    },
     "brew.plan.sheet.affected": {
       "localizations": {
         "en": {
@@ -1761,6 +1805,28 @@
         }
       }
     },
+    "overview.brew_doctor.tier_unsupported": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unsupported Tier"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "非官方支持层级"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "非官方支援層級"
+          }
+        }
+      }
+    },
     "overview.brew_doctor.title": {
       "localizations": {
         "en": {
@@ -1823,6 +1889,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "在設定精靈中安裝 Homebrew"
+          }
+        }
+      }
+    },
+    "overview.component.brew_probe_failed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Homebrew probe failed. Check permissions or verify in Setup Wizard."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Homebrew 状态探测失败，请检查权限或在引导向导中校验。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Homebrew 狀態偵測失敗，請檢查權限或在設定精靈中驗證。"
           }
         }
       }
@@ -2043,6 +2131,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "未安裝"
+          }
+        }
+      }
+    },
+    "overview.component.probe_failed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Probe Failed"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "探测失败"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "偵測失敗"
           }
         }
       }
@@ -3429,6 +3539,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "在已檢查的 %2$lld 個 Formula 中發現 %1$lld 筆可修復高危漏洞。"
+          }
+        }
+      }
+    },
+    "overview.vulns.summary_incomplete": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Audit incomplete (%lld Formulae unscanned; %lld checked)."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "安全审计未完成（%lld 个 Formula 未扫描，已检查 %lld 个）。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "安全稽核未完成（%lld 個 Formula 未掃描，已檢查 %lld 個）。"
           }
         }
       }

@@ -508,7 +508,7 @@ final class BrewStore {
         }
     }
 
-    func executePresentedPlan() async {
+    func executePresentedPlan() {
         guard let appState, let presented = presentedPlan, !isExecutingMutation else { return }
         let plan = presented.plan
 
@@ -516,31 +516,92 @@ final class BrewStore {
             return
         }
 
-        isExecutingMutation = true
-        defer { isExecutingMutation = false }
+        guard !appState.hasActiveWriteTask else {
+            let busyTask =
+                appState.activeTask?.title ?? appState.activePlanExecution?.currentStepDescription ?? "Active task"
+            appState.errorCenter.present(
+                .engineBusy(engine: EngineKind.brew.rawValue, activeTask: busyTask),
+                context: "Execute Homebrew Mutation"
+            )
+            return
+        }
+
+        // Dismiss modal confirmation sheet immediately BEFORE starting interactive PTY execution
+        // so elevated sudo / Touch ID prompts in TerminalDrawerView are never blocked by a modal sheet.
+        presentedPlan = nil
 
         if plan.requiresElevation {
             appState.expandAndFocusTerminalDrawer()
         }
 
         if appState.isUITestMode || appState.isPreviewMode {
-            presentedPlan = nil
             return
         }
 
+        isExecutingMutation = true
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.isExecutingMutation = false }
+
+            do throws(RackError) {
+                let result = try await appState.brewService.execute(
+                    plan: plan,
+                    interactiveRunner: appState.terminalRunner
+                )
+                guard !result.wasCancelled else { return }
+
+                if !result.inventoryRefreshSucceeded {
+                    let detail =
+                        result.inventoryRefreshError?.localizedDescription()
+                        ?? String(
+                            localized: "brew.mutation.inventory_refresh_fallback_detail",
+                            defaultValue: "Unable to read updated Homebrew inventory.",
+                            table: "CoreViews"
+                        )
+                    let targetName = plan.target
+                    let warningMessage = String(
+                        localized: "brew.mutation.inventory_refresh_warning",
+                        defaultValue:
+                            "Homebrew action succeeded for \(targetName), but refreshing local inventory failed (\(detail)). Retry to refresh inventory only.",
+                        table: "CoreViews"
+                    )
+                    appState.errorCenter.present(
+                        .databaseError(detail: warningMessage),
+                        context: "Refresh Homebrew Inventory",
+                        retryAction: { [weak self] in
+                            await self?.retryInventoryRefreshOnly()
+                        }
+                    )
+                }
+
+                self.refreshMetadataCounts()
+                self.executeSearchImmediately()
+                if let current = self.selectedResult {
+                    self.loadDetail(for: current)
+                }
+            } catch {
+                appState.errorCenter.present(error, context: "Execute Homebrew Mutation")
+            }
+        }
+    }
+
+    private func retryInventoryRefreshOnly() async {
+        guard let appState, !appState.hasActiveWriteTask else { return }
         do {
-            _ = try await appState.brewService.execute(
-                plan: plan,
-                interactiveRunner: appState.terminalRunner
-            )
-            presentedPlan = nil
+            _ = try await appState.brewService.refreshInstalledInventory()
             refreshMetadataCounts()
             executeSearchImmediately()
             if let current = selectedResult {
                 loadDetail(for: current)
             }
         } catch {
-            appState.errorCenter.present(error, context: "Execute Homebrew Mutation")
+            appState.errorCenter.present(
+                error,
+                context: "Refresh Homebrew Inventory",
+                retryAction: { [weak self] in
+                    await self?.retryInventoryRefreshOnly()
+                }
+            )
         }
     }
 

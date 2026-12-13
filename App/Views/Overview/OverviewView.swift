@@ -302,12 +302,7 @@ struct OverviewView: View {
                         table: "CoreViews"
                     ),
                     systemImage: "shippingbox",
-                    versionText: store.probeReport?.homebrew.version
-                        ?? String(
-                            localized: "overview.component.not_installed",
-                            defaultValue: "Not installed",
-                            table: "CoreViews"
-                        ),
+                    versionText: homebrewVersionText,
                     detailText: homebrewReadinessDetail,
                     isReady: store.probeReport?.homebrew.isReady ?? false,
                     actionTitle: String(
@@ -413,6 +408,23 @@ struct OverviewView: View {
         }
     }
 
+    private var homebrewVersionText: String {
+        guard let brew = store.probeReport?.homebrew else {
+            return String(
+                localized: "overview.component.checking", defaultValue: "Checking status…", table: "CoreViews")
+        }
+        if brew.status == .probeFailed {
+            return String(
+                localized: "overview.component.probe_failed", defaultValue: "Probe Failed", table: "CoreViews")
+        }
+        return brew.version
+            ?? String(
+                localized: "overview.component.not_installed",
+                defaultValue: "Not installed",
+                table: "CoreViews"
+            )
+    }
+
     private var homebrewReadinessDetail: String {
         guard let brew = store.probeReport?.homebrew else {
             return String(
@@ -435,6 +447,15 @@ struct OverviewView: View {
             return String(
                 localized: "overview.component.brew_missing",
                 defaultValue: "Install Homebrew in Setup Wizard",
+                table: "CoreViews"
+            )
+        case .probeFailed:
+            if let error = brew.error {
+                return CredentialRedactor.sanitizeUntrustedText(error.localizedDescription(), maxLength: 140)
+            }
+            return String(
+                localized: "overview.component.brew_probe_failed",
+                defaultValue: "Homebrew probe failed. Check permissions or verify in Setup Wizard.",
                 table: "CoreViews"
             )
         }
@@ -688,14 +709,19 @@ struct OverviewView: View {
 
     private var vulnsDiagnosticCard: some View {
         let fixableHigh = store.highSeverityFixableVulnsCount
-        let tint: Color = fixableHigh > 0 ? .red : .green
+        let isIncomplete = store.vulnsReport?.complete == false
+        let tint: Color = fixableHigh > 0 ? .red : (isIncomplete ? .orange : .green)
 
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 10) {
-                Image(systemName: fixableHigh > 0 ? "shield.lefthalf.filled.badge.checkmark" : "checkmark.shield.fill")
-                    .font(.title3)
-                    .foregroundStyle(tint)
-                    .accessibilityHidden(true)
+                Image(
+                    systemName: fixableHigh > 0
+                        ? "shield.lefthalf.filled.badge.checkmark"
+                        : (isIncomplete ? "exclamationmark.shield.fill" : "checkmark.shield.fill")
+                )
+                .font(.title3)
+                .foregroundStyle(tint)
+                .accessibilityHidden(true)
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text(
@@ -708,23 +734,9 @@ struct OverviewView: View {
                     .font(.subheadline.weight(.semibold))
 
                     if let report = store.vulnsReport {
-                        Text(
-                            fixableHigh > 0
-                                ? String(
-                                    localized: "overview.vulns.summary_found",
-                                    defaultValue:
-                                        "\(fixableHigh) fixable high-severity advisory(ies) across \(report.checked) checked Formulae.",
-                                    table: "CoreViews"
-                                )
-                                : String(
-                                    localized: "overview.vulns.summary_clean",
-                                    defaultValue:
-                                        "No fixable high-severity vulnerabilities found (\(report.checked) Formulae checked).",
-                                    table: "CoreViews"
-                                )
-                        )
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                        Text(vulnsSummaryText(for: report, fixableHigh: fixableHigh))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     } else {
                         Text(
                             String(
@@ -827,9 +839,48 @@ struct OverviewView: View {
         }
     }
 
+    private func vulnsSummaryText(for report: BrewVulnsReport, fixableHigh: Int) -> String {
+        if fixableHigh > 0 {
+            return String(
+                localized: "overview.vulns.summary_found",
+                defaultValue:
+                    "\(fixableHigh) fixable high-severity advisory(ies) across \(report.checked) checked Formulae.",
+                table: "CoreViews"
+            )
+        }
+        if !report.complete {
+            let unscannedCount = report.unscannedFormulae.count
+            return String(
+                localized: "overview.vulns.summary_incomplete",
+                defaultValue:
+                    "Audit incomplete (\(unscannedCount) Formulae unscanned; \(report.checked) checked).",
+                table: "CoreViews"
+            )
+        }
+        return String(
+            localized: "overview.vulns.summary_clean",
+            defaultValue: "No fixable high-severity vulnerabilities found (\(report.checked) Formulae checked).",
+            table: "CoreViews"
+        )
+    }
+
+    private func brewDoctorTierBadgeText(_ tier: BrewDoctorTier) -> String? {
+        switch tier {
+        case .numeric:
+            nil
+        case .unsupported:
+            String(
+                localized: "overview.brew_doctor.tier_unsupported",
+                defaultValue: "Unsupported Tier",
+                table: "CoreViews"
+            )
+        }
+    }
+
     private var brewDoctorCard: some View {
         let isOK = store.brewDoctorReport?.ok ?? true
         let findingCount = store.brewDoctorReport?.findings.count ?? 0
+        let tierBadge = store.brewDoctorReport.flatMap { brewDoctorTierBadgeText($0.tier) }
 
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 10) {
@@ -839,14 +890,25 @@ struct OverviewView: View {
                     .accessibilityHidden(true)
 
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(
-                        String(
-                            localized: "overview.brew_doctor.title",
-                            defaultValue: "Homebrew Health (brew doctor)",
-                            table: "CoreViews"
+                    HStack(spacing: 6) {
+                        Text(
+                            String(
+                                localized: "overview.brew_doctor.title",
+                                defaultValue: "Homebrew Health (brew doctor)",
+                                table: "CoreViews"
+                            )
                         )
-                    )
-                    .font(.subheadline.weight(.semibold))
+                        .font(.subheadline.weight(.semibold))
+
+                        if let tierBadge {
+                            Text(tierBadge)
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.orange)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(.orange.opacity(0.14), in: Capsule())
+                        }
+                    }
 
                     if let report = store.brewDoctorReport {
                         Text(
