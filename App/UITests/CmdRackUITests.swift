@@ -302,6 +302,7 @@ final class CmdRackUITests: XCTestCase {
     private func launchApp(extraEnvironment: [String: String] = [:]) throws -> XCUIApplication {
         let rootURL = try XCTUnwrap(tempRootURL)
         let application = XCUIApplication()
+        application.launchArguments += ["-ApplePersistenceIgnoreState", "YES"]
         application.launchEnvironment["CMDRACK_UI_TEST_MODE"] = "1"
         application.launchEnvironment["CMDRACK_UI_TEST_ROOT"] = rootURL.path
         for (key, value) in extraEnvironment {

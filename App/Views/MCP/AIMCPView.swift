@@ -6,7 +6,7 @@ struct AIMCPView: View {
     @Environment(AppState.self) private var appState
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
-    @State private var store = AIMCPStore()
+    @Bindable var store: AIMCPStore
 
     var body: some View {
         VStack(spacing: 0) {
@@ -69,18 +69,14 @@ struct AIMCPView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .task {
-            await store.bind(to: appState)
+            await store.activate(with: appState)
         }
-        .onDisappear {
-            store.stopListening()
-        }
-        .onChange(of: appState.refreshTrigger) { _, _ in
-            guard appState.selectedSection == .aiMCP else { return }
-            Task { await store.refresh() }
-        }
-        .onChange(of: appState.foregroundRefreshToken) { _, _ in
-            Task { await store.refresh() }
-        }
+        .rackSectionTriggers(
+            appState: appState,
+            section: .aiMCP,
+            onRefresh: { await store.refresh() },
+            onForegroundRefresh: { await store.refresh() }
+        )
         .sheet(item: $store.pendingClaudeSheet) { pending in
             ClaudeDesktopConfigSheet(store: store, pending: pending)
         }
@@ -1139,7 +1135,7 @@ struct AIMCPView: View {
                         .foregroundStyle(.secondary)
                 }
 
-                Text(CredentialRedactor.redact(entry.summary))
+                Text(store.redactedSummary(for: entry))
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .textSelection(.enabled)
@@ -1403,7 +1399,8 @@ private struct ClaudeDesktopConfigSheet: View {
 }
 
 #Preview {
-    AIMCPView()
-        .environment(AppState.preview())
+    let previewState = AppState.preview()
+    AIMCPView(store: previewState.workspaceStores.aiMCP)
+        .environment(previewState)
         .frame(width: 980, height: 760)
 }

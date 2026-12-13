@@ -6,7 +6,7 @@ struct OverviewView: View {
     @Environment(\.openSettings) private var openSettings
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
-    @State private var store = OverviewStore()
+    let store: OverviewStore
 
     var body: some View {
         VStack(spacing: 0) {
@@ -15,17 +15,14 @@ struct OverviewView: View {
             contentBody
         }
         .task {
-            await store.start(with: appState)
+            await store.activate(with: appState)
         }
-        .onDisappear {
-            store.stop()
-        }
-        .onChange(of: appState.refreshTrigger) { _, _ in
-            Task { await store.refreshAll() }
-        }
-        .onChange(of: appState.foregroundRefreshToken) { _, _ in
-            Task { await store.handleForegroundChange() }
-        }
+        .rackSectionTriggers(
+            appState: appState,
+            section: .overview,
+            onRefresh: { await store.refreshAll() },
+            onForegroundRefresh: { await store.handleForegroundChange() }
+        )
     }
 
     // MARK: - Top Control Chrome (Liquid Glass on Control Layer Only)
@@ -312,7 +309,7 @@ struct OverviewView: View {
                     ),
                     actionID: "cmdrack.overview.openBrew"
                 ) {
-                    appState.selectedSection = .brew
+                    appState.navigate(to: .brew())
                 }
 
                 componentCard(
@@ -347,7 +344,7 @@ struct OverviewView: View {
                     ),
                     actionID: "cmdrack.overview.openVfox"
                 ) {
-                    appState.selectedSection = .vfox
+                    appState.navigate(to: .vfox())
                 }
 
                 componentCard(
@@ -584,7 +581,7 @@ struct OverviewView: View {
                     ),
                     tint: .accentColor
                 ) {
-                    appState.selectedSection = .brew
+                    appState.navigate(to: .brew(filter: .formula))
                 }
 
                 metricCard(
@@ -601,7 +598,7 @@ struct OverviewView: View {
                     ),
                     tint: .accentColor
                 ) {
-                    appState.selectedSection = .brew
+                    appState.navigate(to: .brew(filter: .cask))
                 }
 
                 metricCard(
@@ -624,7 +621,7 @@ struct OverviewView: View {
                         ),
                     tint: store.outdatedCount > 0 ? .orange : .green
                 ) {
-                    appState.selectedSection = .brew
+                    appState.navigate(to: .brew(filter: .outdated))
                 }
 
                 metricCard(
@@ -641,7 +638,7 @@ struct OverviewView: View {
                     ),
                     tint: .accentColor
                 ) {
-                    appState.selectedSection = .vfox
+                    appState.navigate(to: .vfox())
                 }
             }
         }
@@ -786,7 +783,7 @@ struct OverviewView: View {
 
                 if fixableHigh > 0 {
                     Button {
-                        appState.selectedSection = .brew
+                        appState.navigate(to: .brew(filter: .outdated))
                     } label: {
                         Text(
                             String(
@@ -954,7 +951,7 @@ struct OverviewView: View {
                 }
 
                 Button {
-                    appState.selectedSection = .brew
+                    appState.navigate(to: .brew())
                 } label: {
                     Text(
                         String(
@@ -1059,7 +1056,7 @@ struct OverviewView: View {
                 }
 
                 Button {
-                    appState.selectedSection = .vfox
+                    appState.navigate(to: .vfox())
                 } label: {
                     Text(
                         String(
@@ -1132,7 +1129,7 @@ struct OverviewView: View {
                 Spacer()
 
                 Button {
-                    appState.selectedSection = .terminal
+                    appState.navigate(to: .terminal(focusSection: .startupChain))
                 } label: {
                     Text(
                         String(
@@ -1388,7 +1385,8 @@ private struct OverviewChromePillStyle: ViewModifier {
 }
 
 #Preview {
-    OverviewView()
-        .environment(AppState.preview())
+    let previewState = AppState.preview()
+    OverviewView(store: previewState.workspaceStores.overview)
+        .environment(previewState)
         .frame(width: 960, height: 720)
 }

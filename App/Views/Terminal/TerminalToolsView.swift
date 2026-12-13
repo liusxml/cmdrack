@@ -6,7 +6,7 @@ struct TerminalToolsView: View {
     @Environment(AppState.self) private var appState
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
-    @State private var store = TerminalStore()
+    @Bindable var store: TerminalStore
     @FocusState private var focusedField: EditorFocusField?
 
     private enum EditorFocusField: Hashable {
@@ -85,18 +85,14 @@ struct TerminalToolsView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .task {
-            await store.bind(to: appState)
+            await store.activate(with: appState)
         }
-        .onDisappear {
-            store.stopListening()
-        }
-        .onChange(of: appState.refreshTrigger) { _, _ in
-            guard appState.selectedSection == .terminal else { return }
-            Task { await store.refresh() }
-        }
-        .onChange(of: appState.foregroundRefreshToken) { _, _ in
-            Task { await store.refresh() }
-        }
+        .rackSectionTriggers(
+            appState: appState,
+            section: .terminal,
+            onRefresh: { await store.refresh() },
+            onForegroundRefresh: { await store.refresh() }
+        )
         .sheet(item: $store.pendingFenceConfirmation) { pending in
             ZshrcFenceDiffSheet(store: store, pending: pending)
         }
@@ -1511,7 +1507,8 @@ private struct PresetInstallPlanSheet: View {
 }
 
 #Preview {
-    TerminalToolsView()
-        .environment(AppState.preview())
+    let previewState = AppState.preview()
+    TerminalToolsView(store: previewState.workspaceStores.terminal)
+        .environment(previewState)
         .frame(width: 980, height: 760)
 }

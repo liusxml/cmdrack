@@ -40,13 +40,19 @@ final class OverviewStore {
     private(set) var vfoxDoctorReport: VfoxDoctorReport?
     private(set) var vfoxDoctorUpdatedAt: Date?
     private(set) var shellScan: ZshStartupChainScanResult?
-    private(set) var syncStates: [SyncStateRecord] = []
+    private(set) var syncStates: [SyncStateRecord] = [] {
+        didSet {
+            syncStatesBySource = Dictionary(uniqueKeysWithValues: syncStates.map { ($0.source, $0) })
+        }
+    }
+    private(set) var syncStatesBySource: [SyncSource: SyncStateRecord] = [:]
 
     // MARK: - Internal Wiring
 
     @ObservationIgnored private weak var appState: AppState?
     @ObservationIgnored private var eventTask: Task<Void, Never>?
     @ObservationIgnored private var hasStarted = false
+    @ObservationIgnored private var needsRefresh = false
 
     // MARK: - Computed Readiness Summaries
 
@@ -82,12 +88,61 @@ final class OverviewStore {
 
     // MARK: - Lifecycle
 
-    func start(with appState: AppState) async {
+    func activate(with appState: AppState) async {
+        let needsBind = self.appState !== appState || eventTask == nil
         self.appState = appState
+        if needsBind {
+            subscribeToEventBus(appState: appState)
+        }
+        if !hasStarted {
+            hasStarted = true
+            needsRefresh = false
+            await loadDashboard(forceLiveProbe: true)
+        } else if needsRefresh {
+            needsRefresh = false
+            await loadDashboard(forceLiveProbe: false)
+        }
+    }
+
+    func start(with appState: AppState) async {
+        await activate(with: appState)
+    }
+
+    func markDirty() {
+        needsRefresh = true
+    }
+
+    func resetForCleanup(rebindTo appState: AppState) {
+        stop()
+        self.appState = appState
+        hasStarted = false
+        needsRefresh = true
+        hasLoadedOnce = false
+        isLoading = false
+        isProbing = false
+        isRunningVulns = false
+        isRunningDoctor = false
+        isSyncingCatalogs = false
+        lastUpdatedAt = nil
+        recoverableErrorMessage = nil
+        probeReport = nil
+        proxyConfig = nil
+        installedFormulaCount = 0
+        installedCaskCount = 0
+        outdatedCount = 0
+        outdatedSummary = nil
+        catalogFormulaCount = 0
+        catalogCaskCount = 0
+        vfoxPluginCount = 0
+        vulnsReport = nil
+        vulnsUpdatedAt = nil
+        brewDoctorReport = nil
+        brewDoctorUpdatedAt = nil
+        vfoxDoctorReport = nil
+        vfoxDoctorUpdatedAt = nil
+        shellScan = nil
+        syncStates = []
         subscribeToEventBus(appState: appState)
-        guard !hasStarted else { return }
-        hasStarted = true
-        await loadDashboard(forceLiveProbe: true)
     }
 
     func stop() {
@@ -122,6 +177,7 @@ final class OverviewStore {
             hasLoadedOnce = true
             isLoading = false
             lastUpdatedAt = Date()
+            publishSidebarBadges(to: appState)
             return
         }
 
@@ -132,6 +188,14 @@ final class OverviewStore {
             await runLiveProbesAndOutdatedCheck(from: appState)
         }
         lastUpdatedAt = Date()
+        publishSidebarBadges(to: appState)
+    }
+
+    private func publishSidebarBadges(to appState: AppState) {
+        appState.updateSidebarBadges(
+            outdatedBrewCount: outdatedCount,
+            hasOverviewWarning: hasAnyDiagnosticWarning
+        )
     }
 
     private func loadCachedSnapshots(from appState: AppState) {
@@ -308,7 +372,7 @@ final class OverviewStore {
     }
 
     func syncState(for source: SyncSource) -> SyncStateRecord? {
-        syncStates.first { $0.source == source }
+        syncStatesBySource[source]
     }
 
     // MARK: - Event Bus Subscription
@@ -320,19 +384,39 @@ final class OverviewStore {
             let stream = await bus.subscribe()
             for await event in stream {
                 guard !Task.isCancelled, let self, let currentAppState = self.appState else { break }
+                let isActive = currentAppState.selectedSection == .overview
                 switch event {
                 case .brewInventoryChanged, .caskInventoryChanged:
                     self.outdatedSummary = nil
-                    self.loadCachedSnapshots(from: currentAppState)
-                    self.lastUpdatedAt = Date()
+                    if isActive {
+                        self.loadCachedSnapshots(from: currentAppState)
+                        self.lastUpdatedAt = Date()
+                        self.publishSidebarBadges(to: currentAppState)
+                    } else {
+                        self.needsRefresh = true
+                    }
                 case .vfoxInventoryChanged, .catalogUpdated, .diagnosticsUpdated:
-                    self.loadCachedSnapshots(from: currentAppState)
-                    self.lastUpdatedAt = Date()
+                    if isActive {
+                        self.loadCachedSnapshots(from: currentAppState)
+                        self.lastUpdatedAt = Date()
+                        self.publishSidebarBadges(to: currentAppState)
+                    } else {
+                        self.needsRefresh = true
+                    }
                 case .shellConfigChanged:
-                    self.scanShellChain(from: currentAppState)
-                    self.lastUpdatedAt = Date()
+                    if isActive {
+                        self.scanShellChain(from: currentAppState)
+                        self.lastUpdatedAt = Date()
+                        self.publishSidebarBadges(to: currentAppState)
+                    } else {
+                        self.needsRefresh = true
+                    }
                 case .proxyConfigChanged:
-                    self.loadProxySummary(from: currentAppState)
+                    if isActive {
+                        self.loadProxySummary(from: currentAppState)
+                    } else {
+                        self.needsRefresh = true
+                    }
                 case let .networkStatusChanged(isOnline, timestamp):
                     if let existing = self.probeReport {
                         self.probeReport = EnvironmentProbeReport(
@@ -349,6 +433,7 @@ final class OverviewStore {
                             vfox: existing.vfox,
                             probedAt: existing.probedAt
                         )
+                        self.publishSidebarBadges(to: currentAppState)
                     }
                 case .preferencesChanged, .activeTaskChanged:
                     break

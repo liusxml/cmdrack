@@ -6,7 +6,7 @@ struct VfoxCenterView: View {
     @Environment(\.openSettings) private var openSettings
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
-    @State private var store = VfoxStore()
+    @Bindable var store: VfoxStore
     @FocusState private var isPluginSearchFocused: Bool
 
     var body: some View {
@@ -16,23 +16,18 @@ struct VfoxCenterView: View {
             splitWorkspace
         }
         .task {
-            await store.start(with: appState)
+            await store.activate(with: appState)
         }
         .onAppear {
             store.consumePendingPluginSelection()
         }
-        .onDisappear {
-            store.stop()
-        }
-        .onChange(of: appState.searchFocusTrigger) { _, _ in
-            isPluginSearchFocused = true
-        }
-        .onChange(of: appState.refreshTrigger) { _, _ in
-            Task { await store.refreshAll() }
-        }
-        .onChange(of: appState.foregroundRefreshToken) { _, _ in
-            Task { await store.refreshAll() }
-        }
+        .rackSectionTriggers(
+            appState: appState,
+            section: .vfox,
+            onRefresh: { await store.refreshAll() },
+            onSearchFocus: { isPluginSearchFocused = true },
+            onForegroundRefresh: { await store.refreshAll() }
+        )
         .sheet(isPresented: $store.isVfoxConfigSheetPresented) {
             VfoxConfigSettingsSheet(
                 store: store,
@@ -317,8 +312,8 @@ struct VfoxCenterView: View {
                         }
                     }
 
-                    if !row.description.isEmpty {
-                        Text(CredentialRedactor.sanitizeUntrustedText(row.description, maxLength: 90))
+                    if !row.sanitizedDescription.isEmpty {
+                        Text(row.sanitizedDescription)
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
@@ -1304,7 +1299,7 @@ struct VfoxCenterView: View {
 
             HStack(spacing: 8) {
                 Button {
-                    appState.selectedSection = .terminal
+                    appState.navigate(to: .terminal(focusSection: .environmentVariables))
                 } label: {
                     Text(
                         String(
@@ -1722,7 +1717,8 @@ private struct VfoxChromeSurfaceStyle: ViewModifier {
 }
 
 #Preview {
-    VfoxCenterView()
-        .environment(AppState.preview())
+    let previewState = AppState.preview()
+    VfoxCenterView(store: previewState.workspaceStores.vfox)
+        .environment(previewState)
         .frame(width: 960, height: 700)
 }

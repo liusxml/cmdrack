@@ -7,6 +7,7 @@ struct VfoxPluginRowItem: Identifiable, Sendable, Equatable {
     var id: String { name }
     let name: String
     let description: String
+    let sanitizedDescription: String
     let homepage: String
     let registryURL: String
     let isInstalled: Bool
@@ -28,9 +29,6 @@ struct VfoxRateLimitNotice: Sendable, Equatable {
 @Observable
 @MainActor
 final class VfoxStore {
-    /// Lightweight cross-module handoff when `BrewCenterView` redirects a language runtime to `SDKs · vfox`.
-    static var pendingPluginSelection: String?
-
     // MARK: - Search & Registry State
 
     var pluginSearchQuery = "" {
@@ -40,10 +38,23 @@ final class VfoxStore {
         }
     }
 
-    var versionSearchQuery = ""
+    var versionSearchQuery = "" {
+        didSet {
+            guard versionSearchQuery != oldValue else { return }
+            recomputeFilteredRemoteVersions()
+        }
+    }
 
-    private(set) var pluginRows: [VfoxPluginRowItem] = []
-    private(set) var localMatrix: [VfoxLocalSDKEntry] = []
+    private(set) var pluginRows: [VfoxPluginRowItem] = [] {
+        didSet {
+            recomputeSelectedPluginState()
+        }
+    }
+    private(set) var localMatrix: [VfoxLocalSDKEntry] = [] {
+        didSet {
+            recomputeSelectedPluginState()
+        }
+    }
     private(set) var registrySyncState: SyncStateRecord?
     private(set) var isLoading = false
     private(set) var isSyncingRegistry = false
@@ -55,12 +66,22 @@ final class VfoxStore {
     var selectedPluginName: String? {
         didSet {
             guard selectedPluginName != oldValue else { return }
+            recomputeSelectedPluginState()
             handleSelectedPluginChanged()
         }
     }
 
+    private(set) var selectedPluginRow: VfoxPluginRowItem?
+    private(set) var selectedLocalEntry: VfoxLocalSDKEntry?
+    private(set) var isSelectedPluginInstalled = false
+
     var selectedRemoteVersion: String?
-    private(set) var availableVersionsResult: VfoxAvailableVersionsResult?
+    private(set) var availableVersionsResult: VfoxAvailableVersionsResult? {
+        didSet {
+            recomputeFilteredRemoteVersions()
+        }
+    }
+    private(set) var filteredRemoteVersions: [VfoxAvailableVersionDTO] = []
     private(set) var isLoadingVersions = false
     private(set) var rateLimitNotice: VfoxRateLimitNotice?
     private(set) var versionsErrorMessage: String?
@@ -105,36 +126,39 @@ final class VfoxStore {
     @ObservationIgnored private var versionsTask: Task<Void, Never>?
     @ObservationIgnored private var catalogPlugins: [VfoxPluginRecord] = []
     @ObservationIgnored private var hasStarted = false
+    @ObservationIgnored private var needsRefresh = false
     @ObservationIgnored private var hasLoadedCatalog = false
+    @ObservationIgnored private var pendingPluginSelection: String?
     @ObservationIgnored private var projectContextGeneration: UInt64 = 0
     @ObservationIgnored private var configLoadGeneration: UInt64 = 0
     @ObservationIgnored private var fixtureInstalledPlugins: Set<String> = ["nodejs"]
 
-    // MARK: - Derived Properties
+    // MARK: - Derived Property Caching
 
-    var selectedPluginRow: VfoxPluginRowItem? {
-        guard let selectedPluginName else { return nil }
-        return pluginRows.first { $0.name == selectedPluginName }
-    }
-
-    var selectedLocalEntry: VfoxLocalSDKEntry? {
-        guard let selectedPluginName else { return nil }
-        return selectedPluginRow?.localEntry
+    private func recomputeSelectedPluginState() {
+        guard let selectedPluginName else {
+            selectedPluginRow = nil
+            selectedLocalEntry = nil
+            isSelectedPluginInstalled = false
+            return
+        }
+        let row = pluginRows.first { $0.name == selectedPluginName }
+        selectedPluginRow = row
+        selectedLocalEntry =
+            row?.localEntry
             ?? localMatrix.first { $0.plugin.caseInsensitiveCompare(selectedPluginName) == .orderedSame }
+        isSelectedPluginInstalled = row?.isInstalled ?? false
     }
 
-    var isSelectedPluginInstalled: Bool {
-        selectedPluginRow?.isInstalled ?? false
-    }
-
-    var filteredRemoteVersions: [VfoxAvailableVersionDTO] {
+    private func recomputeFilteredRemoteVersions() {
         let versions = availableVersionsResult?.versions ?? []
         let trimmed = versionSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
-            return Array(versions.prefix(120))
+            filteredRemoteVersions = Array(versions.prefix(120))
+            return
         }
         let lowered = trimmed.lowercased()
-        return Array(
+        filteredRemoteVersions = Array(
             versions.filter { item in
                 item.version.lowercased().contains(lowered)
                     || (item.note?.lowercased().contains(lowered) ?? false)
@@ -142,17 +166,77 @@ final class VfoxStore {
         )
     }
 
-    // MARK: - Lifecycle
+    // MARK: - Lifecycle & Cross-Module Navigation
 
-    func start(with appState: AppState) async {
+    func applyNavigationSelection(_ pluginName: String?) {
+        guard let trimmed = pluginName?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return
+        }
+        pendingPluginSelection = trimmed
+        if hasLoadedCatalog {
+            consumePendingPluginSelection()
+        }
+    }
+
+    func activate(with appState: AppState) async {
+        let needsBind = self.appState !== appState || eventTask == nil
         self.appState = appState
-        subscribeToEventBus(appState: appState)
+        if needsBind {
+            subscribeToEventBus(appState: appState)
+        }
         if !hasStarted {
             hasStarted = true
+            needsRefresh = false
+            await loadAll()
+        } else if needsRefresh {
+            needsRefresh = false
             await loadAll()
         } else {
             consumePendingPluginSelection()
         }
+    }
+
+    func start(with appState: AppState) async {
+        await activate(with: appState)
+    }
+
+    func markDirty() {
+        needsRefresh = true
+    }
+
+    func resetForCleanup(rebindTo appState: AppState) {
+        stop()
+        self.appState = appState
+        hasStarted = false
+        needsRefresh = true
+        hasLoadedCatalog = false
+        pendingPluginSelection = nil
+        catalogPlugins = []
+        pluginSearchQuery = ""
+        versionSearchQuery = ""
+        pluginRows = []
+        localMatrix = []
+        registrySyncState = nil
+        selectedPluginName = nil
+        selectedRemoteVersion = nil
+        availableVersionsResult = nil
+        rateLimitNotice = nil
+        versionsErrorMessage = nil
+        recoverableErrorMessage = nil
+        statusMessage = nil
+        showNewTerminalReminder = false
+        lastChangedSummary = nil
+        lastVerificationMessage = nil
+        selectedProjectURL = nil
+        recentProjects = []
+        isVfoxConfigSheetPresented = false
+        hasLoadedVfoxConfig = false
+        vfoxConfigLoadError = nil
+        vfoxConfigStatusMessage = nil
+        isCustomPluginSheetPresented = false
+        customPluginAlias = ""
+        customPluginSourceURLText = ""
+        subscribeToEventBus(appState: appState)
     }
 
     func stop() {
@@ -164,10 +248,10 @@ final class VfoxStore {
 
     @discardableResult
     func consumePendingPluginSelection() -> Bool {
-        guard hasLoadedCatalog, let pending = Self.pendingPluginSelection else { return false }
+        guard hasLoadedCatalog, let pending = pendingPluginSelection else { return false }
         let trimmedPending = pending.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedPending.isEmpty else {
-            Self.pendingPluginSelection = nil
+            pendingPluginSelection = nil
             return false
         }
 
@@ -179,7 +263,7 @@ final class VfoxStore {
         if let exact = pluginRows.first(where: {
             $0.name.caseInsensitiveCompare(trimmedPending) == .orderedSame
         }) {
-            Self.pendingPluginSelection = nil
+            pendingPluginSelection = nil
             selectedPluginName = exact.name
             return true
         }
@@ -189,7 +273,7 @@ final class VfoxStore {
             return false
         }
 
-        Self.pendingPluginSelection = nil
+        pendingPluginSelection = nil
         pluginSearchQuery = trimmedPending
         selectedPluginName = pluginRows.first?.name
         return true
@@ -305,10 +389,15 @@ final class VfoxStore {
                     || (appState?.vfoxService.installedPluginDirectory(for: canonicalName) != nil)
             }
 
+            let sanitizedDesc =
+                description.isEmpty
+                ? ""
+                : CredentialRedactor.sanitizeUntrustedText(description, maxLength: 90)
             rows.append(
                 VfoxPluginRowItem(
                     name: canonicalName,
                     description: description,
+                    sanitizedDescription: sanitizedDesc,
                     homepage: catalog?.homepage ?? "",
                     registryURL: catalog?.registryURL ?? VfoxService.defaultRegistryAddress,
                     isInstalled: isInstalled,
@@ -994,15 +1083,26 @@ final class VfoxStore {
         eventTask = Task { @MainActor [weak self] in
             let stream = await bus.subscribe()
             for await event in stream {
-                guard !Task.isCancelled, let self else { break }
+                guard !Task.isCancelled, let self, let currentAppState = self.appState else { break }
+                let isActive = currentAppState.selectedSection == .vfox
                 switch event {
                 case .vfoxInventoryChanged:
-                    await self.loadAll()
+                    if isActive {
+                        await self.loadAll()
+                    } else {
+                        self.needsRefresh = true
+                    }
                 case let .catalogUpdated(source, _, _) where source == .vfoxRegistry:
-                    await self.loadAll()
+                    if isActive {
+                        await self.loadAll()
+                    } else {
+                        self.needsRefresh = true
+                    }
                 case .preferencesChanged:
-                    if self.isVfoxConfigSheetPresented {
+                    if isActive, self.isVfoxConfigSheetPresented {
                         await self.loadVfoxConfig()
+                    } else if !isActive {
+                        self.needsRefresh = true
                     }
                 case .brewInventoryChanged, .caskInventoryChanged, .catalogUpdated,
                     .diagnosticsUpdated, .proxyConfigChanged, .shellConfigChanged,

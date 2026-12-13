@@ -85,22 +85,27 @@ final class BrewStore {
 
     var searchQuery = "" {
         didSet {
-            guard searchQuery != oldValue else { return }
+            guard searchQuery != oldValue, !isApplyingNavigationIntent else { return }
             scheduleDebouncedSearch()
         }
     }
 
     var selectedFilter: BrewFilterCategory = .all {
         didSet {
-            guard selectedFilter != oldValue else { return }
+            guard selectedFilter != oldValue, !isApplyingNavigationIntent else { return }
             executeSearchImmediately()
         }
     }
 
-    private(set) var results: [BrewSearchResult] = []
+    private(set) var results: [BrewSearchResult] = [] {
+        didSet {
+            recomputeDerivedResultState()
+        }
+    }
     private(set) var isSearching = false
     private(set) var catalogFormulaCount = 0
     private(set) var catalogCaskCount = 0
+    private(set) var totalCatalogCount = 0
     private(set) var installedCount = 0
     private(set) var outdatedCount = 0
     private(set) var lastCatalogSyncAt: Date?
@@ -109,13 +114,25 @@ final class BrewStore {
 
     // MARK: - Selection, Guardrail & Inspector Detail
 
+    var isInspectorPresented = true {
+        didSet {
+            guard isInspectorPresented != oldValue else { return }
+            if let appState, appState.isBrewInspectorPresented != isInspectorPresented {
+                appState.isBrewInspectorPresented = isInspectorPresented
+            }
+        }
+    }
+
     var selectedResultID: String? {
         didSet {
             guard selectedResultID != oldValue else { return }
+            recomputeSelectedResult()
             handleSelectionChanged()
         }
     }
 
+    private(set) var selectedResult: BrewSearchResult?
+    private(set) var sanitizedDescriptionsByID: [String: String] = [:]
     private(set) var selectedDetail: BrewPackageDetail?
     private(set) var isLoadingDetail = false
     private(set) var detailErrorMessage: String?
@@ -149,13 +166,11 @@ final class BrewStore {
     @ObservationIgnored private var searchDebounceTask: Task<Void, Never>?
     @ObservationIgnored private var detailLoadTask: Task<Void, Never>?
     @ObservationIgnored private var hasStarted = false
+    @ObservationIgnored private var needsRefresh = false
+    @ObservationIgnored private var isApplyingNavigationIntent = false
+    @ObservationIgnored private var pendingSelectedToken: String?
 
     // MARK: - Derived Properties
-
-    var selectedResult: BrewSearchResult? {
-        guard let selectedResultID else { return nil }
-        return results.first { $0.id == selectedResultID }
-    }
 
     /// Active runtime guardrail classification to surface prominently at the top of search/selection.
     var activeGuardrailClassification: OwnershipClassification? {
@@ -168,20 +183,122 @@ final class BrewStore {
         return nil
     }
 
-    var totalCatalogCount: Int {
-        catalogFormulaCount + catalogCaskCount
+    func sanitizedDescription(for result: BrewSearchResult) -> String {
+        if let cached = sanitizedDescriptionsByID[result.id] {
+            return cached
+        }
+        return CredentialRedactor.sanitizeUntrustedText(result.record.desc, maxLength: 140)
     }
 
-    // MARK: - Lifecycle
+    private func recomputeDerivedResultState() {
+        var sanitized: [String: String] = [:]
+        sanitized.reserveCapacity(results.count)
+        for item in results where !item.record.desc.isEmpty {
+            sanitized[item.id] = CredentialRedactor.sanitizeUntrustedText(item.record.desc, maxLength: 140)
+        }
+        sanitizedDescriptionsByID = sanitized
+        recomputeSelectedResult()
+    }
+
+    private func recomputeSelectedResult() {
+        guard let selectedResultID else {
+            selectedResult = nil
+            return
+        }
+        selectedResult = results.first { $0.id == selectedResultID }
+    }
+
+    // MARK: - Lifecycle & Cross-Module Navigation
+
+    func applyNavigationIntent(
+        filter: BrewFilterCategory?,
+        query: String?,
+        selectToken: String?
+    ) {
+        searchDebounceTask?.cancel()
+        isApplyingNavigationIntent = true
+        if let filter {
+            selectedFilter = filter
+        }
+        if let query {
+            searchQuery = query
+        } else if filter != nil && !searchQuery.isEmpty {
+            searchQuery = ""
+        }
+        pendingSelectedToken = selectToken?.trimmingCharacters(in: .whitespacesAndNewlines)
+        isApplyingNavigationIntent = false
+
+        if hasStarted {
+            executeSearchImmediately()
+        }
+    }
+
+    func activate(with appState: AppState) async {
+        let needsBind = self.appState !== appState || eventTask == nil
+        self.appState = appState
+        isInspectorPresented = appState.isBrewInspectorPresented
+        if needsBind {
+            subscribeToEventBus(appState: appState)
+        }
+        if !hasStarted {
+            hasStarted = true
+            needsRefresh = false
+            refreshMetadataCounts()
+            executeSearchImmediately()
+            loadBrewEnvSettings()
+        } else if needsRefresh {
+            needsRefresh = false
+            refreshMetadataCounts()
+            executeSearchImmediately()
+            loadBrewEnvSettings()
+            if let current = selectedResult {
+                loadDetail(for: current)
+            }
+        }
+    }
 
     func start(with appState: AppState) async {
+        await activate(with: appState)
+    }
+
+    func markDirty() {
+        needsRefresh = true
+    }
+
+    func resetForCleanup(rebindTo appState: AppState) {
+        stop()
         self.appState = appState
+        hasStarted = false
+        needsRefresh = true
+        pendingSelectedToken = nil
+        isApplyingNavigationIntent = true
+        searchQuery = ""
+        selectedFilter = .all
+        isApplyingNavigationIntent = false
+        results = []
+        selectedResultID = nil
+        selectedResult = nil
+        selectedDetail = nil
+        isLoadingDetail = false
+        detailErrorMessage = nil
+        queryGuardrail = nil
+        selectedGuardrail = nil
+        isSearching = false
+        catalogFormulaCount = 0
+        catalogCaskCount = 0
+        totalCatalogCount = 0
+        installedCount = 0
+        outdatedCount = 0
+        lastCatalogSyncAt = nil
+        lastSearchDurationMS = nil
+        recoverableErrorMessage = nil
+        syncStatusMessage = nil
+        presentedPlan = nil
+        isEnvSettingsPresented = false
+        envSettingsStatusMessage = nil
+        envSettingsValidationError = nil
+        isInspectorPresented = appState.isBrewInspectorPresented
         subscribeToEventBus(appState: appState)
-        guard !hasStarted else { return }
-        hasStarted = true
-        refreshMetadataCounts()
-        executeSearchImmediately()
-        loadBrewEnvSettings()
     }
 
     func stop() {
@@ -274,7 +391,16 @@ final class BrewStore {
             results = fetched
             isSearching = false
 
-            if let existingID = selectedResultID, results.contains(where: { $0.id == existingID }) {
+            if let token = pendingSelectedToken, !token.isEmpty {
+                pendingSelectedToken = nil
+                if let exact = results.first(where: {
+                    $0.record.token.caseInsensitiveCompare(token) == .orderedSame
+                }) {
+                    selectedResultID = exact.id
+                } else {
+                    selectedResultID = results.first?.id
+                }
+            } else if let existingID = selectedResultID, results.contains(where: { $0.id == existingID }) {
                 updateSelectedGuardrail(for: selectedResult)
             } else {
                 selectedResultID = results.first?.id
@@ -791,9 +917,11 @@ final class BrewStore {
         guard let appState else { return }
         catalogFormulaCount = (try? appState.catalogStore.catalogCount(kind: .formula)) ?? 0
         catalogCaskCount = (try? appState.catalogStore.catalogCount(kind: .cask)) ?? 0
+        totalCatalogCount = catalogFormulaCount + catalogCaskCount
         let installed = (try? appState.catalogStore.listInstalledInventory()) ?? []
         installedCount = installed.count
         outdatedCount = installed.filter(\.outdated).count
+        appState.updateSidebarBadges(outdatedBrewCount: outdatedCount)
 
         let formulaSync = try? appState.catalogStore.syncState(for: .brewFormula)?.lastOKAt
         let caskSync = try? appState.catalogStore.syncState(for: .brewCask)?.lastOKAt
@@ -857,19 +985,32 @@ final class BrewStore {
         eventTask = Task { @MainActor [weak self] in
             let stream = await bus.subscribe()
             for await event in stream {
-                guard !Task.isCancelled, let self else { break }
+                guard !Task.isCancelled, let self, let currentAppState = self.appState else { break }
+                let isActive = currentAppState.selectedSection == .brew
                 switch event {
                 case .brewInventoryChanged, .caskInventoryChanged:
-                    self.refreshMetadataCounts()
-                    self.executeSearchImmediately()
-                    if let current = self.selectedResult {
-                        self.loadDetail(for: current)
+                    if isActive {
+                        self.refreshMetadataCounts()
+                        self.executeSearchImmediately()
+                        if let current = self.selectedResult {
+                            self.loadDetail(for: current)
+                        }
+                    } else {
+                        self.needsRefresh = true
                     }
                 case .catalogUpdated:
-                    self.refreshMetadataCounts()
-                    self.executeSearchImmediately()
+                    if isActive {
+                        self.refreshMetadataCounts()
+                        self.executeSearchImmediately()
+                    } else {
+                        self.needsRefresh = true
+                    }
                 case .preferencesChanged:
-                    self.loadBrewEnvSettings()
+                    if isActive {
+                        self.loadBrewEnvSettings()
+                    } else {
+                        self.needsRefresh = true
+                    }
                 case .vfoxInventoryChanged, .diagnosticsUpdated, .proxyConfigChanged,
                     .shellConfigChanged, .activeTaskChanged, .networkStatusChanged:
                     break

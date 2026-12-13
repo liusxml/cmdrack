@@ -7,7 +7,7 @@ struct QuickLaunchView: View {
     @Environment(\.openSettings) private var openSettings
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
-    @State private var store = QuickLaunchStore()
+    @Bindable var store: QuickLaunchStore
     @FocusState private var isSearchFocused: Bool
 
     var body: some View {
@@ -52,27 +52,20 @@ struct QuickLaunchView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .task {
-            await store.bind(to: appState)
+            await store.activate(with: appState)
         }
-        .onDisappear {
-            store.stopListening()
-        }
-        .onChange(of: appState.searchFocusTrigger) { _, _ in
-            guard appState.selectedSection == .quickLaunch else { return }
-            isSearchFocused = true
-        }
-        .onChange(of: appState.refreshTrigger) { _, _ in
-            guard appState.selectedSection == .quickLaunch else { return }
-            Task {
+        .rackSectionTriggers(
+            appState: appState,
+            section: .quickLaunch,
+            onRefresh: {
+                await store.refresh(rescanApplications: !(appState.isPreviewMode || appState.isUITestMode))
+            },
+            onSearchFocus: { isSearchFocused = true },
+            onForegroundRefresh: {
+                store.refreshShortcutHint()
                 await store.refresh(rescanApplications: !(appState.isPreviewMode || appState.isUITestMode))
             }
-        }
-        .onChange(of: appState.foregroundRefreshToken) { _, _ in
-            store.refreshShortcutHint()
-            Task {
-                await store.refresh(rescanApplications: !(appState.isPreviewMode || appState.isUITestMode))
-            }
-        }
+        )
         .sheet(isPresented: $store.isEditorSheetPresented) {
             QuickLaunchAliasEditorSheet(store: store)
         }
@@ -973,7 +966,8 @@ private struct QuickLaunchAliasEditorSheet: View {
 }
 
 #Preview {
-    QuickLaunchView()
-        .environment(AppState.preview())
+    let previewState = AppState.preview()
+    QuickLaunchView(store: previewState.workspaceStores.quickLaunch)
+        .environment(previewState)
         .frame(width: 940, height: 680)
 }
