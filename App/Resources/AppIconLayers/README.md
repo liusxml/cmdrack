@@ -16,4 +16,5 @@ This directory contains the `1024×1024` Display P3, unmasked source layers prep
 1. Open **Xcode → Open Developer Tool → Icon Composer** and create a new macOS icon document.
 2. Import the three PNG files in order (`01-background-plate.png` as Background, `02-glass-rack.png` as middle Glass layer, `03-foreground-symbols.png` as top Foreground layer).
 3. Preview and fine-tune across all four system appearance modes: **Default**, **Dark**, **Clear**, and **Tinted**, as well as `16×16` / `32×32` small-scale legibility.
-4. Save the compiled bundle to `App/Resources/AppIcon.icon` and remove the legacy `App/Resources/Assets.xcassets/AppIcon.appiconset` (keeping `ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon` in `project.yml`), then run `xcodegen generate`.
+4. Ensure **XcodeGen `2.45.1` or later** is installed (`xcodegen --version`) so `.icon` packages are recognized automatically as icon bundles (older versions such as `2.45.0` require configuring the `.icon` file type explicitly in `project.yml`).
+5. Save the compiled bundle to `App/Resources/AppIcon.icon`, remove the legacy `App/Resources/Assets.xcassets/AppIcon.appiconset` (keeping `ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon` in `project.yml`), and run `xcodegen generate`.

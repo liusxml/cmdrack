@@ -9,7 +9,8 @@ struct CleanManagedDataOptions: Sendable, Equatable {
 
 /// Unified destructive confirmation sheet for cleaning CmdRack-managed caches, DBs, and configs.
 struct CleanManagedDataSheet: View {
-    let isBusy: Bool
+    let isCleaning: Bool
+    let hasActiveWriteTask: Bool
     let onConfirm: @MainActor (CleanManagedDataOptions) async -> Void
     let onCancel: () -> Void
 
@@ -31,14 +32,14 @@ struct CleanManagedDataSheet: View {
             sizing: .compact,
             cancel: RackSheetCancelAction(
                 String(localized: "common.cancel", defaultValue: "Cancel"),
-                isDisabled: isBusy,
+                isDisabled: isCleaning,
                 action: onCancel
             ),
             primary: RackSheetPrimaryAction(
                 String(localized: "settings.clean_data.confirm_action", defaultValue: "Clean Managed Data"),
                 role: .destructive,
-                isDisabled: isBusy,
-                isSubmitting: isBusy
+                isDisabled: isCleaning || hasActiveWriteTask,
+                isSubmitting: isCleaning
             ) {
                 let capturedOptions = options
                 Task { await onConfirm(capturedOptions) }

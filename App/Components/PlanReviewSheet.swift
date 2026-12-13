@@ -185,7 +185,8 @@ struct PlanReviewSheet: View {
                 RackInlineBanner(
                     severity: .error,
                     style: .insetCard,
-                    message: errorText
+                    message: errorText,
+                    expandsMessage: true
                 )
             }
 

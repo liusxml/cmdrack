@@ -7,6 +7,9 @@ struct SettingsProxyTab: View {
     @Environment(AppState.self) private var appState
 
     @State private var proxySnapshot: ProxySyncSnapshot?
+    @State private var hasLoadedProxySnapshot = false
+    @State private var isLoadingProxySnapshot = false
+    @State private var proxyLoadError: String?
     @State private var proxyMode: ProxyMode = .disabled
     @State private var manualHTTPProxy = ""
     @State private var manualHTTPSProxy = ""
@@ -63,6 +66,20 @@ struct SettingsProxyTab: View {
             }
 
             Section(String(localized: "settings.section.proxy", defaultValue: "Unified Network Proxy")) {
+                if let loadError = proxyLoadError, !hasLoadedProxySnapshot {
+                    RackInlineBanner(
+                        severity: .warning,
+                        style: .insetCard,
+                        message: loadError,
+                        actionTitle: String(localized: "error.action.retry", defaultValue: "Retry"),
+                        isActionDisabled: isLoadingProxySnapshot,
+                        expandsMessage: true,
+                        onAction: {
+                            Task { await loadNativeProxySnapshot() }
+                        }
+                    )
+                }
+
                 Picker(
                     String(localized: "settings.proxy.mode", defaultValue: "Proxy Mode"),
                     selection: $proxyMode
@@ -75,7 +92,7 @@ struct SettingsProxyTab: View {
                         .tag(ProxyMode.manual)
                 }
                 .pickerStyle(.segmented)
-                .disabled(isProxyBusy)
+                .disabled(!hasLoadedProxySnapshot || isLoadingProxySnapshot || isProxyBusy)
                 .accessibilityIdentifier("cmdrack.settings.proxyMode")
                 .onChange(of: proxyMode) { _, _ in
                     validateManualProxyFields()
@@ -94,7 +111,12 @@ struct SettingsProxyTab: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.regular)
-                    .disabled(isProxyBusy || (proxyMode == .manual && proxyValidationError != nil))
+                    .disabled(
+                        !hasLoadedProxySnapshot
+                            || isLoadingProxySnapshot
+                            || isProxyBusy
+                            || (proxyMode == .manual && proxyValidationError != nil)
+                    )
 
                     Button {
                         Task { await testProxyConnectivity() }
@@ -106,9 +128,14 @@ struct SettingsProxyTab: View {
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.regular)
-                    .disabled(isProxyBusy || (proxyMode == .manual && proxyValidationError != nil))
+                    .disabled(
+                        !hasLoadedProxySnapshot
+                            || isLoadingProxySnapshot
+                            || isProxyBusy
+                            || (proxyMode == .manual && proxyValidationError != nil)
+                    )
 
-                    if isProxyBusy {
+                    if isLoadingProxySnapshot || isProxyBusy {
                         ProgressView()
                             .controlSize(.small)
                     }
@@ -246,6 +273,8 @@ struct SettingsProxyTab: View {
     // MARK: - Actions
 
     private func loadNativeProxySnapshot() async {
+        isLoadingProxySnapshot = true
+        defer { isLoadingProxySnapshot = false }
         do {
             let snapshot = try await appState.proxySyncService.readNativeSnapshot()
             proxySnapshot = snapshot
@@ -254,8 +283,11 @@ struct SettingsProxyTab: View {
             manualHTTPSProxy = snapshot.brewEnvConfig.httpsProxy ?? snapshot.effectiveConfig.httpsProxy ?? ""
             manualAllProxy = snapshot.brewEnvConfig.allProxy ?? ""
             manualNoProxy = snapshot.brewEnvConfig.noProxy ?? ""
+            hasLoadedProxySnapshot = true
+            proxyLoadError = nil
             validateManualProxyFields()
         } catch {
+            proxyLoadError = error.localizedDescription()
             appState.errorCenter.present(error, context: "Read Proxy Settings")
         }
     }
@@ -302,6 +334,7 @@ struct SettingsProxyTab: View {
     }
 
     private func saveAndSyncProxy() async {
+        guard hasLoadedProxySnapshot, !isLoadingProxySnapshot else { return }
         validateManualProxyFields()
         guard proxyValidationError == nil else { return }
 

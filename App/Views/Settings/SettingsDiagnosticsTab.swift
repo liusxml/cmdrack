@@ -153,7 +153,8 @@ struct SettingsDiagnosticsTab: View {
         }
         .sheet(isPresented: $isCleanDataSheetPresented) {
             CleanManagedDataSheet(
-                isBusy: isCleaningManagedData || appState.hasActiveWriteTask,
+                isCleaning: isCleaningManagedData,
+                hasActiveWriteTask: appState.hasActiveWriteTask,
                 onConfirm: { options in
                     await performCleanManagedData(options: options)
                 },

@@ -64,7 +64,8 @@ private struct OnboardingSheetContent: View {
                     RackInlineBanner(
                         severity: .success,
                         style: .insetCard,
-                        message: notice
+                        message: notice,
+                        expandsMessage: true
                     )
                 }
 
@@ -72,7 +73,8 @@ private struct OnboardingSheetContent: View {
                     RackInlineBanner(
                         severity: .warning,
                         style: .insetCard,
-                        message: errorMessage
+                        message: errorMessage,
+                        expandsMessage: true
                     )
                 }
             }

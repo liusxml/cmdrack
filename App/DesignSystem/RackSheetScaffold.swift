@@ -51,6 +51,7 @@ struct RackSheetPrimaryAction {
     let accessibilityID: String?
     let isDisabled: Bool
     let isSubmitting: Bool
+    let isDefaultAction: Bool
     let action: () -> Void
 
     init(
@@ -59,6 +60,7 @@ struct RackSheetPrimaryAction {
         accessibilityID: String? = nil,
         isDisabled: Bool = false,
         isSubmitting: Bool = false,
+        isDefaultAction: Bool? = nil,
         action: @escaping () -> Void
     ) {
         self.title = title
@@ -66,6 +68,7 @@ struct RackSheetPrimaryAction {
         self.accessibilityID = accessibilityID
         self.isDisabled = isDisabled
         self.isSubmitting = isSubmitting
+        self.isDefaultAction = isDefaultAction ?? (role != .destructive)
         self.action = action
     }
 }
@@ -293,23 +296,31 @@ private struct RackSheetFooter<SecondaryFooter: View>: View {
             secondaryFooter()
 
             if let primary {
-                Button(role: primary.role, action: primary.action) {
-                    HStack(spacing: RackSpacing.xs) {
-                        if primary.isSubmitting {
-                            ProgressView()
-                                .controlSize(.small)
-                        }
-                        Text(primary.title)
-                    }
+                if primary.isDefaultAction {
+                    primaryButton(primary)
+                        .keyboardShortcut(.defaultAction)
+                } else {
+                    primaryButton(primary)
                 }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.regular)
-                .keyboardShortcut(.defaultAction)
-                .disabled(primary.isDisabled || primary.isSubmitting)
-                .accessibilityIdentifier(primary.accessibilityID ?? "")
             }
         }
         .padding(.horizontal, RackSpacing.lg)
         .padding(.vertical, RackSpacing.sm)
+    }
+
+    private func primaryButton(_ primary: RackSheetPrimaryAction) -> some View {
+        Button(role: primary.role, action: primary.action) {
+            HStack(spacing: RackSpacing.xs) {
+                if primary.isSubmitting {
+                    ProgressView()
+                        .controlSize(.small)
+                }
+                Text(primary.title)
+            }
+        }
+        .buttonStyle(.borderedProminent)
+        .controlSize(.regular)
+        .disabled(primary.isDisabled || primary.isSubmitting)
+        .accessibilityIdentifier(primary.accessibilityID ?? "")
     }
 }
