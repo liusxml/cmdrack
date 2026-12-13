@@ -1,0 +1,146 @@
+import SwiftUI
+
+/// Right-hand workbench header for the selected vfox plugin.
+///
+/// Pairs plugin title, double-coded installation badge, description, homepage link,
+/// `Verify in New Terminal`, and an overflow `…` menu reserving Phase 6 / v0.2 slots.
+struct VfoxPluginHeader: View {
+    @Environment(\.openURL) private var openURL
+
+    let pluginRow: VfoxPluginRowItem
+    let onVerifyInTerminal: () -> Void
+    let onRefreshVersions: () -> Void
+    let onCopyPluginName: () -> Void
+
+    var body: some View {
+        HStack(alignment: .top, spacing: RackSpacing.sm) {
+            VStack(alignment: .leading, spacing: RackSpacing.xxs) {
+                HStack(spacing: RackSpacing.xs) {
+                    Text(pluginRow.name)
+                        .font(.title2.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .textSelection(.enabled)
+
+                    if pluginRow.isInstalled {
+                        RackStatusBadge(
+                            String(
+                                localized: "vfox.status.plugin_installed",
+                                defaultValue: "Plugin Installed",
+                                table: "CoreViews"
+                            ),
+                            tone: .success,
+                            systemImage: "checkmark.circle.fill"
+                        )
+                    } else {
+                        RackStatusBadge(
+                            String(
+                                localized: "vfox.status.plugin_not_installed",
+                                defaultValue: "Not Installed",
+                                table: "CoreViews"
+                            ),
+                            tone: .neutral
+                        )
+                    }
+                }
+
+                if !pluginRow.sanitizedFullDescription.isEmpty {
+                    Text(pluginRow.sanitizedFullDescription)
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                if !pluginRow.homepage.isEmpty {
+                    if let url = RackURLValidator.validatedHTTPURL(from: pluginRow.homepage) {
+                        Link(pluginRow.homepage, destination: url)
+                            .font(.caption)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    } else if !pluginRow.sanitizedHomepage.isEmpty {
+                        Text(pluginRow.sanitizedHomepage)
+                            .font(RackTypography.code)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .textSelection(.enabled)
+                    }
+                }
+            }
+
+            Spacer(minLength: RackSpacing.xs)
+
+            if pluginRow.isInstalled {
+                HStack(spacing: RackSpacing.xs) {
+                    Button(action: onVerifyInTerminal) {
+                        Label(
+                            String(
+                                localized: "vfox.action.verify_terminal",
+                                defaultValue: "Verify in New Terminal",
+                                table: "CoreViews"
+                            ),
+                            systemImage: "terminal"
+                        )
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.regular)
+                    .accessibilityIdentifier("cmdrack.vfox.verifyTerminal")
+
+                    Menu {
+                        Button(action: onRefreshVersions) {
+                            Label(
+                                String(
+                                    localized: "vfox.action.refresh_versions",
+                                    defaultValue: "Refresh Versions",
+                                    table: "CoreViews"
+                                ),
+                                systemImage: "arrow.clockwise"
+                            )
+                        }
+
+                        // Reserved slot (Phase 6 / v0.1.5): `Update Plugin`, `Remove Plugin…`.
+                        // Reserved slot (v0.2): `Link Local SDK…`.
+
+                        Divider()
+
+                        Button(action: onCopyPluginName) {
+                            Label(
+                                String(
+                                    localized: "vfox.action.copy_plugin_name",
+                                    defaultValue: "Copy Plugin Name",
+                                    table: "CoreViews"
+                                ),
+                                systemImage: "textformat"
+                            )
+                        }
+
+                        if let url = RackURLValidator.validatedHTTPURL(from: pluginRow.homepage) {
+                            Button {
+                                openURL(url)
+                            } label: {
+                                Label(
+                                    String(
+                                        localized: "vfox.action.open_homepage",
+                                        defaultValue: "Open Homepage",
+                                        table: "CoreViews"
+                                    ),
+                                    systemImage: "safari"
+                                )
+                            }
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                            .font(.body)
+                            .foregroundStyle(.secondary)
+                            .rackTouchHitTarget()
+                    }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                    .accessibilityLabel(
+                        String(localized: "brew.action.more", defaultValue: "More Actions", table: "CoreViews")
+                    )
+                }
+            }
+        }
+    }
+}

@@ -1,6 +1,28 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "brew.action.copied": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copied"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已复制"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已複製"
+          }
+        }
+      }
+    },
     "brew.action.copy_cli": {
       "localizations": {
         "en": {
@@ -19,6 +41,50 @@
           "stringUnit": {
             "state": "translated",
             "value": "複製 CLI 指令"
+          }
+        }
+      }
+    },
+    "brew.action.copy_package_name": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copy Package Name"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "复制包名"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "複製套件名稱"
+          }
+        }
+      }
+    },
+    "brew.action.copy_uninstall_cli": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copy Uninstall Command"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "复制卸载命令"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "複製解除安裝指令"
           }
         }
       }
@@ -67,6 +133,50 @@
         }
       }
     },
+    "brew.action.more": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "More Actions"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更多操作"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更多動作"
+          }
+        }
+      }
+    },
+    "brew.action.open_homepage": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open Homepage"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开主页"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "開啟首頁"
+          }
+        }
+      }
+    },
     "brew.action.retry": {
       "localizations": {
         "en": {
@@ -107,6 +217,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "同步目錄"
+          }
+        }
+      }
+    },
+    "brew.action.toggle_inspector": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Toggle Inspector"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "显示/隐藏检查器"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "顯示/隱藏檢查器"
           }
         }
       }
@@ -3785,6 +3917,72 @@
         }
       }
     },
+    "vfox.action.copy_path": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copy Path"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "复制路径"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "複製路徑"
+          }
+        }
+      }
+    },
+    "vfox.action.copy_plugin_name": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copy Plugin Name"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "复制插件名"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "複製外掛名稱"
+          }
+        }
+      }
+    },
+    "vfox.action.copy_version": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copy Version"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "复制版本号"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "複製版本號"
+          }
+        }
+      }
+    },
     "vfox.action.custom_plugin": {
       "localizations": {
         "en": {
@@ -3873,6 +4071,28 @@
         }
       }
     },
+    "vfox.action.open_homepage": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open Homepage"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开主页"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "開啟首頁"
+          }
+        }
+      }
+    },
     "vfox.action.refresh_versions": {
       "localizations": {
         "en": {
@@ -3944,19 +4164,19 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Set Global (use -g)"
+            "value": "Set Global"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "设为全局（use -g）"
+            "value": "设为全局"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "設為全域（use -g）"
+            "value": "設為全域"
           }
         }
       }
@@ -3966,19 +4186,19 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Bind Project (use -p)"
+            "value": "Bind to Project"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "绑定项目（use -p）"
+            "value": "绑定项目"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "綁定專案（use -p）"
+            "value": "綁定專案"
           }
         }
       }
@@ -4643,6 +4863,50 @@
         }
       }
     },
+    "vfox.filter.all": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "All"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "全部"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "全部"
+          }
+        }
+      }
+    },
+    "vfox.filter.installed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Installed"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已安装"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已安裝"
+          }
+        }
+      }
+    },
     "vfox.inspector.empty.body": {
       "localizations": {
         "en": {
@@ -4863,6 +5127,28 @@
         }
       }
     },
+    "vfox.meta.counts": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld installed · %lld plugins"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已安装 %lld 个 · 共 %lld 个插件"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已安裝 %lld 個 · 共 %lld 個外掛"
+          }
+        }
+      }
+    },
     "vfox.plugin.added": {
       "localizations": {
         "en": {
@@ -5022,19 +5308,19 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Click 'Bind Project (use -p)' on any installed version above to update .vfox.toml."
+            "value": "Click 'Bind to Project' on any installed version above to update .vfox.toml."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "点击上方任意已装版本旁的“绑定项目（use -p）”即可写入 .vfox.toml。"
+            "value": "点击上方任意已装版本旁的“绑定项目”即可写入 .vfox.toml。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "點擊上方任意已安裝版本旁的「綁定專案（use -p）」即可寫入 .vfox.toml。"
+            "value": "點擊上方任意已安裝版本旁的「綁定專案」即可寫入 .vfox.toml。"
           }
         }
       }
@@ -5123,6 +5409,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "專案級 .vfox.toml 綁定"
+          }
+        }
+      }
+    },
+    "vfox.project.use_recent": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use This Project"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "使用此项目"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "使用此專案"
           }
         }
       }
@@ -5629,6 +5937,50 @@
           "stringUnit": {
             "state": "translated",
             "value": "本地 vfox 外掛註冊表測試資料已就緒。"
+          }
+        }
+      }
+    },
+    "vfox.tab.available": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Available Versions"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可用版本"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可用版本"
+          }
+        }
+      }
+    },
+    "vfox.tab.installed_project": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Installed & Project"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已安装与项目"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已安裝與專案"
           }
         }
       }

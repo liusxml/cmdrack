@@ -144,10 +144,10 @@ final class CmdRackUITests: XCTestCase {
         let app = try launchApp()
         selectSidebarSection("cmdrack.nav.brew", in: app)
 
-        let searchField = textField(in: app, identifier: "cmdrack.brew.search")
+        let searchField = toolbarSearchField(in: app)
         XCTAssertTrue(
             searchField.waitForExistence(timeout: 5),
-            "Expected Brew search field 'cmdrack.brew.search' to exist."
+            "Expected native toolbar Brew search field to exist."
         )
 
         clearAndType("node", into: searchField)
@@ -320,6 +320,24 @@ final class CmdRackUITests: XCTestCase {
 
     private func textField(in application: XCUIApplication, identifier: String) -> XCUIElement {
         application.textFields.matching(identifier: identifier).firstMatch
+    }
+
+    private func toolbarSearchField(in application: XCUIApplication) -> XCUIElement {
+        let toolbarField = application.toolbars.searchFields.firstMatch
+        if toolbarField.waitForExistence(timeout: 3) {
+            return toolbarField
+        }
+
+        let anySearchField = application.searchFields.firstMatch
+        if anySearchField.exists {
+            return anySearchField
+        }
+
+        application.typeKey("f", modifierFlags: .command)
+        if toolbarField.waitForExistence(timeout: 3) {
+            return toolbarField
+        }
+        return application.searchFields.firstMatch
     }
 
     private func selectSidebarSection(_ identifier: String, in application: XCUIApplication) {
