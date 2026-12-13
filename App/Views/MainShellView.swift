@@ -397,7 +397,7 @@ private struct MainShellSidebarFooter: View {
                     .rackTouchHitTarget()
                 }
                 .buttonStyle(RackPlainPressButtonStyle())
-                .help(String(localized: "shell.sidebar.mode_help", defaultValue: "Open General Settings"))
+                .help(String(localized: "shell.sidebar.mode_help", defaultValue: "Open Settings"))
             }
             .padding(.horizontal, RackSpacing.sm)
             .frame(minHeight: 36)

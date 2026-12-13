@@ -5670,19 +5670,19 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Open General Settings"
+            "value": "Open Settings"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "打开通用设置"
+            "value": "打开设置"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "開啟一般設定"
+            "value": "開啟設定"
           }
         }
       }
