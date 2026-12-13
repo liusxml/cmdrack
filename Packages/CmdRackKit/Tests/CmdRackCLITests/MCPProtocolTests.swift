@@ -1097,12 +1097,86 @@ struct CmdRackCLICommandTests {
         let consumed = try planStore.consume(planID: planID)
         #expect(consumed.source == .cli)
         #expect(consumed.operations.count == 3)
-        #expect(consumed.operations[0] == PlanOperation(engine: .brew, action: .install, target: "jq"))
+        #expect(
+            consumed.operations[0]
+                == PlanOperation(engine: .brew, action: .install, target: "jq", packageKind: .formula)
+        )
         #expect(
             consumed.operations[1]
                 == PlanOperation(engine: .vfox, action: .install, target: "nodejs", version: "22")
         )
-        #expect(consumed.operations[2] == PlanOperation(engine: .brew, action: .install, target: "coteditor"))
+        #expect(
+            consumed.operations[2]
+                == PlanOperation(engine: .brew, action: .install, target: "coteditor", packageKind: .cask)
+        )
+
+        // 1b. Ambiguous formula+cask token keeps packageKind == nil for install, and uses installed kind for upgrade/uninstall.
+        let dbManager = try DatabaseManager(paths: paths, readonly: false)
+        let catalogStore = CatalogStore(databaseManager: dbManager)
+        let existingFormulae = try catalogStore.search(query: "", kind: .formula, limit: 100).map(\.record)
+        let existingCasks = try catalogStore.search(query: "", kind: .cask, limit: 100).map(\.record)
+        _ = try catalogStore.replaceBrewCatalog(
+            kind: .formula,
+            records: existingFormulae + [
+                BrewCatalogRecord(kind: .formula, token: "dualpkg", desc: "Formula dualpkg", version: "1.0"),
+                BrewCatalogRecord(kind: .formula, token: "bothinstalled", desc: "Formula both", version: "1.0"),
+            ]
+        )
+        _ = try catalogStore.replaceBrewCatalog(
+            kind: .cask,
+            records: existingCasks + [
+                BrewCatalogRecord(kind: .cask, token: "dualpkg", desc: "Cask dualpkg", version: "1.0"),
+                BrewCatalogRecord(kind: .cask, token: "bothinstalled", desc: "Cask both", version: "1.0"),
+            ]
+        )
+        try catalogStore.replaceInstalledInventory([
+            InstalledInventoryRecord(kind: .formula, token: "jq", tap: "homebrew/core", installedVersion: "1.7.1"),
+            InstalledInventoryRecord(
+                kind: .cask, token: "coteditor", tap: "homebrew/cask", installedVersion: "5.1.0"
+            ),
+            InstalledInventoryRecord(
+                kind: .cask, token: "dualpkg", tap: "homebrew/cask", installedVersion: "1.0"
+            ),
+            InstalledInventoryRecord(
+                kind: .formula, token: "bothinstalled", tap: "homebrew/core", installedVersion: "1.0"
+            ),
+            InstalledInventoryRecord(
+                kind: .cask, token: "bothinstalled", tap: "homebrew/cask", installedVersion: "1.0"
+            ),
+        ])
+        try dbManager.closeAll()
+
+        let ambiguousInstall = try CLITestHarness.runCLI(
+            arguments: ["plan", "--action", "install", "--target", "dualpkg", "--json"],
+            root: root
+        )
+        #expect(ambiguousInstall.exitCode == CLIExitCode.success.rawValue)
+        let ambInstallID = try #require(
+            (try CLITestHarness.parseJSONObject(ambiguousInstall.stdout)["data"] as? [String: Any])?["plan_id"]
+                as? String
+        )
+        let ambInstallPlan = try planStore.consume(planID: ambInstallID)
+        #expect(ambInstallPlan.operations == [PlanOperation(engine: .brew, action: .install, target: "dualpkg")])
+
+        let uninstallDisambiguated = try CLITestHarness.runCLI(
+            arguments: [
+                "plan", "--action", "uninstall", "--target", "dualpkg", "jq", "bothinstalled", "--json",
+            ],
+            root: root
+        )
+        #expect(uninstallDisambiguated.exitCode == CLIExitCode.success.rawValue)
+        let uninstID = try #require(
+            (try CLITestHarness.parseJSONObject(uninstallDisambiguated.stdout)["data"] as? [String: Any])?["plan_id"]
+                as? String
+        )
+        let uninstPlan = try planStore.consume(planID: uninstID)
+        #expect(
+            uninstPlan.operations == [
+                PlanOperation(engine: .brew, action: .uninstall, target: "dualpkg", packageKind: .cask),
+                PlanOperation(engine: .brew, action: .uninstall, target: "jq", packageKind: .formula),
+                PlanOperation(engine: .brew, action: .uninstall, target: "bothinstalled", packageKind: nil),
+            ]
+        )
 
         // 2. switch-sdk plan with --version and --project (including spaces & single quotes).
         let quotedProjectDir = root.appendingPathComponent("proj 'demo' dir", isDirectory: true)

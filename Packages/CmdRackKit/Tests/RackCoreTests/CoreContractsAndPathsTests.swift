@@ -147,7 +147,8 @@ struct CoreContractsAndPathsTests {
             source: .mcp,
             operations: [
                 PlanOperation(engine: .vfox, action: .install, target: "nodejs", version: "22.14.0"),
-                PlanOperation(engine: .brew, action: .install, target: "jq"),
+                PlanOperation(engine: .brew, action: .install, target: "jq", packageKind: .formula),
+                PlanOperation(engine: .brew, action: .install, target: "coteditor", packageKind: .cask),
             ]
         )
 
@@ -159,6 +160,14 @@ struct CoreContractsAndPathsTests {
         let data = try ActionPlan.makeJSONEncoder().encode(plan)
         let decoded = try ActionPlan.makeJSONDecoder().decode(ActionPlan.self, from: data)
         #expect(decoded == plan)
+        #expect(decoded.operations[0].packageKind == nil)
+        #expect(decoded.operations[1].packageKind == .formula)
+        #expect(decoded.operations[2].packageKind == .cask)
+
+        // Legacy ActionPlan JSON without `package_kind` remains backwards-compatible.
+        let legacyJSON = #"{"engine":"brew","action":"install","target":"jq"}"#
+        let legacyOp = try ActionPlan.makeJSONDecoder().decode(PlanOperation.self, from: Data(legacyJSON.utf8))
+        #expect(legacyOp == PlanOperation(engine: .brew, action: .install, target: "jq", packageKind: nil))
     }
 
     @Test("ResponseBudgetEnforcer enforces <= 8 KB valid JSON and sets truncated flag")

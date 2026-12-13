@@ -128,6 +128,7 @@ public struct PlanOperation: Codable, Sendable, Equatable {
     public let target: String
     public let version: String?
     public let projectPath: String?
+    public let packageKind: PackageKind?
 
     public enum CodingKeys: String, CodingKey {
         case engine
@@ -135,6 +136,7 @@ public struct PlanOperation: Codable, Sendable, Equatable {
         case target
         case version
         case projectPath = "project_path"
+        case packageKind = "package_kind"
     }
 
     public init(
@@ -142,13 +144,15 @@ public struct PlanOperation: Codable, Sendable, Equatable {
         action: PlanActionKind,
         target: String,
         version: String? = nil,
-        projectPath: String? = nil
+        projectPath: String? = nil,
+        packageKind: PackageKind? = nil
     ) {
         self.engine = engine
         self.action = action
         self.target = target
         self.version = version
         self.projectPath = projectPath
+        self.packageKind = packageKind
     }
 
     /// Validates that a package/SDK target conforms strictly to the pure-intent charset

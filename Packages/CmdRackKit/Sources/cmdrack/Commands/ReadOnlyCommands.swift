@@ -1173,17 +1173,22 @@ enum ReadOnlyOperations {
                     )
                 )
             } else {
-                let isCask = (try? context.catalogStore.catalogRecord(kind: .cask, token: rawTarget)) != nil
+                let resolvedPackageKind = resolveBrewPackageKind(
+                    for: rawTarget,
+                    action: action,
+                    catalogStore: context.catalogStore
+                )
                 let operation = PlanOperation(
                     engine: .brew,
                     action: action,
                     target: rawTarget,
                     version: normalizedVersion,
-                    projectPath: nil
+                    projectPath: nil,
+                    packageKind: resolvedPackageKind
                 )
                 operations.append(operation)
                 suggestedCommands.append(
-                    suggestedCLICommand(for: operation, isCask: isCask)
+                    suggestedCLICommand(for: operation, isCask: resolvedPackageKind == .cask)
                 )
             }
         }
@@ -1231,6 +1236,37 @@ enum ReadOnlyOperations {
     }
 
     // MARK: - Private Helpers
+
+    private static func resolveBrewPackageKind(
+        for token: String,
+        action: PlanActionKind,
+        catalogStore: CatalogStore
+    ) -> PackageKind? {
+        let installedCask = (try? catalogStore.installedRecord(kind: .cask, token: token)) != nil
+        let installedFormula = (try? catalogStore.installedRecord(kind: .formula, token: token)) != nil
+        if action == .upgrade || action == .uninstall {
+            if installedCask && !installedFormula {
+                return .cask
+            }
+            if installedFormula && !installedCask {
+                return .formula
+            }
+            if installedCask && installedFormula {
+                return nil
+            }
+        }
+
+        let catalogCask = installedCask || ((try? catalogStore.catalogRecord(kind: .cask, token: token)) != nil)
+        let catalogFormula =
+            installedFormula || ((try? catalogStore.catalogRecord(kind: .formula, token: token)) != nil)
+        if catalogCask && !catalogFormula {
+            return .cask
+        }
+        if catalogFormula && !catalogCask {
+            return .formula
+        }
+        return nil
+    }
 
     static func parseActionKind(_ raw: String) throws(CLIValidationFailure) -> PlanActionKind {
         switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
