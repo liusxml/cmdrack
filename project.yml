@@ -104,6 +104,8 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.chonkybird.cmdrack.uitests
         TEST_TARGET_NAME: CmdRack
+        GENERATE_INFOPLIST_FILE: YES
+        ENABLE_HARDENED_RUNTIME: NO
         CODE_SIGN_STYLE: Automatic
         CODE_SIGN_IDENTITY: "-"
 
