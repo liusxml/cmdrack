@@ -5,30 +5,120 @@ import SwiftUI
 
 struct TerminalDrawerView: View {
     @Environment(AppState.self) private var appState
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    let availableDetailHeight: CGFloat
 
     @State private var didCopyCommand = false
+    @State private var copyResetTask: Task<Void, Never>?
+    @State private var dragStartHeight: Double?
+
+    init(availableDetailHeight: CGFloat = 0) {
+        self.availableDetailHeight = availableDetailHeight
+    }
+
+    private var effectiveMaxHeight: Double {
+        guard availableDetailHeight > 0 else {
+            return AppState.maxTerminalDrawerHeight
+        }
+        let proportionalCap = Double(availableDetailHeight) * 0.48
+        return max(AppState.minTerminalDrawerHeight, min(AppState.maxTerminalDrawerHeight, proportionalCap))
+    }
+
+    private var clampedDrawerHeight: CGFloat {
+        let bounded = min(max(appState.terminalDrawerHeight, AppState.minTerminalDrawerHeight), effectiveMaxHeight)
+        return CGFloat(bounded)
+    }
 
     var body: some View {
         let runner = appState.terminalRunner
 
         VStack(spacing: 0) {
-            Divider()
+            if appState.isTerminalDrawerExpanded {
+                TerminalDrawerResizeHandle(
+                    onDragChanged: { deltaY in
+                        if dragStartHeight == nil {
+                            dragStartHeight = Double(clampedDrawerHeight)
+                        }
+                        let base = dragStartHeight ?? Double(clampedDrawerHeight)
+                        let proposed = base - Double(deltaY)
+                        appState.terminalDrawerHeight = min(
+                            max(proposed, AppState.minTerminalDrawerHeight),
+                            effectiveMaxHeight
+                        )
+                    },
+                    onDragEnded: {
+                        dragStartHeight = nil
+                    },
+                    onResetHeight: {
+                        let target = min(AppState.defaultTerminalDrawerHeight, effectiveMaxHeight)
+                        if reduceMotion {
+                            appState.terminalDrawerHeight = target
+                        } else {
+                            withAnimation(.easeInOut(duration: 0.16)) {
+                                appState.terminalDrawerHeight = target
+                            }
+                        }
+                    }
+                )
+            } else {
+                Divider()
+            }
 
-            drawerHeaderChrome(runner: runner)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
+            TerminalDrawerStatusBar(
+                isExpanded: appState.isTerminalDrawerExpanded,
+                runner: runner,
+                activePlanExecution: appState.activePlanExecution,
+                isWorkflowRunning: appState.isWorkflowRunning,
+                didCopyCommand: didCopyCommand,
+                onToggle: {
+                    if reduceMotion {
+                        appState.toggleTerminalDrawer()
+                    } else {
+                        withAnimation(.easeInOut(duration: 0.18)) {
+                            appState.toggleTerminalDrawer()
+                        }
+                    }
+                },
+                onCopyCLI: {
+                    runner.copyCommandSummaryToPasteboard()
+                    didCopyCommand = true
+                    copyResetTask?.cancel()
+                    copyResetTask = Task { @MainActor in
+                        try? await Task.sleep(for: .seconds(1.5))
+                        guard !Task.isCancelled else { return }
+                        didCopyCommand = false
+                    }
+                },
+                onCancel: {
+                    Task { await appState.cancelActiveTask() }
+                },
+                onClear: {
+                    runner.clearDisplay()
+                }
+            )
 
             if appState.isTerminalDrawerExpanded {
                 VStack(spacing: 0) {
                     if runner.isElevationPromptActive {
-                        elevationPromptBanner(runner: runner)
+                        RackInlineBanner(
+                            severity: .warning,
+                            style: .topStrip,
+                            message: String(
+                                localized: "drawer.elevation.banner",
+                                defaultValue:
+                                    "Administrator password or Touch ID requested for \(runner.currentTaskTitle ?? "current task"). Authenticate directly in the terminal below (never logged)."
+                            ),
+                            symbolName: "lock.fill",
+                            actionTitle: String(localized: "drawer.elevation.focus", defaultValue: "Focus Terminal"),
+                            onAction: { runner.focusTerminal() }
+                        )
                     }
 
-                    // Content surface: strictly NO Liquid Glass over terminal output.
+                    // L2 opaque terminal surface: strictly NO Liquid Glass over terminal output.
                     TerminalHostRepresentable(terminalView: runner.terminalView)
-                        .frame(minHeight: 220, idealHeight: 250, maxHeight: 320)
-                        .background(Color(nsColor: .textBackgroundColor))
+                        .frame(height: clampedDrawerHeight)
+                        .background(RackSurface.codeFill)
                         .overlay(alignment: .top) {
                             Divider()
                         }
@@ -42,250 +132,240 @@ struct TerminalDrawerView: View {
                 appState.expandAndFocusTerminalDrawer()
             }
         }
-    }
-
-    // MARK: - Control Chrome Bar (Liquid Glass with Reduce Transparency Fallback)
-
-    @ViewBuilder
-    private func drawerHeaderChrome(runner: SwiftTermProcessRunner) -> some View {
-        GlassEffectContainer(spacing: 8) {
-            HStack(spacing: 10) {
-                Button {
-                    appState.toggleTerminalDrawer()
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: appState.isTerminalDrawerExpanded ? "chevron.down" : "chevron.up")
-                            .font(.caption.weight(.semibold))
-                        Image(systemName: "terminal")
-                        Text(String(localized: "drawer.title", defaultValue: "Terminal"))
-                            .font(.subheadline.weight(.semibold))
-                    }
-                    .frame(minHeight: 36)
-                    .padding(.horizontal, 10)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .modifier(DrawerChromePillStyle(reduceTransparency: reduceTransparency))
-                .accessibilityIdentifier("cmdrack.drawer.toggle")
-
-                statusPill(runner: runner)
-
-                if let commandSummary = runner.currentCommandSummary, !commandSummary.isEmpty {
-                    Text(commandSummary)
-                        .font(.caption.monospaced())
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                } else {
-                    Spacer(minLength: 8)
-                }
-
-                if runner.currentCommandSummary != nil {
-                    Button {
-                        runner.copyCommandSummaryToPasteboard()
-                        didCopyCommand = true
-                        Task {
-                            try? await Task.sleep(for: .seconds(1.5))
-                            didCopyCommand = false
-                        }
-                    } label: {
-                        Label(
-                            didCopyCommand
-                                ? String(localized: "drawer.action.copied", defaultValue: "Copied")
-                                : String(localized: "drawer.action.copy_cli", defaultValue: "Copy CLI"),
-                            systemImage: didCopyCommand ? "checkmark" : "doc.on.doc"
-                        )
-                        .font(.caption.weight(.medium))
-                        .frame(minHeight: 36)
-                        .padding(.horizontal, 10)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .modifier(DrawerChromePillStyle(reduceTransparency: reduceTransparency))
-                }
-
-                if runner.isRunning || appState.isWorkflowRunning {
-                    Button(role: .destructive) {
-                        Task { await appState.cancelActiveTask() }
-                    } label: {
-                        Label(
-                            runner.isWaitingForElevatedProcessExit
-                                ? String(
-                                    localized: "drawer.action.waiting_installer",
-                                    defaultValue: "Waiting for Installer…"
-                                )
-                                : String(localized: "drawer.action.cancel", defaultValue: "Cancel (⌘.)"),
-                            systemImage: runner.isWaitingForElevatedProcessExit ? "hourglass" : "stop.circle.fill"
-                        )
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(runner.isWaitingForElevatedProcessExit ? .orange : .red)
-                        .frame(minHeight: 36)
-                        .padding(.horizontal, 10)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(runner.isWaitingForElevatedProcessExit)
-                    .modifier(DrawerChromePillStyle(reduceTransparency: reduceTransparency))
-                    .accessibilityIdentifier("cmdrack.drawer.cancel")
-                } else if runner.lastExitCode != nil {
-                    Button {
-                        runner.clearDisplay()
-                    } label: {
-                        Label(
-                            String(localized: "drawer.action.clear", defaultValue: "Clear"),
-                            systemImage: "trash"
-                        )
-                        .font(.caption.weight(.medium))
-                        .frame(minHeight: 36)
-                        .padding(.horizontal, 10)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .modifier(DrawerChromePillStyle(reduceTransparency: reduceTransparency))
-                }
+        .onChange(of: appState.isTerminalDrawerExpanded) { _, isExpanded in
+            if !isExpanded {
+                dragStartHeight = nil
             }
         }
+        .onDisappear {
+            dragStartHeight = nil
+            copyResetTask?.cancel()
+            copyResetTask = nil
+        }
     }
+}
 
-    @ViewBuilder
-    private func statusPill(runner: SwiftTermProcessRunner) -> some View {
+// MARK: - Low-Noise 36pt Native Status Bar (Total 37pt with 1pt Divider When Collapsed)
+
+private struct TerminalDrawerStatusBar: View {
+    let isExpanded: Bool
+    let runner: SwiftTermProcessRunner
+    let activePlanExecution: ActivePlanExecutionStatus?
+    let isWorkflowRunning: Bool
+    let didCopyCommand: Bool
+    let onToggle: () -> Void
+    let onCopyCLI: () -> Void
+    let onCancel: () -> Void
+    let onClear: () -> Void
+
+    var body: some View {
+        HStack(spacing: RackSpacing.xs) {
+            Button(action: onToggle) {
+                HStack(spacing: RackSpacing.xxs) {
+                    Image(systemName: isExpanded ? "chevron.down" : "chevron.up")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    Image(systemName: "terminal")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                    Text(String(localized: "drawer.title", defaultValue: "Terminal"))
+                        .font(.callout.weight(.medium))
+                        .foregroundStyle(.primary)
+                }
+                .padding(.horizontal, RackSpacing.xs)
+                .rackTouchHitTarget()
+            }
+            .buttonStyle(RackPlainPressButtonStyle())
+            .accessibilityIdentifier("cmdrack.drawer.toggle")
+
+            TerminalDrawerStatusIndicator(
+                runner: runner,
+                activePlanExecution: activePlanExecution
+            )
+
+            if let commandSummary = runner.currentCommandSummary, !commandSummary.isEmpty {
+                Text(commandSummary)
+                    .font(RackTypography.code)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                Spacer(minLength: RackSpacing.xs)
+            }
+
+            if runner.currentCommandSummary != nil {
+                Button(action: onCopyCLI) {
+                    Label(
+                        didCopyCommand
+                            ? String(localized: "drawer.action.copied", defaultValue: "Copied")
+                            : String(localized: "drawer.action.copy_cli", defaultValue: "Copy CLI"),
+                        systemImage: didCopyCommand ? "checkmark" : "doc.on.doc"
+                    )
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+
+            if runner.isRunning || isWorkflowRunning {
+                Button(role: runner.isWaitingForElevatedProcessExit ? nil : .destructive, action: onCancel) {
+                    Label(
+                        runner.isWaitingForElevatedProcessExit
+                            ? String(
+                                localized: "drawer.action.waiting_installer",
+                                defaultValue: "Waiting for Installer…"
+                            )
+                            : String(localized: "drawer.action.cancel", defaultValue: "Cancel (⌘.)"),
+                        systemImage: runner.isWaitingForElevatedProcessExit ? "hourglass" : "stop.circle.fill"
+                    )
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(runner.isWaitingForElevatedProcessExit)
+                .accessibilityIdentifier("cmdrack.drawer.cancel")
+            } else if runner.lastExitCode != nil {
+                Button(action: onClear) {
+                    Label(
+                        String(localized: "drawer.action.clear", defaultValue: "Clear"),
+                        systemImage: "trash"
+                    )
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+        }
+        .padding(.horizontal, RackSpacing.sm)
+        .frame(height: 36)
+        .background(Color(nsColor: .windowBackgroundColor))
+    }
+}
+
+private struct TerminalDrawerStatusIndicator: View {
+    let runner: SwiftTermProcessRunner
+    let activePlanExecution: ActivePlanExecutionStatus?
+
+    var body: some View {
         if runner.isWaitingForElevatedProcessExit {
-            Label(
+            RackStatusBadge(
                 String(
                     localized: "drawer.status.waiting_elevated",
                     defaultValue: "Waiting for system installer to exit safely"
                 ),
+                tone: .warning,
                 systemImage: "lock.shield.fill"
             )
-            .font(.caption.weight(.semibold))
-            .foregroundStyle(.orange)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 5)
-            .background(.orange.opacity(0.14), in: Capsule())
         } else if runner.isElevationPromptActive {
-            Label(
+            RackStatusBadge(
                 String(localized: "drawer.status.elevation_needed", defaultValue: "Authentication Required"),
+                tone: .warning,
                 systemImage: "key.fill"
             )
-            .font(.caption.weight(.semibold))
-            .foregroundStyle(.orange)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 5)
-            .background(.orange.opacity(0.14), in: Capsule())
-        } else if runner.isRunning {
-            HStack(spacing: 6) {
+        } else if let runningTitle = activeRunningTitle {
+            HStack(spacing: RackSpacing.xxs) {
                 ProgressView()
                     .controlSize(.mini)
-                Text(
-                    runner.currentTaskTitle
-                        ?? String(localized: "drawer.status.running", defaultValue: "Running…")
-                )
-                .font(.caption.weight(.medium))
-                .lineLimit(1)
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 5)
-            .background(Color.accentColor.opacity(0.14), in: Capsule())
-        } else if let planExecution = appState.activePlanExecution {
-            HStack(spacing: 6) {
-                ProgressView()
-                    .controlSize(.mini)
-                Text(planExecution.currentStepDescription)
+                Text(runningTitle)
                     .font(.caption.weight(.medium))
                     .lineLimit(1)
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 5)
-            .background(Color.accentColor.opacity(0.14), in: Capsule())
+            .foregroundStyle(.primary)
         } else if let exitCode = runner.lastExitCode {
             if runner.lastWasCancelled {
-                Label(
+                RackStatusBadge(
                     String(localized: "drawer.status.cancelled", defaultValue: "Cancelled"),
+                    tone: .warning,
                     systemImage: "xmark.circle"
                 )
-                .font(.caption.weight(.medium))
-                .foregroundStyle(.orange)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(.orange.opacity(0.12), in: Capsule())
             } else if exitCode == 0 {
-                Label(
+                RackStatusBadge(
                     String(localized: "drawer.status.succeeded", defaultValue: "Completed (exit 0)"),
+                    tone: .success,
                     systemImage: "checkmark.circle.fill"
                 )
-                .font(.caption.weight(.medium))
-                .foregroundStyle(.green)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(.green.opacity(0.12), in: Capsule())
             } else {
-                Label(
+                RackStatusBadge(
                     String(localized: "drawer.status.failed", defaultValue: "Exited (\(exitCode))"),
+                    tone: .destructive,
                     systemImage: "exclamationmark.circle.fill"
                 )
-                .font(.caption.weight(.medium))
-                .foregroundStyle(.red)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(.red.opacity(0.12), in: Capsule())
             }
         } else {
             Text(String(localized: "drawer.status.idle", defaultValue: "Ready"))
                 .font(.caption)
                 .foregroundStyle(.secondary)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(.quaternary.opacity(0.6), in: Capsule())
         }
     }
 
-    private func elevationPromptBanner(runner: SwiftTermProcessRunner) -> some View {
-        HStack(spacing: 10) {
-            Image(systemName: "lock.fill")
-                .foregroundStyle(.orange)
-            Text(
-                String(
-                    localized: "drawer.elevation.banner",
-                    defaultValue:
-                        "Administrator password or Touch ID requested for \(runner.currentTaskTitle ?? "current task"). Authenticate directly in the terminal below (never logged)."
-                )
+    private var activeRunningTitle: String? {
+        if runner.isRunning {
+            return runner.currentTaskTitle
+                ?? String(localized: "drawer.status.running", defaultValue: "Running…")
+        }
+        return activePlanExecution?.currentStepDescription
+    }
+}
+
+// MARK: - Top Resize Drag Handle (Expanded State)
+
+private struct TerminalDrawerResizeHandle: View {
+    let onDragChanged: (CGFloat) -> Void
+    let onDragEnded: () -> Void
+    let onResetHeight: () -> Void
+
+    @State private var isHovering = false
+
+    var body: some View {
+        ZStack(alignment: .top) {
+            Divider()
+
+            Capsule()
+                .fill(Color(nsColor: .tertiaryLabelColor).opacity(isHovering ? 0.9 : 0.55))
+                .frame(width: 36, height: 3.5)
+                .padding(.top, 3.5)
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: 10)
+        .background(Color(nsColor: .windowBackgroundColor))
+        .contentShape(Rectangle())
+        .help(
+            String(
+                localized: "drawer.resize.help",
+                defaultValue: "Drag to resize terminal drawer. Double-click to reset height."
             )
-            .font(.caption.weight(.medium))
-            Spacer()
-            Button {
-                runner.focusTerminal()
-            } label: {
-                Text(String(localized: "drawer.elevation.focus", defaultValue: "Focus Terminal"))
-                    .font(.caption.weight(.semibold))
-                    .frame(minHeight: 36)
-                    .padding(.horizontal, 8)
-                    .contentShape(Rectangle())
+        )
+        .onHover { hovering in
+            if hovering != isHovering {
+                isHovering = hovering
+                if hovering {
+                    NSCursor.resizeUpDown.push()
+                } else {
+                    NSCursor.pop()
+                }
             }
-            .buttonStyle(.bordered)
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 6)
-        .background(.orange.opacity(0.14))
+        .onDisappear {
+            if isHovering {
+                isHovering = false
+                NSCursor.pop()
+            }
+        }
+        .onTapGesture(count: 2) {
+            onResetHeight()
+        }
+        .gesture(
+            DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                .onChanged { value in
+                    onDragChanged(value.translation.height)
+                }
+                .onEnded { _ in
+                    onDragEnded()
+                }
+        )
     }
 }
 
-private struct DrawerChromePillStyle: ViewModifier {
-    let reduceTransparency: Bool
-
-    func body(content: Content) -> some View {
-        if reduceTransparency {
-            content
-                .background(
-                    Color(nsColor: .controlBackgroundColor),
-                    in: RoundedRectangle(cornerRadius: 10, style: .continuous)
-                )
-        } else {
-            content
-                .glassEffect(.regular.interactive(), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        }
-    }
-}
+// MARK: - SwiftTerm NSView Host
 
 private struct TerminalHostRepresentable: NSViewRepresentable {
     let terminalView: TerminalView
@@ -315,10 +395,16 @@ private struct TerminalHostRepresentable: NSViewRepresentable {
     }
 }
 
-#Preview {
+#Preview("Terminal Drawer — Collapsed") {
+    TerminalDrawerView(availableDetailHeight: 700)
+        .environment(AppState.preview())
+        .frame(width: 780)
+}
+
+#Preview("Terminal Drawer — Expanded") {
     let state = AppState.preview()
     state.isTerminalDrawerExpanded = true
-    return TerminalDrawerView()
+    return TerminalDrawerView(availableDetailHeight: 700)
         .environment(state)
         .frame(width: 780)
 }

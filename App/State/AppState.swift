@@ -91,6 +91,17 @@ enum SidebarSection: String, CaseIterable, Identifiable, Sendable {
         case .aiMCP: "cmdrack.nav.mcp"
         }
     }
+
+    var sectionAccessibilityID: String {
+        switch self {
+        case .overview: "cmdrack.section.overview"
+        case .brew: "cmdrack.section.brew"
+        case .vfox: "cmdrack.section.vfox"
+        case .quickLaunch: "cmdrack.section.quicklaunch"
+        case .terminal: "cmdrack.section.terminal"
+        case .aiMCP: "cmdrack.section.mcp"
+        }
+    }
 }
 
 struct PresentedActionPlan: Identifiable, Sendable, Equatable {

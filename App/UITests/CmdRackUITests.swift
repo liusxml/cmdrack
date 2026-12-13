@@ -38,12 +38,12 @@ final class CmdRackUITests: XCTestCase {
         let app = try launchApp()
 
         let sectionExpectations: [(navID: String, landmarkID: String)] = [
-            ("cmdrack.nav.overview", "cmdrack.overview.refresh"),
-            ("cmdrack.nav.brew", "cmdrack.brew.search"),
-            ("cmdrack.nav.vfox", "cmdrack.vfox.search"),
-            ("cmdrack.nav.quicklaunch", "cmdrack.quicklaunch.search"),
-            ("cmdrack.nav.terminal", "cmdrack.terminal.save"),
-            ("cmdrack.nav.mcp", "cmdrack.mcp.exportSkill"),
+            ("cmdrack.nav.overview", "cmdrack.section.overview"),
+            ("cmdrack.nav.brew", "cmdrack.section.brew"),
+            ("cmdrack.nav.vfox", "cmdrack.section.vfox"),
+            ("cmdrack.nav.quicklaunch", "cmdrack.section.quicklaunch"),
+            ("cmdrack.nav.terminal", "cmdrack.section.terminal"),
+            ("cmdrack.nav.mcp", "cmdrack.section.mcp"),
         ]
 
         for entry in sectionExpectations {

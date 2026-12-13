@@ -2,6 +2,32 @@ import Foundation
 import Observation
 import RackCore
 
+struct OverviewVulnFindingItem: Identifiable, Equatable, Sendable {
+    let id: String
+    let formula: String
+    let version: String
+    let advisorySummary: String
+}
+
+struct OverviewBrewDoctorFindingItem: Identifiable, Equatable, Sendable {
+    let id: String
+    let sanitizedText: String
+    let redactedCommand: String?
+}
+
+struct OverviewVfoxDoctorFindingItem: Identifiable, Equatable, Sendable {
+    let id: String
+    let severityLabel: String
+    let sanitizedMessage: String
+}
+
+struct OverviewShellConflictItem: Identifiable, Equatable, Sendable {
+    let id: String
+    let manager: String
+    let filename: String
+    let lineNumber: Int
+}
+
 /// Per-module read-only dashboard store for the `Overview` section.
 ///
 /// Aggregates environment probes, installed/outdated package counts, `brew vulns --json`,
@@ -23,7 +49,19 @@ final class OverviewStore {
 
     // MARK: - Aggregated Read-Only State
 
-    private(set) var probeReport: EnvironmentProbeReport?
+    private(set) var probeReport: EnvironmentProbeReport? {
+        didSet {
+            if let error = probeReport?.homebrew.error {
+                sanitizedHomebrewProbeError = CredentialRedactor.sanitizeUntrustedText(
+                    error.localizedDescription(),
+                    maxLength: 140
+                )
+            } else {
+                sanitizedHomebrewProbeError = nil
+            }
+        }
+    }
+    private(set) var sanitizedHomebrewProbeError: String?
     private(set) var proxyConfig: ProxyConfig?
     private(set) var installedFormulaCount = 0
     private(set) var installedCaskCount = 0
@@ -33,19 +71,51 @@ final class OverviewStore {
     private(set) var catalogCaskCount = 0
     private(set) var vfoxPluginCount = 0
 
-    private(set) var vulnsReport: BrewVulnsReport?
+    private(set) var vulnsReport: BrewVulnsReport? {
+        didSet {
+            recomputeVulnFindingItems()
+        }
+    }
     private(set) var vulnsUpdatedAt: Date?
-    private(set) var brewDoctorReport: BrewDoctorReport?
+    private(set) var fixableHighVulnItems: [OverviewVulnFindingItem] = []
+
+    private(set) var brewDoctorReport: BrewDoctorReport? {
+        didSet {
+            recomputeBrewDoctorFindingItems()
+        }
+    }
     private(set) var brewDoctorUpdatedAt: Date?
-    private(set) var vfoxDoctorReport: VfoxDoctorReport?
+    private(set) var brewDoctorFindingItems: [OverviewBrewDoctorFindingItem] = []
+
+    private(set) var vfoxDoctorReport: VfoxDoctorReport? {
+        didSet {
+            recomputeVfoxDoctorFindingItems()
+        }
+    }
     private(set) var vfoxDoctorUpdatedAt: Date?
-    private(set) var shellScan: ZshStartupChainScanResult?
+    private(set) var vfoxDoctorFindingItems: [OverviewVfoxDoctorFindingItem] = []
+
+    private(set) var shellScan: ZshStartupChainScanResult? {
+        didSet {
+            recomputeShellConflictItems()
+        }
+    }
+    private(set) var shellConflictItems: [OverviewShellConflictItem] = []
+
     private(set) var syncStates: [SyncStateRecord] = [] {
         didSet {
             syncStatesBySource = Dictionary(uniqueKeysWithValues: syncStates.map { ($0.source, $0) })
+            var errors: [SyncSource: String] = [:]
+            for record in syncStates {
+                if let errorText = record.lastError, !errorText.isEmpty {
+                    errors[record.source] = CredentialRedactor.sanitizeUntrustedText(errorText, maxLength: 100)
+                }
+            }
+            sanitizedSyncErrorsBySource = errors
         }
     }
     private(set) var syncStatesBySource: [SyncSource: SyncStateRecord] = [:]
+    private(set) var sanitizedSyncErrorsBySource: [SyncSource: String] = [:]
 
     // MARK: - Internal Wiring
 
@@ -54,6 +124,7 @@ final class OverviewStore {
     @ObservationIgnored private var hasStarted = false
     @ObservationIgnored private var needsRefresh = false
     @ObservationIgnored private var loadGeneration: UInt64 = 0
+    @ObservationIgnored private var cleanupGeneration: UInt64 = 0
 
     // MARK: - Computed Readiness Summaries
 
@@ -155,6 +226,7 @@ final class OverviewStore {
 
     func stop() {
         loadGeneration &+= 1
+        cleanupGeneration &+= 1
         eventTask?.cancel()
         eventTask = nil
     }
@@ -298,15 +370,23 @@ final class OverviewStore {
             return
         }
 
+        let generation = cleanupGeneration
         isRunningVulns = true
         recoverableErrorMessage = nil
-        defer { isRunningVulns = false }
+        defer {
+            if generation == cleanupGeneration {
+                isRunningVulns = false
+            }
+        }
 
         do {
             let report = try await appState.brewService.vulnsSummary()
+            guard !Task.isCancelled, generation == cleanupGeneration else { return }
             vulnsReport = report
             vulnsUpdatedAt = report.updatedAt
+            publishSidebarBadges(to: appState)
         } catch {
+            guard !Task.isCancelled, generation == cleanupGeneration else { return }
             recoverableErrorMessage = CredentialRedactor.redact(error.localizedDescription())
             appState.errorCenter.present(
                 error,
@@ -329,9 +409,14 @@ final class OverviewStore {
             return
         }
 
+        let generation = cleanupGeneration
         isRunningDoctor = true
         recoverableErrorMessage = nil
-        defer { isRunningDoctor = false }
+        defer {
+            if generation == cleanupGeneration {
+                isRunningDoctor = false
+            }
+        }
 
         scanShellChain(from: appState)
 
@@ -341,9 +426,11 @@ final class OverviewStore {
         if brewReady {
             do {
                 let report = try await appState.brewService.doctorReport()
+                guard !Task.isCancelled, generation == cleanupGeneration else { return }
                 brewDoctorReport = report
                 brewDoctorUpdatedAt = report.updatedAt
             } catch {
+                guard !Task.isCancelled, generation == cleanupGeneration else { return }
                 recoverableErrorMessage = CredentialRedactor.redact(error.localizedDescription())
                 appState.errorCenter.present(error, context: "brew doctor")
             }
@@ -352,13 +439,17 @@ final class OverviewStore {
         if vfoxReady {
             do {
                 let report = try await appState.vfoxService.doctorReport()
+                guard !Task.isCancelled, generation == cleanupGeneration else { return }
                 vfoxDoctorReport = report
                 vfoxDoctorUpdatedAt = report.updatedAt
             } catch {
+                guard !Task.isCancelled, generation == cleanupGeneration else { return }
                 recoverableErrorMessage = CredentialRedactor.redact(error.localizedDescription())
                 appState.errorCenter.present(error, context: "vfox doctor")
             }
         }
+        guard !Task.isCancelled, generation == cleanupGeneration else { return }
+        publishSidebarBadges(to: appState)
     }
 
     func syncAllCatalogs() async {
@@ -369,20 +460,30 @@ final class OverviewStore {
             return
         }
 
+        let generation = cleanupGeneration
         isSyncingCatalogs = true
         recoverableErrorMessage = nil
-        defer { isSyncingCatalogs = false }
+        defer {
+            if generation == cleanupGeneration {
+                isSyncingCatalogs = false
+            }
+        }
 
         do {
             _ = try await appState.brewService.syncCatalog(force: true)
+            guard !Task.isCancelled, generation == cleanupGeneration else { return }
             if probeReport?.homebrew.isReady == true {
                 _ = try? await appState.brewService.refreshInstalledInventory()
+                guard !Task.isCancelled, generation == cleanupGeneration else { return }
                 outdatedSummary = nil
             }
             _ = try? await appState.vfoxService.syncPluginCatalog()
+            guard !Task.isCancelled, generation == cleanupGeneration else { return }
             loadCachedSnapshots(from: appState)
             lastUpdatedAt = Date()
+            publishSidebarBadges(to: appState)
         } catch {
+            guard !Task.isCancelled, generation == cleanupGeneration else { return }
             recoverableErrorMessage = CredentialRedactor.redact(error.localizedDescription())
             appState.errorCenter.present(
                 error,
@@ -396,6 +497,86 @@ final class OverviewStore {
 
     func syncState(for source: SyncSource) -> SyncStateRecord? {
         syncStatesBySource[source]
+    }
+
+    func sanitizedSyncError(for source: SyncSource) -> String? {
+        sanitizedSyncErrorsBySource[source]
+    }
+
+    // MARK: - Derived Diagnostic Row Caching
+
+    private func recomputeVulnFindingItems() {
+        guard let report = vulnsReport else {
+            fixableHighVulnItems = []
+            return
+        }
+        var items: [OverviewVulnFindingItem] = []
+        for (index, finding) in report.findings.enumerated() {
+            let highEntries = finding.vulnerabilities.filter { $0.isHighOrCritical && $0.hasFixAvailable }
+            guard let first = highEntries.first else { continue }
+            let label = first.aliases.first ?? first.id
+            let fix = first.fixedVersions.first ?? ""
+            let summary = fix.isEmpty ? "\(label) (\(first.severity))" : "\(label) → \(fix)"
+            items.append(
+                OverviewVulnFindingItem(
+                    id: "\(finding.formula):\(finding.version):\(first.id)#\(index)",
+                    formula: finding.formula,
+                    version: finding.version,
+                    advisorySummary: summary
+                )
+            )
+            if items.count == 5 {
+                break
+            }
+        }
+        fixableHighVulnItems = items
+    }
+
+    private func recomputeBrewDoctorFindingItems() {
+        guard let report = brewDoctorReport else {
+            brewDoctorFindingItems = []
+            return
+        }
+        brewDoctorFindingItems = report.findings.prefix(4).enumerated().map { index, finding in
+            let command = finding.remediation?.commands.first.flatMap { cmd -> String? in
+                guard !cmd.isEmpty else { return nil }
+                return CredentialRedactor.redact(cmd)
+            }
+            return OverviewBrewDoctorFindingItem(
+                id: "brew-doctor-\(index)",
+                sanitizedText: CredentialRedactor.sanitizeUntrustedText(finding.text, maxLength: 220),
+                redactedCommand: command
+            )
+        }
+    }
+
+    private func recomputeVfoxDoctorFindingItems() {
+        guard let report = vfoxDoctorReport else {
+            vfoxDoctorFindingItems = []
+            return
+        }
+        vfoxDoctorFindingItems = report.findings.prefix(4).enumerated().map { index, finding in
+            OverviewVfoxDoctorFindingItem(
+                id: "\(finding.id)#\(index)",
+                severityLabel: finding.severity.uppercased(),
+                sanitizedMessage: CredentialRedactor.sanitizeUntrustedText(finding.message, maxLength: 200)
+            )
+        }
+    }
+
+    private func recomputeShellConflictItems() {
+        guard let scan = shellScan else {
+            shellConflictItems = []
+            return
+        }
+        shellConflictItems = scan.conflicts.prefix(4).enumerated().map { index, conflict in
+            OverviewShellConflictItem(
+                id: "\(conflict.fileRole.rawValue):\(conflict.lineNumber):\(conflict.manager)#\(index)",
+                manager: conflict.manager,
+                filename: conflict.fileRole.filename,
+                lineNumber: conflict.lineNumber
+            )
+        }
     }
 
     // MARK: - Event Bus Subscription

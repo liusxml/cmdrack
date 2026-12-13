@@ -174,8 +174,35 @@ struct CmdRackApp: App {
         .defaultLaunchBehavior(.presented)
         .restorationBehavior(appState.isUITestMode ? .disabled : .automatic)
         .commands {
+            CommandGroup(after: .textEditing) {
+                Divider()
+                Button(String(localized: "menu.actions.find", defaultValue: "Find…")) {
+                    appState.requestSearchFocus()
+                }
+                .keyboardShortcut("f", modifiers: .command)
+            }
+
+            CommandGroup(after: .sidebar) {
+                Divider()
+                Button(String(localized: "menu.actions.refresh", defaultValue: "Refresh")) {
+                    appState.requestRefresh()
+                }
+                .keyboardShortcut("r", modifiers: .command)
+
+                Button(String(localized: "menu.view.toggle_inspector", defaultValue: "Toggle Inspector")) {
+                    appState.toggleBrewInspector()
+                }
+                .keyboardShortcut("i", modifiers: [.command, .option])
+                .disabled(appState.selectedSection != .brew)
+
+                Button(String(localized: "menu.actions.toggle_drawer", defaultValue: "Toggle Terminal Drawer")) {
+                    appState.toggleTerminalDrawer()
+                }
+                .keyboardShortcut("t", modifiers: [.command, .shift])
+            }
+
             CommandMenu(String(localized: "menu.navigate", defaultValue: "Navigate")) {
-                ForEach(Array(SidebarSection.allCases.enumerated()), id: \.element.id) { index, section in
+                ForEach(SidebarSection.allCases.enumerated(), id: \.element.id) { index, section in
                     Button(section.title, systemImage: section.systemImage) {
                         appState.selectedSection = section
                     }
@@ -183,17 +210,7 @@ struct CmdRackApp: App {
                 }
             }
 
-            CommandMenu(String(localized: "menu.actions", defaultValue: "Actions")) {
-                Button(String(localized: "menu.actions.find", defaultValue: "Find…")) {
-                    appState.requestSearchFocus()
-                }
-                .keyboardShortcut("f", modifiers: .command)
-
-                Button(String(localized: "menu.actions.refresh", defaultValue: "Refresh")) {
-                    appState.requestRefresh()
-                }
-                .keyboardShortcut("r", modifiers: .command)
-
+            CommandMenu(String(localized: "menu.tools", defaultValue: "Tools")) {
                 Button(String(localized: "menu.actions.cancel_task", defaultValue: "Cancel Active Task")) {
                     Task { await appState.cancelActiveTask() }
                 }
@@ -201,11 +218,6 @@ struct CmdRackApp: App {
                 .disabled(!appState.hasActiveWriteTask || appState.isWaitingForElevatedProcessExit)
 
                 Divider()
-
-                Button(String(localized: "menu.actions.toggle_drawer", defaultValue: "Toggle Terminal Drawer")) {
-                    appState.toggleTerminalDrawer()
-                }
-                .keyboardShortcut("t", modifiers: [.command, .shift])
 
                 Button(String(localized: "menu.actions.quick_launcher", defaultValue: "Toggle Quick Launcher")) {
                     appState.toggleQuickLauncher()
