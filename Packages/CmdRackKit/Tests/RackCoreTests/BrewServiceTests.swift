@@ -1703,4 +1703,120 @@ struct BrewServiceTests {
         #expect(finalEntries["http_proxy"]?.hasPrefix("http://127.0.0.1:78") == true)
         #expect(finalEntries["https_proxy"]?.hasPrefix("http://127.0.0.1:78") == true)
     }
+
+    @Test("plan(action: .uninstall) synthesizes non-mutating preview when --dry-run is unsupported")
+    func uninstallPlanFallsBackWhenDryRunOptionUnsupported() async throws {
+        let root = try makeBrewTempDir(prefix: "brew-uninstall-dryrun-fallback")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let paths = AppPaths.isolated(root: root)
+        let dbManager = try DatabaseManager(paths: paths, readonly: false)
+        defer { try? dbManager.closeAll() }
+        let catalogStore = CatalogStore(databaseManager: dbManager)
+        try catalogStore.replaceInstalledInventory([
+            InstalledInventoryRecord(
+                kind: .cask,
+                token: "coteditor",
+                tap: "homebrew/cask",
+                installedVersion: "5.1.0",
+                appPaths: ["/Applications/CotEditor.app"]
+            )
+        ])
+
+        // Case 1: `brew uninstall --dry-run` fails with invalid option, live `brew info --json=v2` succeeds.
+        let liveInfoJSON = Data(
+            """
+            {
+              "formulae": [],
+              "casks": [{
+                "token": "coteditor",
+                "full_token": "coteditor",
+                "name": ["CotEditor"],
+                "desc": "Plain-text editor",
+                "homepage": "https://coteditor.com",
+                "version": "5.1.0",
+                "installed": "5.1.0",
+                "outdated": false,
+                "tap": "homebrew/cask",
+                "artifacts": [{"app": ["CotEditor.app"]}]
+              }]
+            }
+            """.utf8
+        )
+        let liveRunner = BrewStubCommandRunner { spec throws(RackError) in
+            if spec.arguments.contains("uninstall") && spec.arguments.contains("--dry-run") {
+                throw .commandFailed(
+                    command: "brew uninstall --dry-run --cask coteditor",
+                    exitCode: 1,
+                    stderrSummary: "Error: invalid option: --dry-run"
+                )
+            }
+            if spec.arguments.first == "info" {
+                return CommandOutput(exitCode: 0, stdout: liveInfoJSON, stderr: Data(), durationMS: 5)
+            }
+            throw .commandFailed(command: "unexpected", exitCode: 1, stderrSummary: "Must never invoke real uninstall")
+        }
+        let liveService = BrewService(
+            paths: paths,
+            commandRunner: liveRunner,
+            httpFetcher: BrewStubHTTPFetcher { _, _ throws(RackError) in throw .networkError(detail: "unused") },
+            catalogStore: catalogStore,
+            writabilityChecker: { _ in true }
+        )
+
+        let livePlan = try await liveService.plan(action: .uninstall, kind: .cask, target: "coteditor")
+        #expect(livePlan.affectedPackages == ["coteditor"])
+        #expect(livePlan.dryRunOutput.contains("does not support `brew uninstall --dry-run`"))
+        #expect(livePlan.dryRunOutput.contains("5.1.0"))
+        #expect(livePlan.dryRunOutput.contains("CotEditor.app"))
+        #expect(livePlan.dryRunOutput.contains("homebrew/cask"))
+        #expect(
+            !liveRunner.recordedSpecs.contains {
+                $0.arguments.contains("uninstall") && !$0.arguments.contains("--dry-run")
+            }
+        )
+
+        // Case 2: Both `--dry-run` is unsupported AND `brew info` fails -> falls back to cached installed record.
+        let cachedRunner = BrewStubCommandRunner { spec throws(RackError) in
+            if spec.arguments.contains("uninstall") && spec.arguments.contains("--dry-run") {
+                throw .commandFailed(
+                    command: "brew uninstall --dry-run --cask coteditor",
+                    exitCode: 1,
+                    stderrSummary: "Error: unknown option: --dry-run"
+                )
+            }
+            throw .networkError(detail: "offline")
+        }
+        let cachedService = BrewService(
+            paths: paths,
+            commandRunner: cachedRunner,
+            httpFetcher: BrewStubHTTPFetcher { _, _ throws(RackError) in throw .networkError(detail: "unused") },
+            catalogStore: catalogStore,
+            writabilityChecker: { _ in true }
+        )
+
+        let cachedPlan = try await cachedService.plan(action: .uninstall, kind: .cask, target: "coteditor")
+        #expect(cachedPlan.affectedPackages == ["coteditor"])
+        #expect(cachedPlan.dryRunOutput.contains("5.1.0"))
+        #expect(cachedPlan.dryRunOutput.contains("/Applications/CotEditor.app"))
+
+        // Case 3: Genuine uninstall failure (not an unsupported option) is rethrown untouched.
+        let failingRunner = BrewStubCommandRunner { _ throws(RackError) in
+            throw .commandFailed(
+                command: "brew uninstall --dry-run jq",
+                exitCode: 1,
+                stderrSummary: "Error: No such keg: /opt/homebrew/Cellar/jq"
+            )
+        }
+        let failingService = BrewService(
+            paths: paths,
+            commandRunner: failingRunner,
+            httpFetcher: BrewStubHTTPFetcher { _, _ throws(RackError) in throw .networkError(detail: "unused") },
+            catalogStore: catalogStore,
+            writabilityChecker: { _ in true }
+        )
+        await #expect(throws: RackError.self) {
+            _ = try await failingService.plan(action: .uninstall, kind: .formula, target: "jq")
+        }
+    }
 }

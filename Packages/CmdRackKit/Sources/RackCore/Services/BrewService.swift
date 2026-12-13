@@ -774,9 +774,10 @@ public struct BrewService: Sendable {
     public func search(
         query: String,
         kind: PackageKind? = nil,
+        statusFilter: CatalogStatusFilter = .all,
         limit: Int = 20
     ) throws(RackError) -> [BrewSearchResult] {
-        try catalogStore.search(query: query, kind: kind, limit: limit)
+        try catalogStore.search(query: query, kind: kind, statusFilter: statusFilter, limit: limit)
     }
 
     /// Queries live `brew info --json=v2` detail for a single formula or cask.
@@ -1056,10 +1057,20 @@ public struct BrewService: Sendable {
         }
 
         let dryRunArguments = Self.mutationArguments(action: action, kind: kind, target: target, dryRun: true)
-        let dryRunOutput = try await runBrewCommand(arguments: dryRunArguments)
-        let combinedDryRun = Self.combineDryRunText(
-            stdout: dryRunOutput.stdoutString, stderr: dryRunOutput.stderrString)
-        let affectedPackages = Self.parseDryRunAffectedPackages(from: combinedDryRun, fallbackTarget: target)
+        let combinedDryRun: String
+        let affectedPackages: [String]
+        do throws(RackError) {
+            let dryRunOutput = try await runBrewCommand(arguments: dryRunArguments)
+            combinedDryRun = Self.combineDryRunText(
+                stdout: dryRunOutput.stdoutString, stderr: dryRunOutput.stderrString)
+            affectedPackages = Self.parseDryRunAffectedPackages(from: combinedDryRun, fallbackTarget: target)
+        } catch {
+            guard action == .uninstall, Self.isUnsupportedDryRunOptionError(error) else {
+                throw error
+            }
+            combinedDryRun = await buildFallbackUninstallPreview(kind: kind, target: target)
+            affectedPackages = [target]
+        }
 
         return BrewMutationPlan(
             action: action,
@@ -1074,6 +1085,43 @@ public struct BrewService: Sendable {
             guardrailBypassed: guardrailClassification?.shouldRedirectToVfox == true && bypassRuntimeGuardrail,
             plannedAt: now
         )
+    }
+
+    private static func isUnsupportedDryRunOptionError(_ error: RackError) -> Bool {
+        guard case let .commandFailed(_, _, stderrSummary) = error else {
+            return false
+        }
+        let lowered = stderrSummary.lowercased()
+        let mentionsDryRun = lowered.contains("--dry-run") || lowered.contains("option: -n")
+        let indicatesInvalidOption =
+            lowered.contains("invalid option")
+            || lowered.contains("unknown option")
+            || lowered.contains("unrecognized option")
+        return mentionsDryRun && indicatesInvalidOption
+    }
+
+    private func buildFallbackUninstallPreview(kind: PackageKind, target: String) async -> String {
+        var lines: [String] = [
+            "Note: This Homebrew version does not support `brew uninstall --dry-run`.",
+            "Non-mutating preview synthesized from package metadata (no changes have been made):",
+            "Target: \(kind.rawValue) \(target)",
+        ]
+        if let liveDetail = try? await detail(token: target, kind: kind) {
+            if !liveDetail.installedVersions.isEmpty {
+                lines.append("Installed version(s): \(liveDetail.installedVersions.joined(separator: ", "))")
+            }
+            if !liveDetail.appPaths.isEmpty {
+                lines.append("App bundle(s): \(liveDetail.appPaths.joined(separator: ", "))")
+            }
+            lines.append("Tap: \(liveDetail.tap)")
+        } else if let cached = try? catalogStore.installedRecord(kind: kind, token: target) {
+            lines.append("Installed version(s): \(cached.installedVersion)")
+            if !cached.appPaths.isEmpty {
+                lines.append("App bundle(s): \(cached.appPaths.joined(separator: ", "))")
+            }
+            lines.append("Tap: \(cached.tap)")
+        }
+        return lines.joined(separator: "\n")
     }
 
     /// Stage 2: executes a planned Homebrew mutation serially via `EngineCoordinator.runExclusive(engine: .brew)`,

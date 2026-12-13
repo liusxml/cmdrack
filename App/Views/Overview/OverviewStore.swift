@@ -1,0 +1,444 @@
+import Foundation
+import Observation
+import RackCore
+
+/// Per-module read-only dashboard store for the `Overview` section.
+///
+/// Aggregates environment probes, installed/outdated package counts, `brew vulns --json`,
+/// `brew doctor` / `vfox doctor`, Zsh startup-chain order diagnostics, and `sync_state`
+/// freshness without embedding write forms.
+@Observable
+@MainActor
+final class OverviewStore {
+    // MARK: - Loading & Activity State
+
+    private(set) var hasLoadedOnce = false
+    private(set) var isLoading = false
+    private(set) var isProbing = false
+    private(set) var isRunningVulns = false
+    private(set) var isRunningDoctor = false
+    private(set) var isSyncingCatalogs = false
+    private(set) var lastUpdatedAt: Date?
+    private(set) var recoverableErrorMessage: String?
+
+    // MARK: - Aggregated Read-Only State
+
+    private(set) var probeReport: EnvironmentProbeReport?
+    private(set) var proxyConfig: ProxyConfig?
+    private(set) var installedFormulaCount = 0
+    private(set) var installedCaskCount = 0
+    private(set) var outdatedCount = 0
+    private(set) var outdatedSummary: BrewOutdatedSummary?
+    private(set) var catalogFormulaCount = 0
+    private(set) var catalogCaskCount = 0
+    private(set) var vfoxPluginCount = 0
+
+    private(set) var vulnsReport: BrewVulnsReport?
+    private(set) var vulnsUpdatedAt: Date?
+    private(set) var brewDoctorReport: BrewDoctorReport?
+    private(set) var brewDoctorUpdatedAt: Date?
+    private(set) var vfoxDoctorReport: VfoxDoctorReport?
+    private(set) var vfoxDoctorUpdatedAt: Date?
+    private(set) var shellScan: ZshStartupChainScanResult?
+    private(set) var syncStates: [SyncStateRecord] = []
+
+    // MARK: - Internal Wiring
+
+    @ObservationIgnored private weak var appState: AppState?
+    @ObservationIgnored private var eventTask: Task<Void, Never>?
+    @ObservationIgnored private var hasStarted = false
+
+    // MARK: - Computed Readiness Summaries
+
+    var isEnvironmentReady: Bool {
+        probeReport?.isReadyForCoreWorkflows ?? false
+    }
+
+    var highSeverityFixableVulnsCount: Int {
+        vulnsReport?.highSeverityFixableCount ?? 0
+    }
+
+    var hasAnyDiagnosticWarning: Bool {
+        if let probe = probeReport, !probe.isReadyForCoreWorkflows {
+            return true
+        }
+        if let vulns = vulnsReport, !vulns.complete {
+            return true
+        }
+        if highSeverityFixableVulnsCount > 0 {
+            return true
+        }
+        if let brewDoc = brewDoctorReport, !brewDoc.ok {
+            return true
+        }
+        if let vfoxDoc = vfoxDoctorReport, !vfoxDoc.ok {
+            return true
+        }
+        if let scan = shellScan, scan.initOrderStatus != .optimal || !scan.conflicts.isEmpty {
+            return true
+        }
+        return false
+    }
+
+    // MARK: - Lifecycle
+
+    func start(with appState: AppState) async {
+        self.appState = appState
+        subscribeToEventBus(appState: appState)
+        guard !hasStarted else { return }
+        hasStarted = true
+        await loadDashboard(forceLiveProbe: true)
+    }
+
+    func stop() {
+        eventTask?.cancel()
+        eventTask = nil
+    }
+
+    func refreshAll() async {
+        await loadDashboard(forceLiveProbe: true)
+    }
+
+    func handleForegroundChange() async {
+        await loadDashboard(forceLiveProbe: false)
+    }
+
+    // MARK: - Dashboard Loading
+
+    private func loadDashboard(forceLiveProbe: Bool) async {
+        guard let appState else { return }
+
+        if !hasLoadedOnce {
+            isLoading = true
+        }
+        recoverableErrorMessage = nil
+
+        loadCachedSnapshots(from: appState)
+        scanShellChain(from: appState)
+        loadProxySummary(from: appState)
+
+        if appState.isUITestMode || appState.isPreviewMode {
+            seedOfflineFixtureState(from: appState)
+            hasLoadedOnce = true
+            isLoading = false
+            lastUpdatedAt = Date()
+            return
+        }
+
+        hasLoadedOnce = true
+        isLoading = false
+
+        if forceLiveProbe {
+            await runLiveProbesAndOutdatedCheck(from: appState)
+        }
+        lastUpdatedAt = Date()
+    }
+
+    private func loadCachedSnapshots(from appState: AppState) {
+        do {
+            let installed = try appState.catalogStore.listInstalledInventory()
+            installedFormulaCount = installed.filter { $0.kind == .formula }.count
+            installedCaskCount = installed.filter { $0.kind == .cask }.count
+            let cachedOutdated = installed.filter(\.outdated).count
+            if outdatedSummary == nil {
+                outdatedCount = cachedOutdated
+            }
+
+            catalogFormulaCount = try appState.catalogStore.catalogCount(kind: .formula)
+            catalogCaskCount = try appState.catalogStore.catalogCount(kind: .cask)
+            vfoxPluginCount = try appState.catalogStore.listVfoxPlugins().count
+            syncStates = try appState.catalogStore.listSyncStates()
+
+            let decoder = ActionPlan.makeJSONDecoder()
+
+            if let vulnsSnap = try appState.catalogStore.diagnosticSnapshot(for: .brewVulns) {
+                vulnsUpdatedAt = vulnsSnap.updatedAt
+                vulnsReport = try? decoder.decode(BrewVulnsReport.self, from: Data(vulnsSnap.payloadJSON.utf8))
+            }
+            if let brewDoctorSnap = try appState.catalogStore.diagnosticSnapshot(for: .brewDoctor) {
+                brewDoctorUpdatedAt = brewDoctorSnap.updatedAt
+                brewDoctorReport = try? decoder.decode(
+                    BrewDoctorReport.self, from: Data(brewDoctorSnap.payloadJSON.utf8))
+            }
+            if let vfoxDoctorSnap = try appState.catalogStore.diagnosticSnapshot(for: .vfoxDoctor) {
+                vfoxDoctorUpdatedAt = vfoxDoctorSnap.updatedAt
+                vfoxDoctorReport = try? decoder.decode(
+                    VfoxDoctorReport.self, from: Data(vfoxDoctorSnap.payloadJSON.utf8))
+            }
+        } catch {
+            recoverableErrorMessage = CredentialRedactor.redact(error.localizedDescription())
+        }
+    }
+
+    private func scanShellChain(from appState: AppState) {
+        do {
+            shellScan = try appState.shellConfigStore.scanStartupChain()
+        } catch {
+            recoverableErrorMessage = CredentialRedactor.redact(error.localizedDescription())
+        }
+    }
+
+    private func loadProxySummary(from appState: AppState) {
+        proxyConfig = try? appState.proxySyncService.currentEffectiveProxyConfig()
+    }
+
+    private func runLiveProbesAndOutdatedCheck(from appState: AppState) async {
+        isProbing = true
+        defer { isProbing = false }
+
+        let report = await appState.environmentProbeService.probeAll()
+        probeReport = report
+
+        if report.homebrew.isReady {
+            if let summary = try? await appState.brewService.outdatedSummary() {
+                outdatedSummary = summary
+                outdatedCount = summary.totalCount
+            }
+            if installedFormulaCount == 0 && installedCaskCount == 0, !appState.hasActiveWriteTask {
+                _ = try? await appState.brewService.refreshInstalledInventory()
+                loadCachedSnapshots(from: appState)
+            }
+        }
+    }
+
+    // MARK: - Explicit Diagnostic & Sync Actions
+
+    func runVulnerabilityScan() async {
+        guard let appState, !isRunningVulns else { return }
+
+        if appState.isUITestMode || appState.isPreviewMode {
+            vulnsUpdatedAt = Date()
+            return
+        }
+
+        isRunningVulns = true
+        recoverableErrorMessage = nil
+        defer { isRunningVulns = false }
+
+        do {
+            let report = try await appState.brewService.vulnsSummary()
+            vulnsReport = report
+            vulnsUpdatedAt = report.updatedAt
+        } catch {
+            recoverableErrorMessage = CredentialRedactor.redact(error.localizedDescription())
+            appState.errorCenter.present(
+                error,
+                context: "Homebrew Vulnerability Scan",
+                retryAction: { [weak self] in
+                    await self?.runVulnerabilityScan()
+                }
+            )
+        }
+    }
+
+    func runDoctorDiagnostics() async {
+        guard let appState, !isRunningDoctor else { return }
+
+        if appState.isUITestMode || appState.isPreviewMode {
+            let now = Date()
+            brewDoctorUpdatedAt = now
+            vfoxDoctorUpdatedAt = now
+            scanShellChain(from: appState)
+            return
+        }
+
+        isRunningDoctor = true
+        recoverableErrorMessage = nil
+        defer { isRunningDoctor = false }
+
+        scanShellChain(from: appState)
+
+        let brewReady = probeReport?.homebrew.isInstalled ?? true
+        let vfoxReady = probeReport?.vfox.isInstalled ?? true
+
+        if brewReady {
+            do {
+                let report = try await appState.brewService.doctorReport()
+                brewDoctorReport = report
+                brewDoctorUpdatedAt = report.updatedAt
+            } catch {
+                recoverableErrorMessage = CredentialRedactor.redact(error.localizedDescription())
+                appState.errorCenter.present(error, context: "brew doctor")
+            }
+        }
+
+        if vfoxReady {
+            do {
+                let report = try await appState.vfoxService.doctorReport()
+                vfoxDoctorReport = report
+                vfoxDoctorUpdatedAt = report.updatedAt
+            } catch {
+                recoverableErrorMessage = CredentialRedactor.redact(error.localizedDescription())
+                appState.errorCenter.present(error, context: "vfox doctor")
+            }
+        }
+    }
+
+    func syncAllCatalogs() async {
+        guard let appState, !isSyncingCatalogs else { return }
+
+        if appState.isUITestMode || appState.isPreviewMode {
+            lastUpdatedAt = Date()
+            return
+        }
+
+        isSyncingCatalogs = true
+        recoverableErrorMessage = nil
+        defer { isSyncingCatalogs = false }
+
+        do {
+            _ = try await appState.brewService.syncCatalog(force: true)
+            if probeReport?.homebrew.isReady == true {
+                _ = try? await appState.brewService.refreshInstalledInventory()
+                outdatedSummary = nil
+            }
+            _ = try? await appState.vfoxService.syncPluginCatalog()
+            loadCachedSnapshots(from: appState)
+            lastUpdatedAt = Date()
+        } catch {
+            recoverableErrorMessage = CredentialRedactor.redact(error.localizedDescription())
+            appState.errorCenter.present(
+                error,
+                context: "Sync Local Catalogs",
+                retryAction: { [weak self] in
+                    await self?.syncAllCatalogs()
+                }
+            )
+        }
+    }
+
+    func syncState(for source: SyncSource) -> SyncStateRecord? {
+        syncStates.first { $0.source == source }
+    }
+
+    // MARK: - Event Bus Subscription
+
+    private func subscribeToEventBus(appState: AppState) {
+        eventTask?.cancel()
+        let bus = appState.eventBus
+        eventTask = Task { @MainActor [weak self] in
+            let stream = await bus.subscribe()
+            for await event in stream {
+                guard !Task.isCancelled, let self, let currentAppState = self.appState else { break }
+                switch event {
+                case .brewInventoryChanged, .caskInventoryChanged:
+                    self.outdatedSummary = nil
+                    self.loadCachedSnapshots(from: currentAppState)
+                    self.lastUpdatedAt = Date()
+                case .vfoxInventoryChanged, .catalogUpdated, .diagnosticsUpdated:
+                    self.loadCachedSnapshots(from: currentAppState)
+                    self.lastUpdatedAt = Date()
+                case .shellConfigChanged:
+                    self.scanShellChain(from: currentAppState)
+                    self.lastUpdatedAt = Date()
+                case .proxyConfigChanged:
+                    self.loadProxySummary(from: currentAppState)
+                case let .networkStatusChanged(isOnline, timestamp):
+                    if let existing = self.probeReport {
+                        self.probeReport = EnvironmentProbeReport(
+                            network: NetworkProbeResult(
+                                probeURL: existing.network.probeURL,
+                                isOnline: isOnline,
+                                statusCode: isOnline ? existing.network.statusCode : nil,
+                                latencyMS: existing.network.latencyMS,
+                                errorDetail: isOnline ? nil : existing.network.errorDetail,
+                                probedAt: timestamp
+                            ),
+                            xcodeCLT: existing.xcodeCLT,
+                            homebrew: existing.homebrew,
+                            vfox: existing.vfox,
+                            probedAt: existing.probedAt
+                        )
+                    }
+                case .preferencesChanged, .activeTaskChanged:
+                    break
+                }
+            }
+        }
+    }
+
+    // MARK: - Offline UI Test & Preview Fixtures
+
+    private func seedOfflineFixtureState(from appState: AppState) {
+        let now = Date()
+        probeReport = EnvironmentProbeReport(
+            network: NetworkProbeResult(
+                probeURL: EnvironmentProbeService.defaultNetworkProbeURL,
+                isOnline: appState.isOnline,
+                statusCode: appState.isOnline ? 200 : nil,
+                latencyMS: 42,
+                errorDetail: nil,
+                probedAt: now
+            ),
+            xcodeCLT: XcodeCLTProbeResult(
+                isInstalled: true,
+                developerDirectory: "/Library/Developer/CommandLineTools",
+                clangVersion: "Apple clang version 17.0.0",
+                gitVersion: "git version 2.48.1"
+            ),
+            homebrew: HomebrewProbeResult(
+                status: .ready,
+                executablePath: appState.paths.homebrewExecutableURL.path,
+                prefixPath: appState.paths.homebrewPrefixURL.path,
+                version: "7.0.21",
+                isPrefixWritable: true
+            ),
+            vfox: VfoxProbeResult(
+                isInstalled: true,
+                executablePath: appState.paths.vfoxExecutableURL.path,
+                version: "1.1.1"
+            ),
+            probedAt: now
+        )
+
+        if vulnsReport == nil {
+            vulnsReport = BrewVulnsReport(
+                findings: [],
+                checked: installedFormulaCount,
+                complete: true,
+                updatedAt: now
+            )
+            vulnsUpdatedAt = now
+        }
+        if brewDoctorReport == nil {
+            brewDoctorReport = BrewDoctorReport(ok: true, tier: 1, findings: [], updatedAt: now)
+            brewDoctorUpdatedAt = now
+        }
+        if vfoxDoctorReport == nil {
+            vfoxDoctorReport = VfoxDoctorReport(ok: true, findings: [], updatedAt: now)
+            vfoxDoctorUpdatedAt = now
+        }
+        if syncStates.isEmpty {
+            syncStates = [
+                SyncStateRecord(
+                    source: .brewFormula,
+                    endpointURL: "\(BrewService.defaultAPIDomain)/formula.json",
+                    lastOKAt: now,
+                    durationMS: 320,
+                    recordCount: catalogFormulaCount
+                ),
+                SyncStateRecord(
+                    source: .brewCask,
+                    endpointURL: "\(BrewService.defaultAPIDomain)/cask.json",
+                    lastOKAt: now,
+                    durationMS: 280,
+                    recordCount: catalogCaskCount
+                ),
+                SyncStateRecord(
+                    source: .brewInstalled,
+                    endpointURL: appState.paths.homebrewExecutableURL.path,
+                    lastOKAt: now,
+                    durationMS: 806,
+                    recordCount: installedFormulaCount + installedCaskCount
+                ),
+                SyncStateRecord(
+                    source: .vfoxRegistry,
+                    endpointURL: "\(VfoxService.defaultRegistryAddress)/index.json",
+                    lastOKAt: now,
+                    durationMS: 145,
+                    recordCount: vfoxPluginCount
+                ),
+            ]
+        }
+    }
+}

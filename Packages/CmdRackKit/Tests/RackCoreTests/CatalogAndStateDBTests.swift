@@ -1660,4 +1660,162 @@ struct CatalogAndStateDBTests {
         #expect(formulaResults.first?.record.token == "target-exact-alias-tool")
         #expect(formulaResults.first?.rankTier == 1)
     }
+
+    @Test("CatalogStore search applies installed/outdated status filter in SQL before LIMIT")
+    func catalogSearchStatusFilterBeforeLimit() throws {
+        let (root, paths) = try makeIsolatedPaths(prefix: "status-filter-limit")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let manager = try DatabaseManager(paths: paths, readonly: false)
+        defer { try? manager.closeAll() }
+        let store = CatalogStore(databaseManager: manager)
+
+        var formulae: [BrewCatalogRecord] = (0..<70).map { idx in
+            BrewCatalogRecord(
+                kind: .formula,
+                token: "json-tool-\(idx)",
+                displayName: "JSON Tool \(idx)",
+                aliasesText: "jsonhelper",
+                desc: "Fast JSON tool"
+            )
+        }
+        // Long description yields worse BM25 than the 70 uninstalled competitors.
+        let verboseDesc = Array(repeating: "documentation narrative", count: 60).joined(separator: " ") + " json"
+        formulae.append(
+            BrewCatalogRecord(
+                kind: .formula,
+                token: "my-installed-json",
+                displayName: "My Installed JSON",
+                aliasesText: "jsonhelper",
+                desc: verboseDesc,
+                version: "2.0.0"
+            )
+        )
+        formulae.append(
+            BrewCatalogRecord(
+                kind: .formula,
+                token: "my-outdated-json",
+                displayName: "My Outdated JSON",
+                desc: verboseDesc,
+                version: "3.0.0"
+            )
+        )
+        try store.replaceBrewCatalog(kind: .formula, records: formulae)
+
+        // Include an inventory-only custom tap package matching "json".
+        try store.replaceInstalledInventory([
+            InstalledInventoryRecord(
+                kind: .formula,
+                token: "my-installed-json",
+                tap: "homebrew/core",
+                installedVersion: "2.0.0",
+                outdated: false
+            ),
+            InstalledInventoryRecord(
+                kind: .formula,
+                token: "my-outdated-json",
+                tap: "homebrew/core",
+                installedVersion: "2.5.0",
+                outdated: true
+            ),
+            InstalledInventoryRecord(
+                kind: .formula,
+                token: "custom-tap-json",
+                tap: "acme/tap",
+                installedVersion: "1.0.0",
+                outdated: true
+            ),
+        ])
+
+        let installedMatches = try store.search(query: "json", statusFilter: .installedOnly, limit: 10)
+        #expect(installedMatches.count == 3)
+        let allResultsInstalled = installedMatches.allSatisfy { $0.isInstalled }
+        #expect(allResultsInstalled)
+        #expect(
+            Set(installedMatches.map(\.record.token)) == ["my-installed-json", "my-outdated-json", "custom-tap-json"])
+
+        let outdatedMatches = try store.search(query: "json", kind: .formula, statusFilter: .outdatedOnly, limit: 10)
+        #expect(outdatedMatches.count == 2)
+        let allResultsOutdated = outdatedMatches.allSatisfy { $0.outdated }
+        #expect(allResultsOutdated)
+        #expect(Set(outdatedMatches.map(\.record.token)) == ["my-outdated-json", "custom-tap-json"])
+
+        let exactTap = try store.search(query: "custom-tap-json", statusFilter: .installedOnly, limit: 5)
+        #expect(exactTap.first?.record.token == "custom-tap-json")
+        #expect(exactTap.first?.rankTier == 0)
+
+        let prefixTap = try store.search(query: "custom-tap", statusFilter: .installedOnly, limit: 5)
+        #expect(prefixTap.first?.record.token == "custom-tap-json")
+        #expect(prefixTap.first?.rankTier == 1)
+
+        // Alias search with statusFilter must return installed alias match even with 70 uninstalled competitors.
+        let aliasInstalled = try store.search(query: "jsonhelper", statusFilter: .installedOnly, limit: 5)
+        #expect(aliasInstalled.map(\.record.token) == ["my-installed-json"])
+    }
+
+    @Test("CatalogStore listInstalledWithCatalogMetadata batches LEFT JOIN and preserves inventory-only items")
+    func listInstalledWithCatalogMetadataEnrichesAndPreservesInventoryOnly() throws {
+        let (root, paths) = try makeIsolatedPaths(prefix: "installed-batched")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let manager = try DatabaseManager(paths: paths, readonly: false)
+        defer { try? manager.closeAll() }
+        let store = CatalogStore(databaseManager: manager)
+
+        try store.replaceBrewCatalog(
+            kind: .formula,
+            records: [
+                BrewCatalogRecord(
+                    kind: .formula,
+                    token: "jq",
+                    displayName: "jq",
+                    desc: "Lightweight JSON processor",
+                    version: "1.7.1"
+                )
+            ]
+        )
+        try store.replaceInstalledInventory([
+            InstalledInventoryRecord(
+                kind: .formula,
+                token: "jq",
+                tap: "homebrew/core",
+                installedVersion: "1.7.1",
+                outdated: false
+            ),
+            InstalledInventoryRecord(
+                kind: .formula,
+                token: "node@22",
+                tap: "acme/custom",
+                installedVersion: "22.14.0",
+                outdated: true
+            ),
+            InstalledInventoryRecord(
+                kind: .cask,
+                token: "custom-app",
+                tap: "acme/cask",
+                installedVersion: "1.2.0",
+                outdated: true
+            ),
+        ])
+
+        let all = try store.listInstalledWithCatalogMetadata()
+        #expect(all.count == 3)
+
+        let jq = try #require(all.first { $0.record.token == "jq" })
+        #expect(jq.record.desc == "Lightweight JSON processor")
+        #expect(jq.installedVersion == "1.7.1")
+        #expect(!jq.outdated)
+
+        let nodeTap = try #require(all.first { $0.record.token == "node@22" })
+        #expect(nodeTap.record.tap == "acme/custom")
+        #expect(nodeTap.record.runtimeOwner == "vfox")
+        #expect(nodeTap.outdated)
+
+        let customCask = try #require(all.first { $0.record.token == "custom-app" })
+        #expect(customCask.record.kind == .cask)
+        #expect(customCask.record.runtimeOwner == nil)
+
+        let outdatedCasks = try store.listInstalledWithCatalogMetadata(kind: .cask, outdatedOnly: true)
+        #expect(outdatedCasks.map(\.record.token) == ["custom-app"])
+    }
 }

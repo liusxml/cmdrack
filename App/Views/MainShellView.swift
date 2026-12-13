@@ -151,11 +151,11 @@ struct MainShellView: View {
     private func sectionView(for section: SidebarSection) -> some View {
         switch section {
         case .overview:
-            SectionPlaceholderView(section: .overview)
+            OverviewView()
         case .brew:
-            SectionPlaceholderView(section: .brew)
+            BrewCenterView()
         case .vfox:
-            SectionPlaceholderView(section: .vfox)
+            VfoxCenterView()
         case .quickLaunch:
             SectionPlaceholderView(section: .quickLaunch)
         case .terminal:
