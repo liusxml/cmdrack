@@ -107,21 +107,91 @@ struct RackDiffLine: Identifiable, Hashable, Sendable {
         var parsed: [RackDiffLine] = []
         parsed.reserveCapacity(rawLines.count)
 
+        var inHunk = false
+        var remainingOld: Int?
+        var remainingNew: Int?
+
         for (index, slice) in rawLines.enumerated() {
             let line = String(slice)
-            let kind: Kind =
-                if line.hasPrefix("+") && !line.hasPrefix("+++") {
-                    .addition
-                } else if line.hasPrefix("-") && !line.hasPrefix("---") {
-                    .deletion
-                } else if line.hasPrefix("@@") {
-                    .hunkHeader
-                } else {
-                    .context
+            let kind: Kind
+
+            if line.hasPrefix("@@") {
+                inHunk = true
+                let counts = parseHunkLineCounts(from: line)
+                remainingOld = counts?.old
+                remainingNew = counts?.new
+                kind = .hunkHeader
+            } else if !inHunk {
+                kind = .context
+            } else if line.hasPrefix("diff --git ") {
+                inHunk = false
+                remainingOld = nil
+                remainingNew = nil
+                kind = .context
+            } else if line.hasPrefix("+") {
+                kind = .addition
+                if let current = remainingNew {
+                    remainingNew = max(0, current - 1)
                 }
+            } else if line.hasPrefix("-") {
+                kind = .deletion
+                if let current = remainingOld {
+                    remainingOld = max(0, current - 1)
+                }
+            } else if line.hasPrefix("\\ ") {
+                kind = .context
+            } else {
+                kind = .context
+                if let currentOld = remainingOld {
+                    remainingOld = max(0, currentOld - 1)
+                }
+                if let currentNew = remainingNew {
+                    remainingNew = max(0, currentNew - 1)
+                }
+            }
+
+            if let old = remainingOld, let new = remainingNew, old == 0, new == 0 {
+                inHunk = false
+                remainingOld = nil
+                remainingNew = nil
+            }
+
             parsed.append(RackDiffLine(id: index + 1, text: line, kind: kind))
         }
         return parsed
+    }
+
+    private static func parseHunkLineCounts(from headerLine: String) -> (old: Int, new: Int)? {
+        guard headerLine.hasPrefix("@@ "),
+            let closingRange = headerLine.range(
+                of: " @@", range: headerLine.index(headerLine.startIndex, offsetBy: 3)..<headerLine.endIndex)
+        else {
+            return nil
+        }
+        let body = headerLine[headerLine.index(headerLine.startIndex, offsetBy: 3)..<closingRange.lowerBound]
+        let tokens = body.split(separator: " ")
+        guard tokens.count >= 2,
+            let oldCount = parseSpanCount(tokens[0], expectedPrefix: "-"),
+            let newCount = parseSpanCount(tokens[1], expectedPrefix: "+")
+        else {
+            return nil
+        }
+        return (oldCount, newCount)
+    }
+
+    private static func parseSpanCount(_ token: Substring, expectedPrefix: Character) -> Int? {
+        guard token.first == expectedPrefix else { return nil }
+        let payload = token.dropFirst()
+        if let commaIndex = payload.firstIndex(of: ",") {
+            let startText = payload[..<commaIndex]
+            let countText = payload[payload.index(after: commaIndex)...]
+            guard Int(startText) != nil, let count = Int(countText), count >= 0 else {
+                return nil
+            }
+            return count
+        }
+        guard Int(payload) != nil else { return nil }
+        return 1
     }
 }
 
@@ -183,14 +253,10 @@ private struct RackDiffLineRow: View {
 
     private var foregroundColor: Color {
         switch line.kind {
-        case .addition:
-            RackSemanticColor.success
-        case .deletion:
-            RackSemanticColor.destructive
-        case .hunkHeader:
-            RackSemanticColor.accent
-        case .context:
+        case .addition, .deletion, .context:
             .primary
+        case .hunkHeader:
+            .secondary
         }
     }
 

@@ -27,13 +27,14 @@ struct RackStatusBadge: View {
         HStack(spacing: RackSpacing.xxs) {
             Image(systemName: systemImage)
                 .font(.caption2.weight(.semibold))
+                .foregroundStyle(tone.foregroundColor)
                 .accessibilityHidden(true)
 
             Text(text)
                 .font(RackTypography.badge)
+                .foregroundStyle(.primary)
                 .lineLimit(1)
         }
-        .foregroundStyle(tone.foregroundColor)
         .padding(.horizontal, RackSpacing.xs)
         .padding(.vertical, 3)
         .background(tone.backgroundTint(contrast: colorSchemeContrast), in: Capsule())

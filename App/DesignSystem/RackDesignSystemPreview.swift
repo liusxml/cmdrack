@@ -16,7 +16,9 @@
 
         private let sampleDiffLines = RackDiffLine.parse(
             """
-            @@ -12,4 +12,6 @@
+            --- a/.zshrc
+            +++ b/.zshrc
+            @@ -12,2 +12,4 @@
              export EDITOR='code --wait'
             -eval "$(brew shellenv)"
             +# >>> CmdRack managed block >>>
