@@ -958,13 +958,115 @@ public struct ShellConfigStore: Sendable {
         }
     }
 
+    /// Atomically validates, writes `$HOME/.config/cmdrack/shell.zsh`, and commits a `ShellEntry`
+    /// upsert or deletion inside the per-path FIFO serializer so concurrent syncs cannot overwrite
+    /// the change. Rolls back `shell.zsh` if the `StateStore` commit throws.
+    @discardableResult
+    public func applyManagedShellEntryMutation(
+        upsert entryToUpsert: ShellEntry? = nil,
+        deleteID: String? = nil,
+        includeBrewShellenv: Bool = true,
+        includeVfoxActivate: Bool = true,
+        brewPrefixPath: String? = nil,
+        now: Date = Date()
+    ) async throws(RackError) -> ShellConfigWriteResult {
+        try await applyManagedShellEntryMutation(
+            upsert: entryToUpsert,
+            deleteID: deleteID,
+            includeBrewShellenv: includeBrewShellenv,
+            includeVfoxActivate: includeVfoxActivate,
+            brewPrefixPath: brewPrefixPath,
+            now: now,
+            onBeforeStateCommitForTesting: nil
+        )
+    }
+
+    @discardableResult
+    internal func applyManagedShellEntryMutation(
+        upsert entryToUpsert: ShellEntry? = nil,
+        deleteID: String? = nil,
+        includeBrewShellenv: Bool = true,
+        includeVfoxActivate: Bool = true,
+        brewPrefixPath: String? = nil,
+        now: Date = Date(),
+        onBeforeStateCommitForTesting: (@Sendable () throws(RackError) -> Void)?
+    ) async throws(RackError) -> ShellConfigWriteResult {
+        guard let stateStore else {
+            throw .databaseError(detail: "ShellConfigStore was initialized without a StateStore.")
+        }
+
+        let fileURL = paths.managedShellFileURL
+        return try await Self.pathSerializers.withLock(for: fileURL) {
+            () async throws(RackError) -> ShellConfigWriteResult in
+            var proposedEntries = try stateStore.listShellEntries(enabledOnly: false)
+            if let deleteID {
+                proposedEntries.removeAll { $0.id == deleteID }
+            }
+            if let entryToUpsert {
+                if let existingIndex = proposedEntries.firstIndex(where: { $0.id == entryToUpsert.id }) {
+                    proposedEntries[existingIndex] = entryToUpsert
+                } else {
+                    proposedEntries.append(entryToUpsert)
+                }
+            }
+            let launchAliases = try stateStore.listLaunchAliases(enabledOnly: true)
+
+            // Snapshot existing file bytes & permissions inside the lock for exact rollback if DB commit fails.
+            let preStatus = UnsafeDarwinBridge.inspectPath(fileURL.path)
+            let preExistingBytes: Data?
+            let preExistingPermissions: UInt16
+            if preStatus.exists && !preStatus.isSymlink {
+                preExistingBytes = try Self.readOptionalBytes(at: fileURL)
+                preExistingPermissions = preStatus.permissions ?? 0o600
+            } else {
+                preExistingBytes = nil
+                preExistingPermissions = 0o600
+            }
+
+            let writeResult = try await self.writeManagedShellScriptUnlocked(
+                entries: proposedEntries,
+                launchAliases: launchAliases,
+                includeBrewShellenv: includeBrewShellenv,
+                includeVfoxActivate: includeVfoxActivate,
+                brewPrefixPath: brewPrefixPath,
+                now: now,
+                publishEvent: false
+            )
+
+            do throws(RackError) {
+                try onBeforeStateCommitForTesting?()
+                if let deleteID {
+                    try stateStore.deleteShellEntry(id: deleteID)
+                }
+                if let entryToUpsert {
+                    try stateStore.upsertShellEntry(entryToUpsert)
+                }
+            } catch {
+                if let preExistingBytes {
+                    try? UnsafeDarwinBridge.createSecureFileAtomically(
+                        atPath: fileURL.path,
+                        permissions: preExistingPermissions,
+                        contents: preExistingBytes
+                    )
+                } else {
+                    try? FileManager.default.removeItem(at: fileURL)
+                }
+                throw error
+            }
+
+            await self.eventBus?.publish(.shellConfigChanged(timestamp: now))
+            return writeResult
+        }
+    }
+
     private func writeManagedShellScriptUnlocked(
         entries: [ShellEntry],
         launchAliases: [LaunchAlias],
         includeBrewShellenv: Bool,
         includeVfoxActivate: Bool,
         brewPrefixPath: String?,
-        now: Date
+        now: Date,
+        publishEvent: Bool = true
     ) async throws(RackError) -> ShellConfigWriteResult {
         let rendered = try renderManagedShellScript(
             entries: entries,
@@ -1008,7 +1110,9 @@ public struct ShellConfigStore: Sendable {
             contents: Data(rendered.utf8)
         )
 
-        await eventBus?.publish(.shellConfigChanged(timestamp: now))
+        if publishEvent {
+            await eventBus?.publish(.shellConfigChanged(timestamp: now))
+        }
 
         let diff = UnifiedDiffBuilder.makeUnifiedDiff(
             oldText: previousContent,
@@ -1082,10 +1186,12 @@ public struct ShellConfigStore: Sendable {
     @discardableResult
     public func injectManagedFenceIntoZshrc(
         allowSymlinkTargetWrite: Bool = false,
+        expectedSymlinkTarget: String? = nil,
         now: Date = Date()
     ) async throws(RackError) -> ShellConfigWriteResult {
         try await mutateTargetZshrc(
             allowSymlinkTargetWrite: allowSymlinkTargetWrite,
+            expectedSymlinkTarget: expectedSymlinkTarget,
             now: now,
             onAfterSyntaxCheckForTesting: nil,
             transform: Self.applyManagedFence(to:)
@@ -1097,10 +1203,12 @@ public struct ShellConfigStore: Sendable {
     @discardableResult
     public func removeManagedFenceFromZshrc(
         allowSymlinkTargetWrite: Bool = false,
+        expectedSymlinkTarget: String? = nil,
         now: Date = Date()
     ) async throws(RackError) -> ShellConfigWriteResult {
         try await mutateTargetZshrc(
             allowSymlinkTargetWrite: allowSymlinkTargetWrite,
+            expectedSymlinkTarget: expectedSymlinkTarget,
             now: now,
             onAfterSyntaxCheckForTesting: nil,
             transform: Self.removeManagedFence(from:)
@@ -1166,28 +1274,20 @@ public struct ShellConfigStore: Sendable {
 
     internal func mutateTargetZshrc(
         allowSymlinkTargetWrite: Bool,
+        expectedSymlinkTarget: String? = nil,
         now: Date,
         onAfterSyntaxCheckForTesting: (@Sendable () -> Void)?,
         transform: @Sendable (String) throws(RackError) -> String
     ) async throws(RackError) -> ShellConfigWriteResult {
         let configuredURL = paths.targetZshrcURL
-        let status = UnsafeDarwinBridge.inspectPath(configuredURL.path)
 
-        let writeURL: URL
-        if status.exists && status.isSymlink {
-            let destination =
-                (try? UnsafeDarwinBridge.readSymlinkDestination(atPath: configuredURL.path)) ?? "<unknown>"
-            guard allowSymlinkTargetWrite else {
-                throw .configSymlinkDetected(path: configuredURL.path, target: destination)
-            }
-            // Write to the resolved symlink target so the user's dotfiles symlink stays intact.
-            writeURL = configuredURL.resolvingSymlinksInPath().standardizedFileURL
-        } else {
-            writeURL = configuredURL
-        }
-
-        return try await Self.pathSerializers.withLock(for: writeURL) {
+        return try await Self.pathSerializers.withLock(for: configuredURL) {
             () async throws(RackError) -> ShellConfigWriteResult in
+            let writeURL = try Self.resolveAuthorizedConfigWriteURL(
+                configuredURL: configuredURL,
+                allowSymlinkTargetWrite: allowSymlinkTargetWrite,
+                expectedSymlinkTarget: expectedSymlinkTarget
+            )
             let targetExists = FileManager.default.fileExists(atPath: writeURL.path)
             let originalData: Data?
             let previousContent: String
@@ -1228,7 +1328,17 @@ public struct ShellConfigStore: Sendable {
 
             onAfterSyntaxCheckForTesting?()
 
-            // Re-verify live target bytes match the validated snapshot before backup & commit.
+            // Re-verify symlink target and live bytes match the validated snapshot before backup & commit.
+            let liveWriteURL = try Self.resolveAuthorizedConfigWriteURL(
+                configuredURL: configuredURL,
+                allowSymlinkTargetWrite: allowSymlinkTargetWrite,
+                expectedSymlinkTarget: expectedSymlinkTarget
+            )
+            guard liveWriteURL == writeURL else {
+                let currentDestination =
+                    (try? UnsafeDarwinBridge.readSymlinkDestination(atPath: configuredURL.path)) ?? liveWriteURL.path
+                throw .configSymlinkDetected(path: configuredURL.path, target: currentDestination)
+            }
             let liveData = try Self.readOptionalBytes(at: writeURL)
             guard liveData == originalData else {
                 throw .ioError(
@@ -1268,6 +1378,31 @@ public struct ShellConfigStore: Sendable {
                 changed: true
             )
         }
+    }
+
+    internal static func resolveAuthorizedConfigWriteURL(
+        configuredURL: URL,
+        allowSymlinkTargetWrite: Bool,
+        expectedSymlinkTarget: String?
+    ) throws(RackError) -> URL {
+        let status = UnsafeDarwinBridge.inspectPath(configuredURL.path)
+        guard status.exists && status.isSymlink else {
+            return configuredURL
+        }
+        let destination =
+            (try? UnsafeDarwinBridge.readSymlinkDestination(atPath: configuredURL.path)) ?? "<unknown>"
+        guard allowSymlinkTargetWrite else {
+            throw .configSymlinkDetected(path: configuredURL.path, target: destination)
+        }
+        let resolvedURL = configuredURL.resolvingSymlinksInPath().standardizedFileURL
+        if let expectedSymlinkTarget {
+            let expectedCanonical = URL(fileURLWithPath: expectedSymlinkTarget)
+                .resolvingSymlinksInPath().standardizedFileURL.path
+            if destination != expectedSymlinkTarget && resolvedURL.path != expectedCanonical {
+                throw .configSymlinkDetected(path: configuredURL.path, target: destination)
+            }
+        }
+        return resolvedURL
     }
 
     private func validateZshSyntax(of script: String, inDirectory directoryURL: URL) async throws(RackError) {

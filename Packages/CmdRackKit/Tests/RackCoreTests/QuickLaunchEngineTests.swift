@@ -779,5 +779,40 @@ struct QuickLaunchEngineTests {
         #expect(await engine.hasPendingShellSync == false)
         let shellAfterFlush = try String(contentsOf: paths.managedShellFileURL, encoding: .utf8)
         #expect(!shellAfterFlush.contains("function ce "))
+
+        // 4. Explicit `retryPendingShellSync()` clears `hasPendingShellSync` only when write succeeds.
+        await toggleRunner.setShouldFail(true)
+        do {
+            _ = try await engine.createManualAlias(
+                alias: "cot",
+                targetPath: cotURL.path,
+                syncTerminalFunc: true,
+                syncShellConfig: true
+            )
+            Issue.record("Expected transient shell sync failure on createManualAlias.")
+        } catch .commandFailed {
+            // Expected.
+        }
+        #expect(await engine.hasPendingShellSync == true)
+
+        do {
+            _ = try await engine.retryPendingShellSync()
+            Issue.record("Expected retryPendingShellSync to fail while runner is failing.")
+        } catch .commandFailed {
+            // Expected.
+        }
+        #expect(await engine.hasPendingShellSync == true)
+
+        await toggleRunner.setShouldFail(false)
+        let synced = try await engine.retryPendingShellSync()
+        #expect(synced == true)
+        #expect(await engine.hasPendingShellSync == false)
+        let shellAfterRetry = try String(contentsOf: paths.managedShellFileURL, encoding: .utf8)
+        #expect(shellAfterRetry.contains("function cot "))
+
+        // 5. Engine without ShellConfigStore returns false and clears pending flag cleanly.
+        let headlessEngine = QuickLaunchEngine(paths: paths, stateStore: stateStore, catalogStore: catalogStore)
+        #expect(try await headlessEngine.retryPendingShellSync() == false)
+        #expect(await headlessEngine.hasPendingShellSync == false)
     }
 }
