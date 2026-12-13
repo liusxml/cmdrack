@@ -78,10 +78,29 @@ final class AIMCPStore {
     private(set) var lastClaudeBackupURL: URL?
 
     // MCP Audit Log
-    private(set) var auditLogEntries: [MCPLogEntry] = []
+    private(set) var auditLogEntries: [MCPLogEntry] = [] {
+        didSet {
+            recomputeFilteredAuditLogEntries()
+        }
+    }
+    private(set) var filteredAuditLogEntries: [MCPLogEntry] = []
+    private(set) var redactedAuditSummariesByKey: [String: String] = [:]
     private(set) var auditLogErrorMessage: String?
-    var auditToolFilter = "all"
-    var auditStatusFilter: MCPAuditStatusFilter = .all
+    var auditToolFilter = "all" {
+        didSet {
+            guard auditToolFilter != oldValue else { return }
+            recomputeFilteredAuditLogEntries()
+        }
+    }
+    var auditStatusFilter: MCPAuditStatusFilter = .all {
+        didSet {
+            guard auditStatusFilter != oldValue else { return }
+            recomputeFilteredAuditLogEntries()
+        }
+    }
+
+    // Cached Static Tool Docs
+    let mcpToolDocs: [MCPToolDocSpec] = AIMCPStore.makeToolDocs()
 
     // General UI State
     private(set) var isLoading = false
@@ -93,6 +112,8 @@ final class AIMCPStore {
 
     @ObservationIgnored private weak var appState: AppState?
     @ObservationIgnored private let eventSubscription = AuxEventBusSubscription()
+    @ObservationIgnored private var hasStarted = false
+    @ObservationIgnored private var needsRefresh = false
 
     // MARK: - Computed Properties
 
@@ -145,8 +166,19 @@ final class AIMCPStore {
         appState?.paths.mcpLogFileURL.path ?? "~/Library/Logs/CmdRack/mcp.jsonl"
     }
 
-    var filteredAuditLogEntries: [MCPLogEntry] {
-        auditLogEntries.filter { entry in
+    static func auditEntryCacheKey(for entry: MCPLogEntry) -> String {
+        "\(entry.correlationID.uuidString.lowercased())|\(entry.timestamp.timeIntervalSince1970)|\(entry.tool)|\(entry.durationMS)|\(entry.ok)"
+    }
+
+    func redactedSummary(for entry: MCPLogEntry) -> String {
+        if let cached = redactedAuditSummariesByKey[Self.auditEntryCacheKey(for: entry)] {
+            return cached
+        }
+        return CredentialRedactor.redact(entry.summary)
+    }
+
+    private func recomputeFilteredAuditLogEntries() {
+        filteredAuditLogEntries = auditLogEntries.filter { entry in
             if auditToolFilter != "all" && entry.tool != auditToolFilter {
                 return false
             }
@@ -172,7 +204,7 @@ final class AIMCPStore {
         return false
     }
 
-    var mcpToolDocs: [MCPToolDocSpec] {
+    private static func makeToolDocs() -> [MCPToolDocSpec] {
         [
             MCPToolDocSpec(
                 id: "rack_inspect_env",
@@ -256,19 +288,75 @@ final class AIMCPStore {
 
     // MARK: - Lifecycle & Event Bus
 
-    func bind(to appState: AppState) async {
-        let needsBind = self.appState !== appState
+    func activate(with appState: AppState) async {
+        let needsBind = self.appState !== appState || !eventSubscription.isActive
         self.appState = appState
         eventSubscription.ensureStarted(on: appState.eventBus, force: needsBind) { [weak self] event in
             guard let self else { return }
             switch event {
             case .diagnosticsUpdated, .brewInventoryChanged, .vfoxInventoryChanged, .shellConfigChanged:
-                await self.refresh()
+                if self.appState?.selectedSection == .aiMCP {
+                    await self.refresh()
+                } else {
+                    self.needsRefresh = true
+                }
             default:
                 break
             }
         }
+        // Always revalidate disk-backed MCP logs and AI client config files on activation
+        // (external MCP clients can append to mcp.jsonl or edit configs without a GUI event)
+        // while preserving retained filter selections.
+        needsRefresh = false
         await refresh()
+        if !Task.isCancelled {
+            hasStarted = true
+        } else {
+            needsRefresh = true
+        }
+    }
+
+    func bind(to appState: AppState) async {
+        await activate(with: appState)
+    }
+
+    func markDirty() {
+        needsRefresh = true
+    }
+
+    func resetForCleanup(rebindTo appState: AppState) {
+        stopListening()
+        self.appState = appState
+        hasStarted = false
+        needsRefresh = true
+        cliSymlinkStatus = nil
+        auditReport = AIClientAuditReport(entries: [], brewMCPOverlaps: [])
+        clientSnippets = [:]
+        skillMarkdown = ""
+        lastExportedSkillURL = nil
+        pendingClaudeSheet = nil
+        allowClaudeSymlinkTargetWrite = false
+        lastClaudeBackupURL = nil
+        auditLogEntries = []
+        redactedAuditSummariesByKey = [:]
+        auditLogErrorMessage = nil
+        auditToolFilter = "all"
+        auditStatusFilter = .all
+        statusBannerMessage = nil
+        errorBannerMessage = nil
+        eventSubscription.start(on: appState.eventBus) { [weak self] event in
+            guard let self else { return }
+            switch event {
+            case .diagnosticsUpdated, .brewInventoryChanged, .vfoxInventoryChanged, .shellConfigChanged:
+                if self.appState?.selectedSection == .aiMCP {
+                    await self.refresh()
+                } else {
+                    self.needsRefresh = true
+                }
+            default:
+                break
+            }
+        }
     }
 
     func stopListening() {
@@ -308,6 +396,10 @@ final class AIMCPStore {
         }
 
         skillMarkdown = adapter.exportSkillMarkdown(cliCommand: effectiveSkillCLICommand)
+        let needsAttention =
+            (!isInstallLocationSupported && !usesIsolatedTestBundleFallback)
+            || !auditReport.brewMCPOverlaps.isEmpty
+        appState.updateSidebarBadges(hasMCPAttention: needsAttention)
         refreshAuditLogOnly()
     }
 
@@ -315,7 +407,14 @@ final class AIMCPStore {
         guard let appState else { return }
         do {
             let entries = try appState.diagnosticsLogger.readMCPAuditEntries(limit: 200)
-            auditLogEntries = entries.reversed()
+            let reversedEntries = Array(entries.reversed())
+            var redactedMap: [String: String] = [:]
+            redactedMap.reserveCapacity(reversedEntries.count)
+            for entry in reversedEntries {
+                redactedMap[Self.auditEntryCacheKey(for: entry)] = CredentialRedactor.redact(entry.summary)
+            }
+            redactedAuditSummariesByKey = redactedMap
+            auditLogEntries = reversedEntries
             auditLogErrorMessage = nil
         } catch {
             auditLogErrorMessage = error.localizedDescription()

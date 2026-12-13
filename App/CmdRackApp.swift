@@ -171,6 +171,8 @@ struct CmdRackApp: App {
                 }
         }
         .defaultSize(width: 1160, height: 760)
+        .defaultLaunchBehavior(.presented)
+        .restorationBehavior(appState.isUITestMode ? .disabled : .automatic)
         .commands {
             CommandMenu(String(localized: "menu.navigate", defaultValue: "Navigate")) {
                 ForEach(Array(SidebarSection.allCases.enumerated()), id: \.element.id) { index, section in

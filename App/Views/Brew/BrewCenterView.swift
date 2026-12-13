@@ -6,7 +6,7 @@ struct BrewCenterView: View {
     @Environment(\.openSettings) private var openSettings
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
-    @State private var store = BrewStore()
+    @Bindable var store: BrewStore
     @State private var isGuardrailEscapeExpanded = false
     @FocusState private var isSearchFieldFocused: Bool
 
@@ -17,17 +17,15 @@ struct BrewCenterView: View {
             mainSplitWorkspace
         }
         .task {
-            await store.start(with: appState)
+            await store.activate(with: appState)
         }
-        .onDisappear {
-            store.stop()
-        }
-        .onChange(of: appState.searchFocusTrigger) { _, _ in
-            isSearchFieldFocused = true
-        }
-        .onChange(of: appState.refreshTrigger) { _, _ in
-            Task { await store.refreshAll() }
-        }
+        .rackSectionTriggers(
+            appState: appState,
+            section: .brew,
+            onRefresh: { await store.refreshAll() },
+            onSearchFocus: { isSearchFieldFocused = true },
+            onForegroundRefresh: { await store.refreshAll() }
+        )
         .onChange(of: store.activeGuardrailClassification) { _, _ in
             isGuardrailEscapeExpanded = false
         }
@@ -376,7 +374,7 @@ struct BrewCenterView: View {
                     }
 
                     if !item.record.desc.isEmpty {
-                        Text(CredentialRedactor.sanitizeUntrustedText(item.record.desc, maxLength: 140))
+                        Text(store.sanitizedDescription(for: item))
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .lineLimit(2)
@@ -1099,8 +1097,7 @@ struct BrewCenterView: View {
     // MARK: - Navigation Helper
 
     private func jumpToVfox(plugin: String) {
-        VfoxStore.pendingPluginSelection = plugin
-        appState.selectedSection = .vfox
+        appState.navigate(to: .vfox(selectPlugin: plugin))
     }
 
     private static func validatedHTTPURL(from raw: String) -> URL? {
@@ -1678,7 +1675,8 @@ private struct BrewFilterChipStyle: ViewModifier {
 }
 
 #Preview {
-    BrewCenterView()
-        .environment(AppState.preview())
+    let previewState = AppState.preview()
+    BrewCenterView(store: previewState.workspaceStores.brew)
+        .environment(previewState)
         .frame(width: 960, height: 700)
 }

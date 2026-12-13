@@ -125,12 +125,50 @@ struct ActivePlanExecutionStatus: Sendable, Equatable {
 @Observable
 @MainActor
 final class AppState {
+    // MARK: - Shell UI Persistence Keys
+
+    private enum ShellPersistenceKey {
+        static let selectedSection = "cmdrack.ui.selectedSection"
+        static let brewInspectorPresented = "cmdrack.ui.brewInspectorPresented"
+        static let terminalDrawerHeight = "cmdrack.ui.terminalDrawerHeight"
+    }
+
+    static let defaultTerminalDrawerHeight: Double = 250
+    static let minTerminalDrawerHeight: Double = 180
+    static let maxTerminalDrawerHeight: Double = 420
+
     // MARK: - Global Shell State
 
     let isUITestMode: Bool
     let isPreviewMode: Bool
 
-    var selectedSection: SidebarSection = .overview
+    var selectedSection: SidebarSection = .overview {
+        didSet {
+            guard selectedSection != oldValue else { return }
+            persistShellUIStateIfAllowed(key: ShellPersistenceKey.selectedSection, value: selectedSection.rawValue)
+        }
+    }
+    var isBrewInspectorPresented = true {
+        didSet {
+            guard isBrewInspectorPresented != oldValue else { return }
+            persistShellUIStateIfAllowed(
+                key: ShellPersistenceKey.brewInspectorPresented,
+                value: isBrewInspectorPresented
+            )
+        }
+    }
+    var terminalDrawerHeight: Double = AppState.defaultTerminalDrawerHeight {
+        didSet {
+            let clamped = min(max(terminalDrawerHeight, Self.minTerminalDrawerHeight), Self.maxTerminalDrawerHeight)
+            if clamped != terminalDrawerHeight {
+                terminalDrawerHeight = clamped
+                return
+            }
+            guard terminalDrawerHeight != oldValue else { return }
+            persistShellUIStateIfAllowed(key: ShellPersistenceKey.terminalDrawerHeight, value: terminalDrawerHeight)
+        }
+    }
+
     var viewMode: UIViewMode = .recommended
     var isQuickLaunchEnabled = true
     var isOnline = true
@@ -148,6 +186,11 @@ final class AppState {
     private(set) var refreshTrigger = 0
     private(set) var foregroundRefreshToken = 0
     private(set) var lastExternalChangeTimestamp: Date?
+    private(set) var sidebarBadges = SidebarBadgesSnapshot()
+
+    // MARK: - Hoisted Per-Module Workspace Stores
+
+    let workspaceStores = WorkspaceStores()
 
     // MARK: - Shared RackCore Service Container
 
@@ -180,6 +223,7 @@ final class AppState {
     // MARK: - Lifecycle Tracking
 
     @ObservationIgnored private var hasStarted = false
+    @ObservationIgnored private var isRestoringShellState = false
     @ObservationIgnored private var eventBusTask: Task<Void, Never>?
     @ObservationIgnored private var caskSyncTask: Task<Void, Never>?
     @ObservationIgnored private var activeWorkflowTask: Task<Void, Never>?
@@ -249,6 +293,7 @@ final class AppState {
         self.quickLauncherController = container.quickLauncherController
         self.onboardingCoordinator = container.onboardingCoordinator
 
+        workspaceStores.attach(to: self)
         wireCoordinatorCallbacks()
 
         if uiTestMode || isPreviewMode {
@@ -256,6 +301,8 @@ final class AppState {
         }
 
         loadPersistedPreferences()
+        loadPersistedShellUIState()
+        refreshSidebarBadges()
         monitoredModificationDates = captureMonitoredModificationDates()
     }
 
@@ -272,6 +319,7 @@ final class AppState {
         hasStarted = true
 
         startEventListeners()
+        refreshSidebarBadges()
 
         if !isPreviewMode {
             quickLauncherController.startMonitoringHotkey(enabled: isQuickLaunchEnabled)
@@ -350,6 +398,101 @@ final class AppState {
         if isTerminalDrawerExpanded {
             terminalRunner.focusTerminal()
         }
+    }
+
+    func toggleBrewInspector() {
+        isBrewInspectorPresented.toggle()
+        workspaceStores.brew.isInspectorPresented = isBrewInspectorPresented
+    }
+
+    /// Routes cross-module jumps through a single typed entry point so destination filters,
+    /// queries, and selection focus survive module switches.
+    func navigate(to intent: AppNavigationIntent) {
+        switch intent {
+        case .overview:
+            selectedSection = .overview
+        case let .brew(filter, query, selectToken):
+            workspaceStores.brew.applyNavigationIntent(
+                filter: filter,
+                query: query,
+                selectToken: selectToken
+            )
+            selectedSection = .brew
+        case let .vfox(selectPlugin):
+            workspaceStores.vfox.applyNavigationSelection(selectPlugin)
+            selectedSection = .vfox
+        case let .quickLaunch(filter):
+            if let filter {
+                workspaceStores.quickLaunch.originFilter = filter
+            }
+            selectedSection = .quickLaunch
+        case let .terminal(focusSection):
+            workspaceStores.terminal.requestedFocusSection = focusSection
+            selectedSection = .terminal
+        case .aiMCP:
+            selectedSection = .aiMCP
+        }
+    }
+
+    /// Refreshes lightweight sidebar badge counts from local SQLite snapshots without
+    /// launching external subprocesses.
+    func refreshSidebarBadges() {
+        var next = sidebarBadges
+
+        if let installed = try? catalogStore.listInstalledInventory() {
+            next.outdatedBrewCount = installed.filter(\.outdated).count
+        }
+
+        let decoder = ActionPlan.makeJSONDecoder()
+        var cachedDiagnosticWarning = false
+        if let vulnsSnap = try? catalogStore.diagnosticSnapshot(for: .brewVulns),
+            let report = try? decoder.decode(BrewVulnsReport.self, from: Data(vulnsSnap.payloadJSON.utf8)),
+            !report.complete || report.highSeverityFixableCount > 0
+        {
+            cachedDiagnosticWarning = true
+        }
+        if !cachedDiagnosticWarning,
+            let brewDocSnap = try? catalogStore.diagnosticSnapshot(for: .brewDoctor),
+            let report = try? decoder.decode(BrewDoctorReport.self, from: Data(brewDocSnap.payloadJSON.utf8)),
+            !report.ok
+        {
+            cachedDiagnosticWarning = true
+        }
+        if !cachedDiagnosticWarning,
+            let vfoxDocSnap = try? catalogStore.diagnosticSnapshot(for: .vfoxDoctor),
+            let report = try? decoder.decode(VfoxDoctorReport.self, from: Data(vfoxDocSnap.payloadJSON.utf8)),
+            !report.ok
+        {
+            cachedDiagnosticWarning = true
+        }
+        if !isOnline {
+            cachedDiagnosticWarning = true
+        }
+        next.hasOverviewWarning = cachedDiagnosticWarning || workspaceStores.loadedOverviewHasWarning
+
+        sidebarBadges = next
+    }
+
+    func updateSidebarBadges(
+        outdatedBrewCount: Int? = nil,
+        hasOverviewWarning: Bool? = nil,
+        hasPendingShellSync: Bool? = nil,
+        hasMCPAttention: Bool? = nil
+    ) {
+        var next = sidebarBadges
+        if let outdatedBrewCount {
+            next.outdatedBrewCount = outdatedBrewCount
+        }
+        if let hasOverviewWarning {
+            next.hasOverviewWarning = hasOverviewWarning
+        }
+        if let hasPendingShellSync {
+            next.hasPendingShellSync = hasPendingShellSync
+        }
+        if let hasMCPAttention {
+            next.hasMCPAttention = hasMCPAttention
+        }
+        sidebarBadges = next
     }
 
     func cancelActiveTask() async {
@@ -615,6 +758,8 @@ final class AppState {
         }
 
         lastExternalChangeTimestamp = Date()
+        workspaceStores.markInactiveStoresDirty(activeSection: selectedSection)
+        refreshSidebarBadges()
         foregroundRefreshToken &+= 1
         diagnosticsLogger.info("Detected \(changedPaths.count) external config/inventory path change(s) on activation.")
 
@@ -656,6 +801,7 @@ final class AppState {
         defer { isCleaningManagedData = false }
 
         stopListeners()
+        workspaceStores.stopAll()
         quickLauncherController.hide()
 
         let shellStore = shellConfigStore
@@ -698,6 +844,8 @@ final class AppState {
         wireCoordinatorCallbacks()
         loadPersistedPreferences()
         startEventListeners()
+        await workspaceStores.resetAndRebind(to: self)
+        refreshSidebarBadges()
         if !isPreviewMode {
             quickLauncherController.startMonitoringHotkey(enabled: isQuickLaunchEnabled)
         }
@@ -929,6 +1077,39 @@ final class AppState {
         isQuickLaunchEnabled = (try? stateStore.isQuickLaunchEnabled()) ?? true
     }
 
+    private func loadPersistedShellUIState() {
+        guard !isUITestMode, !isPreviewMode else { return }
+
+        isRestoringShellState = true
+        defer { isRestoringShellState = false }
+
+        let defaults = UserDefaults.standard
+        if let rawSection = defaults.string(forKey: ShellPersistenceKey.selectedSection),
+            let restoredSection = SidebarSection(rawValue: rawSection)
+        {
+            selectedSection = restoredSection
+        }
+
+        if defaults.object(forKey: ShellPersistenceKey.brewInspectorPresented) != nil {
+            isBrewInspectorPresented = defaults.bool(forKey: ShellPersistenceKey.brewInspectorPresented)
+        }
+
+        if defaults.object(forKey: ShellPersistenceKey.terminalDrawerHeight) != nil {
+            let storedHeight = defaults.double(forKey: ShellPersistenceKey.terminalDrawerHeight)
+            if storedHeight > 0 {
+                terminalDrawerHeight = min(
+                    max(storedHeight, Self.minTerminalDrawerHeight),
+                    Self.maxTerminalDrawerHeight
+                )
+            }
+        }
+    }
+
+    private func persistShellUIStateIfAllowed(key: String, value: Any) {
+        guard !isUITestMode, !isPreviewMode, !isRestoringShellState else { return }
+        UserDefaults.standard.set(value, forKey: key)
+    }
+
     private func startEventListeners() {
         stopListeners()
 
@@ -951,9 +1132,11 @@ final class AppState {
             }
         case let .networkStatusChanged(online, _):
             isOnline = online
+            refreshSidebarBadges()
         case let .preferencesChanged(mode, _):
             viewMode = mode
         case let .caskInventoryChanged(payload):
+            refreshSidebarBadges()
             let previousSync = caskSyncTask
             let engine = quickLaunchEngine
             caskSyncTask = Task { @MainActor [weak self] in
@@ -964,7 +1147,9 @@ final class AppState {
                 await self.quickLauncherController.refreshIndex(rescanApplications: false)
             }
         case .brewInventoryChanged, .vfoxInventoryChanged, .catalogUpdated,
-            .diagnosticsUpdated, .proxyConfigChanged, .shellConfigChanged:
+            .diagnosticsUpdated, .shellConfigChanged:
+            refreshSidebarBadges()
+        case .proxyConfigChanged:
             break
         }
     }
@@ -972,19 +1157,38 @@ final class AppState {
     // MARK: - Foreground mtime Snapshot Helpers
 
     private func captureMonitoredModificationDates() -> [String: Date] {
+        let vfoxHomeCacheURL = paths.vfoxPluginsDirURL
+            .deletingLastPathComponent()
+            .appendingPathComponent("cache", isDirectory: true)
+        let vfoxDefaultCacheURL = paths.vfoxConfigRootDirURL.appendingPathComponent("cache", isDirectory: true)
+        let vfoxLegacyCacheURL = paths.vfoxLegacyPluginsDirURL
+            .deletingLastPathComponent()
+            .appendingPathComponent("cache", isDirectory: true)
+        let vfoxDefaultSDKsURL = paths.vfoxSDKsDirURL(configuredSDKPath: nil)
+
         let monitoredURLs: [URL] = [
             paths.homebrewCellarURL,
             paths.homebrewCaskroomURL,
             paths.authoritativeBrewEnvURL,
+            paths.vfoxConfigRootDirURL,
             paths.vfoxConfigFileURL,
+            paths.vfoxConfigRootDirURL.appendingPathComponent(".tool-versions", isDirectory: false),
+            paths.homeDirectoryURL.appendingPathComponent(".tool-versions", isDirectory: false),
             paths.vfoxPluginsDirURL,
+            paths.vfoxLegacyPluginsDirURL,
+            vfoxHomeCacheURL,
+            vfoxDefaultCacheURL,
+            vfoxLegacyCacheURL,
+            vfoxDefaultSDKsURL,
             paths.targetZshrcURL,
+            paths.mcpLogFileURL,
+            paths.claudeDesktopConfigURL,
             paths.defaultApplicationsDirectoryURL,
             paths.homeDirectoryURL.appendingPathComponent("Applications", isDirectory: true),
         ]
 
         var result: [String: Date] = [:]
-        result.reserveCapacity(monitoredURLs.count + 64)
+        result.reserveCapacity(monitoredURLs.count + 96)
         for url in monitoredURLs {
             if let values = try? url.resourceValues(forKeys: [.contentModificationDateKey]),
                 let modified = values.contentModificationDate
@@ -993,10 +1197,26 @@ final class AppState {
             }
         }
 
-        // Also capture immediate subdirectories under Cellar and Caskroom so external upgrades
-        // of existing formulae/casks (which mutate `Cellar/<formula>` without touching `Cellar`)
-        // trigger an automatic inventory refresh on foreground activation.
-        for nestedRoot in [paths.homebrewCellarURL, paths.homebrewCaskroomURL] {
+        // Also capture immediate subdirectories under Homebrew Cellar/Caskroom and vfox SDK/cache
+        // roots so external installs or upgrades of existing formulae/casks/SDK plugins (which
+        // mutate `<root>/<name>` without touching `<root>`) trigger an automatic refresh on activation.
+        var nestedRoots: [URL] = []
+        var seenNestedPaths: Set<String> = []
+        for candidate in [
+            paths.homebrewCellarURL,
+            paths.homebrewCaskroomURL,
+            vfoxHomeCacheURL,
+            vfoxDefaultCacheURL,
+            vfoxLegacyCacheURL,
+            vfoxDefaultSDKsURL,
+        ] {
+            let standardizedPath = candidate.standardizedFileURL.path
+            if seenNestedPaths.insert(standardizedPath).inserted {
+                nestedRoots.append(candidate)
+            }
+        }
+
+        for nestedRoot in nestedRoots {
             guard
                 let children = try? FileManager.default.contentsOfDirectory(
                     at: nestedRoot,

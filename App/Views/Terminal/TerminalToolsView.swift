@@ -5,8 +5,9 @@ import SwiftUI
 struct TerminalToolsView: View {
     @Environment(AppState.self) private var appState
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    @State private var store = TerminalStore()
+    @Bindable var store: TerminalStore
     @FocusState private var focusedField: EditorFocusField?
 
     private enum EditorFocusField: Hashable {
@@ -72,31 +73,37 @@ struct TerminalToolsView: View {
                     )
                 )
             } else {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 18) {
-                        startupChainDiagnosticCard
-                        configPreviewCard
-                        envAndAliasEditorCard
-                        modernPresetsCard
+                ScrollViewReader { scrollProxy in
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 18) {
+                            startupChainDiagnosticCard
+                                .id(TerminalFocusSection.startupChain)
+                            configPreviewCard
+                            envAndAliasEditorCard
+                            modernPresetsCard
+                                .id(TerminalFocusSection.presets)
+                        }
+                        .padding(20)
                     }
-                    .padding(20)
+                    .onAppear {
+                        consumeRequestedFocusSection(using: scrollProxy)
+                    }
+                    .onChange(of: store.requestedFocusSection) { _, _ in
+                        consumeRequestedFocusSection(using: scrollProxy)
+                    }
                 }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .task {
-            await store.bind(to: appState)
+            await store.activate(with: appState)
         }
-        .onDisappear {
-            store.stopListening()
-        }
-        .onChange(of: appState.refreshTrigger) { _, _ in
-            guard appState.selectedSection == .terminal else { return }
-            Task { await store.refresh() }
-        }
-        .onChange(of: appState.foregroundRefreshToken) { _, _ in
-            Task { await store.refresh() }
-        }
+        .rackSectionTriggers(
+            appState: appState,
+            section: .terminal,
+            onRefresh: { await store.refresh() },
+            onForegroundRefresh: { await store.refresh() }
+        )
         .sheet(item: $store.pendingFenceConfirmation) { pending in
             ZshrcFenceDiffSheet(store: store, pending: pending)
         }
@@ -106,6 +113,26 @@ struct TerminalToolsView: View {
     }
 
     // MARK: - Header Control Chrome (Liquid Glass on Chrome Only)
+
+    private func consumeRequestedFocusSection(using scrollProxy: ScrollViewProxy) {
+        guard let target = store.requestedFocusSection else { return }
+        store.requestedFocusSection = nil
+        if reduceMotion {
+            scrollProxy.scrollTo(target, anchor: .top)
+        } else {
+            withAnimation(.easeInOut(duration: 0.2)) {
+                scrollProxy.scrollTo(target, anchor: .top)
+            }
+        }
+        switch target {
+        case .environmentVariables:
+            focusedField = .envName
+        case .aliases:
+            focusedField = .aliasName
+        case .startupChain, .presets:
+            break
+        }
+    }
 
     private var headerChrome: some View {
         HStack(alignment: .center, spacing: 14) {
@@ -657,11 +684,13 @@ struct TerminalToolsView: View {
 
             // Environment Variables Subsection
             envVariablesSubsection
+                .id(TerminalFocusSection.environmentVariables)
 
             Divider()
 
             // Aliases Subsection
             aliasesSubsection
+                .id(TerminalFocusSection.aliases)
         }
         .auxSectionCard()
     }
@@ -1511,7 +1540,8 @@ private struct PresetInstallPlanSheet: View {
 }
 
 #Preview {
-    TerminalToolsView()
-        .environment(AppState.preview())
+    let previewState = AppState.preview()
+    TerminalToolsView(store: previewState.workspaceStores.terminal)
+        .environment(previewState)
         .frame(width: 980, height: 760)
 }

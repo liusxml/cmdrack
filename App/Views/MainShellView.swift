@@ -151,17 +151,17 @@ struct MainShellView: View {
     private func sectionView(for section: SidebarSection) -> some View {
         switch section {
         case .overview:
-            OverviewView()
+            OverviewView(store: appState.workspaceStores.overview)
         case .brew:
-            BrewCenterView()
+            BrewCenterView(store: appState.workspaceStores.brew)
         case .vfox:
-            VfoxCenterView()
+            VfoxCenterView(store: appState.workspaceStores.vfox)
         case .quickLaunch:
-            QuickLaunchView()
+            QuickLaunchView(store: appState.workspaceStores.quickLaunch)
         case .terminal:
-            TerminalToolsView()
+            TerminalToolsView(store: appState.workspaceStores.terminal)
         case .aiMCP:
-            AIMCPView()
+            AIMCPView(store: appState.workspaceStores.aiMCP)
         }
     }
 

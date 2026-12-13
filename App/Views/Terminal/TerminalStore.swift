@@ -138,8 +138,13 @@ final class TerminalStore {
     private(set) var scanResult: ZshStartupChainScanResult?
     private(set) var managedShellPreview = ""
     private(set) var managedShellExistsOnDisk = false
-    private(set) var managedShellHasPendingChanges = false
+    private(set) var managedShellHasPendingChanges = false {
+        didSet {
+            appState?.updateSidebarBadges(hasPendingShellSync: managedShellHasPendingChanges)
+        }
+    }
     var selectedPreviewTab: TerminalPreviewTab = .zshrc
+    var requestedFocusSection: TerminalFocusSection?
 
     // MARK: - Presets & Installed State
 
@@ -153,7 +158,14 @@ final class TerminalStore {
 
     // MARK: - Managed Entries (Env / Alias / Preset Init)
 
-    private(set) var shellEntries: [ShellEntry] = []
+    private(set) var shellEntries: [ShellEntry] = [] {
+        didSet {
+            recomputeDerivedShellEntries()
+        }
+    }
+    private(set) var envEntries: [ShellEntry] = []
+    private(set) var aliasEntries: [ShellEntry] = []
+    private(set) var presetInitEntriesByPresetID: [String: ShellEntry] = [:]
 
     // Inline Env Editor Draft
     private(set) var editingEnvEntryID: String?
@@ -204,25 +216,33 @@ final class TerminalStore {
     @ObservationIgnored private let eventSubscription = AuxEventBusSubscription()
     @ObservationIgnored private var envDraftRevision = 0
     @ObservationIgnored private var aliasDraftRevision = 0
+    @ObservationIgnored private var hasStarted = false
+    @ObservationIgnored private var needsRefresh = false
+    @ObservationIgnored private var presetPlanGeneration: UInt64 = 0
+
+    // MARK: - Derived Property Caching
+
+    private func recomputeDerivedShellEntries() {
+        var envs: [ShellEntry] = []
+        var aliases: [ShellEntry] = []
+        var presetInits: [String: ShellEntry] = [:]
+        for entry in shellEntries {
+            switch entry.kind {
+            case .env:
+                envs.append(entry)
+            case .alias:
+                aliases.append(entry)
+            case .presetInit:
+                let key = entry.presetID ?? entry.name
+                presetInits[key] = entry
+            }
+        }
+        envEntries = envs
+        aliasEntries = aliases
+        presetInitEntriesByPresetID = presetInits
+    }
 
     // MARK: - Computed Properties
-
-    var envEntries: [ShellEntry] {
-        shellEntries.filter { $0.kind == .env }
-    }
-
-    var aliasEntries: [ShellEntry] {
-        shellEntries.filter { $0.kind == .alias }
-    }
-
-    var presetInitEntriesByPresetID: [String: ShellEntry] {
-        var map: [String: ShellEntry] = [:]
-        for entry in shellEntries where entry.kind == .presetInit {
-            let key = entry.presetID ?? entry.name
-            map[key] = entry
-        }
-        return map
-    }
 
     var targetZshrcPath: String {
         appState?.paths.targetZshrcURL.path ?? "~/.zshrc"
@@ -270,22 +290,95 @@ final class TerminalStore {
 
     // MARK: - Lifecycle & Event Bus
 
-    func bind(to appState: AppState) async {
-        let needsBind = self.appState !== appState
+    func activate(with appState: AppState) async {
+        let needsBind = self.appState !== appState || !eventSubscription.isActive
         self.appState = appState
         eventSubscription.ensureStarted(on: appState.eventBus, force: needsBind) { [weak self] event in
             guard let self else { return }
             switch event {
             case .shellConfigChanged, .brewInventoryChanged, .caskInventoryChanged, .vfoxInventoryChanged:
-                await self.refresh()
+                if self.appState?.selectedSection == .terminal {
+                    await self.refresh()
+                } else {
+                    self.needsRefresh = true
+                }
             default:
                 break
             }
         }
-        await refresh()
+        if !hasStarted {
+            needsRefresh = false
+            await refresh()
+            if !Task.isCancelled {
+                hasStarted = true
+            } else {
+                needsRefresh = true
+            }
+        } else if needsRefresh {
+            needsRefresh = false
+            await refresh()
+            if Task.isCancelled {
+                needsRefresh = true
+            }
+        }
+    }
+
+    func bind(to appState: AppState) async {
+        await activate(with: appState)
+    }
+
+    func markDirty() {
+        needsRefresh = true
+    }
+
+    func resetForCleanup(rebindTo appState: AppState) {
+        stopListening()
+        self.appState = appState
+        hasStarted = false
+        needsRefresh = true
+        requestedFocusSection = nil
+        scanResult = nil
+        managedShellPreview = ""
+        managedShellExistsOnDisk = false
+        managedShellHasPendingChanges = false
+        installedFormulaTokens = []
+        installedCaskTokens = []
+        shellEntries = []
+        editingEnvEntryID = nil
+        envNameDraft = ""
+        envValueDraft = ""
+        envValidationMessage = nil
+        editingAliasEntryID = nil
+        aliasNameDraft = ""
+        aliasValueDraft = ""
+        aliasValidationMessage = nil
+        pendingFenceConfirmation = nil
+        allowSymlinkTargetWrite = false
+        pendingPresetInstall = nil
+        syntaxValidationError = nil
+        syntaxValidationSucceededAt = nil
+        inventoryRefreshWarningMessage = nil
+        statusBannerMessage = nil
+        lastBackupURL = nil
+        errorBannerMessage = nil
+        eventSubscription.start(on: appState.eventBus) { [weak self] event in
+            guard let self else { return }
+            switch event {
+            case .shellConfigChanged, .brewInventoryChanged, .caskInventoryChanged, .vfoxInventoryChanged:
+                if self.appState?.selectedSection == .terminal {
+                    await self.refresh()
+                } else {
+                    self.needsRefresh = true
+                }
+            default:
+                break
+            }
+        }
     }
 
     func stopListening() {
+        presetPlanGeneration &+= 1
+        planningPresetID = nil
         eventSubscription.stop()
     }
 
@@ -479,9 +572,15 @@ final class TerminalStore {
 
     func preparePresetInstall(for preset: ShellToolPreset) async {
         guard let appState, planningPresetID == nil else { return }
+        presetPlanGeneration &+= 1
+        let generation = presetPlanGeneration
         planningPresetID = preset.id
         errorBannerMessage = nil
-        defer { planningPresetID = nil }
+        defer {
+            if generation == presetPlanGeneration {
+                planningPresetID = nil
+            }
+        }
 
         if appState.isUITestMode || appState.isPreviewMode {
             var offlinePlans: [BrewMutationPlan] = [
@@ -512,6 +611,7 @@ final class TerminalStore {
                     )
                 )
             }
+            guard generation == presetPlanGeneration, !Task.isCancelled else { return }
             pendingPresetInstall = PendingPresetInstallPlan(
                 preset: preset,
                 starshipStyle: starshipStyle,
@@ -539,6 +639,7 @@ final class TerminalStore {
                 plans.append(fontPlan)
             }
 
+            guard generation == presetPlanGeneration, !Task.isCancelled else { return }
             pendingPresetInstall = PendingPresetInstallPlan(
                 preset: preset,
                 starshipStyle: starshipStyle,
@@ -546,6 +647,7 @@ final class TerminalStore {
                 registerShellInit: preset.shellInitSnippet != nil
             )
         } catch {
+            guard generation == presetPlanGeneration, !Task.isCancelled else { return }
             errorBannerMessage = error.localizedDescription()
             appState.errorCenter.present(error, context: "Plan Preset Installation")
         }

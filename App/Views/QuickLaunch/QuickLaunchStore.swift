@@ -29,11 +29,38 @@ enum QuickLaunchOriginFilter: String, CaseIterable, Identifiable, Sendable {
 final class QuickLaunchStore {
     // MARK: - Published View State
 
-    private(set) var aliases: [LaunchAlias] = []
-    private(set) var discoveredApps: [InstalledAppRecord] = []
-    var searchQuery = ""
-    var originFilter: QuickLaunchOriginFilter = .all
+    private(set) var aliases: [LaunchAlias] = [] {
+        didSet {
+            recomputeDerivedAliases()
+        }
+    }
+    private(set) var discoveredApps: [InstalledAppRecord] = [] {
+        didSet {
+            recomputeFilteredDiscoveredApps()
+        }
+    }
+    var searchQuery = "" {
+        didSet {
+            guard searchQuery != oldValue else { return }
+            recomputeFilteredAliases()
+        }
+    }
+    var originFilter: QuickLaunchOriginFilter = .all {
+        didSet {
+            guard originFilter != oldValue else { return }
+            recomputeFilteredAliases()
+        }
+    }
     var shortcutHint = StateStore.defaultQuickLaunchHotkeyHint
+
+    // MARK: - Cached Derived Collections & Precomputed Existence Map
+
+    private(set) var filteredAliases: [LaunchAlias] = []
+    private(set) var filteredDiscoveredApps: [InstalledAppRecord] = []
+    private(set) var autoCaskCount = 0
+    private(set) var manualCount = 0
+    private(set) var syncedToTerminalCount = 0
+    private(set) var appExistsByPath: [String: Bool] = [:]
 
     private(set) var isLoading = false
     private(set) var isSaving = false
@@ -65,7 +92,12 @@ final class QuickLaunchStore {
     var draftTargetDisplayName = ""
     var draftBundleID: String?
     var draftSyncTerminalFunc = true
-    var appPickerSearchQuery = ""
+    var appPickerSearchQuery = "" {
+        didSet {
+            guard appPickerSearchQuery != oldValue else { return }
+            recomputeFilteredDiscoveredApps()
+        }
+    }
 
     private(set) var validationIssue: AliasValidationIssue?
     private(set) var isAliasValidated = false
@@ -78,17 +110,41 @@ final class QuickLaunchStore {
     @ObservationIgnored private var validationTask: Task<Void, Never>?
     @ObservationIgnored private var editorSessionID = UUID()
     @ObservationIgnored private var iconCache: [String: NSImage] = [:]
+    @ObservationIgnored private var hasStarted = false
+    @ObservationIgnored private var needsRefresh = false
+    @ObservationIgnored private var refreshRevision: UInt64 = 0
 
     deinit {
         validationTask?.cancel()
     }
 
-    // MARK: - Computed Properties
+    // MARK: - Derived Property Caching
 
-    var filteredAliases: [LaunchAlias] {
+    private func recomputeDerivedAliases() {
+        var autoCount = 0
+        var manual = 0
+        var synced = 0
+        for entry in aliases {
+            switch entry.origin {
+            case .autoCask:
+                autoCount += 1
+            case .manual:
+                manual += 1
+            }
+            if entry.enabled && entry.syncTerminalFunc {
+                synced += 1
+            }
+        }
+        autoCaskCount = autoCount
+        manualCount = manual
+        syncedToTerminalCount = synced
+        recomputeFilteredAliases()
+    }
+
+    private func recomputeFilteredAliases() {
         let trimmedQuery = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
 
-        return aliases.filter { entry in
+        filteredAliases = aliases.filter { entry in
             switch originFilter {
             case .all:
                 break
@@ -116,27 +172,20 @@ final class QuickLaunchStore {
         }
     }
 
-    var filteredDiscoveredApps: [InstalledAppRecord] {
+    private func recomputeFilteredDiscoveredApps() {
         let trimmed = appPickerSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !trimmed.isEmpty else { return discoveredApps }
-        return discoveredApps.filter { app in
+        guard !trimmed.isEmpty else {
+            filteredDiscoveredApps = discoveredApps
+            return
+        }
+        filteredDiscoveredApps = discoveredApps.filter { app in
             app.name.lowercased().contains(trimmed)
                 || app.path.lowercased().contains(trimmed)
                 || (app.bundleID?.lowercased().contains(trimmed) ?? false)
         }
     }
 
-    var autoCaskCount: Int {
-        aliases.filter { $0.origin == .autoCask }.count
-    }
-
-    var manualCount: Int {
-        aliases.filter { $0.origin == .manual }.count
-    }
-
-    var syncedToTerminalCount: Int {
-        aliases.filter { $0.enabled && $0.syncTerminalFunc }.count
-    }
+    // MARK: - Computed Properties
 
     var normalizedDraftAlias: String {
         draftAliasText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -194,23 +243,87 @@ final class QuickLaunchStore {
 
     // MARK: - Lifecycle & Event Bus Subscription
 
-    func bind(to appState: AppState) async {
-        let needsBind = self.appState !== appState
+    func activate(with appState: AppState) async {
+        let needsBind = self.appState !== appState || !eventSubscription.isActive
         self.appState = appState
         eventSubscription.ensureStarted(on: appState.eventBus, force: needsBind) { [weak self] event in
             guard let self else { return }
             switch event {
             case .caskInventoryChanged, .shellConfigChanged, .brewInventoryChanged:
-                let rescan = !(self.appState?.isPreviewMode == true || self.appState?.isUITestMode == true)
-                await self.refresh(rescanApplications: rescan)
+                if self.appState?.selectedSection == .quickLaunch {
+                    let rescan = !(self.appState?.isPreviewMode == true || self.appState?.isUITestMode == true)
+                    await self.refresh(rescanApplications: rescan)
+                } else {
+                    self.needsRefresh = true
+                }
             default:
                 break
             }
         }
-        await refresh(rescanApplications: !(appState.isPreviewMode || appState.isUITestMode))
+        if !hasStarted {
+            needsRefresh = false
+            await refresh(rescanApplications: !(appState.isPreviewMode || appState.isUITestMode))
+            if !Task.isCancelled {
+                hasStarted = true
+            } else {
+                needsRefresh = true
+            }
+        } else if needsRefresh {
+            needsRefresh = false
+            await refresh(rescanApplications: !(appState.isPreviewMode || appState.isUITestMode))
+            if Task.isCancelled {
+                needsRefresh = true
+            }
+        } else {
+            refreshShortcutHint()
+        }
+    }
+
+    func bind(to appState: AppState) async {
+        await activate(with: appState)
+    }
+
+    func markDirty() {
+        needsRefresh = true
+    }
+
+    func resetForCleanup(rebindTo appState: AppState) {
+        stopListening()
+        self.appState = appState
+        hasStarted = false
+        needsRefresh = true
+        aliases = []
+        discoveredApps = []
+        appExistsByPath = [:]
+        iconCache.removeAll()
+        searchQuery = ""
+        originFilter = .all
+        isLoading = false
+        isSaving = false
+        hasPendingShellSync = false
+        statusBannerMessage = nil
+        errorBannerMessage = nil
+        isEditorSheetPresented = false
+        aliasPendingDeletion = nil
+        eventSubscription.start(on: appState.eventBus) { [weak self] event in
+            guard let self else { return }
+            switch event {
+            case .caskInventoryChanged, .shellConfigChanged, .brewInventoryChanged:
+                if self.appState?.selectedSection == .quickLaunch {
+                    let rescan = !(self.appState?.isPreviewMode == true || self.appState?.isUITestMode == true)
+                    await self.refresh(rescanApplications: rescan)
+                } else {
+                    self.needsRefresh = true
+                }
+            default:
+                break
+            }
+        }
     }
 
     func stopListening() {
+        refreshRevision &+= 1
+        isLoading = false
         eventSubscription.stop()
         validationTask?.cancel()
         validationTask = nil
@@ -220,9 +333,15 @@ final class QuickLaunchStore {
 
     func refresh(rescanApplications: Bool) async {
         guard let appState else { return }
+        refreshRevision &+= 1
+        let revision = refreshRevision
         isLoading = true
         errorBannerMessage = nil
-        defer { isLoading = false }
+        defer {
+            if revision == refreshRevision {
+                isLoading = false
+            }
+        }
 
         refreshShortcutHint()
 
@@ -237,8 +356,10 @@ final class QuickLaunchStore {
                 loadedApps = existingApps.sorted {
                     $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
                 }
+                guard revision == refreshRevision, !Task.isCancelled else { return }
                 let rebuiltIndex = QuickLaunchIndex(apps: loadedApps, aliases: loadedAliases)
                 await appState.quickLaunchEngine.loadIndex(apps: loadedApps, aliases: loadedAliases)
+                guard revision == refreshRevision, !Task.isCancelled else { return }
                 appState.quickLauncherController.updateIndex(rebuiltIndex)
             } else {
                 let updatedIndex = try await appState.quickLaunchEngine.refreshIndex(
@@ -248,13 +369,20 @@ final class QuickLaunchStore {
                 loadedApps = updatedIndex.search(query: "", limit: 1000).map(\.app).sorted {
                     $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
                 }
+                guard revision == refreshRevision, !Task.isCancelled else { return }
                 appState.quickLauncherController.updateIndex(updatedIndex)
             }
 
+            let targetPaths = Array(Set(loadedAliases.map(\.targetPath)))
+            let existenceMap = await Self.computeAppExistenceMap(for: targetPaths)
+            let pendingShellSync = await appState.quickLaunchEngine.hasPendingShellSync
+            guard revision == refreshRevision, !Task.isCancelled else { return }
             aliases = loadedAliases
             discoveredApps = loadedApps
-            hasPendingShellSync = await appState.quickLaunchEngine.hasPendingShellSync
+            appExistsByPath = existenceMap
+            hasPendingShellSync = pendingShellSync
         } catch {
+            guard revision == refreshRevision, !Task.isCancelled else { return }
             errorBannerMessage = error.localizedDescription()
             appState.errorCenter.present(error, context: "Load Quick Launch Registry") { [weak self] in
                 await self?.refresh(rescanApplications: rescanApplications)
@@ -638,8 +766,20 @@ final class QuickLaunchStore {
     }
 
     func targetAppExists(at path: String) -> Bool {
-        let url = URL(fileURLWithPath: path)
-        return (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) != nil
+        appExistsByPath[path] ?? true
+    }
+
+    private nonisolated static func computeAppExistenceMap(for paths: [String]) async -> [String: Bool] {
+        guard !paths.isEmpty else { return [:] }
+        return await Task.detached(priority: .utility) {
+            var map: [String: Bool] = [:]
+            map.reserveCapacity(paths.count)
+            for path in paths {
+                let url = URL(fileURLWithPath: path)
+                map[path] = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) != nil
+            }
+            return map
+        }.value
     }
 
     static func displayName(forTargetPath targetPath: String) -> String {
@@ -664,20 +804,31 @@ final class QuickLaunchStore {
 
     private func reloadRegistryPreservingBanners() async {
         guard let appState else { return }
+        refreshRevision &+= 1
+        let revision = refreshRevision
         do {
             let loadedAliases = try await appState.quickLaunchEngine.listAliases(enabledOnly: false)
             let currentIndex = await appState.quickLaunchEngine.currentIndex()
             let loadedApps = currentIndex.search(query: "", limit: 1000).map(\.app).sorted {
                 $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
             }
+            guard revision == refreshRevision else { return }
             let rebuiltIndex = QuickLaunchIndex(apps: loadedApps, aliases: loadedAliases)
             await appState.quickLaunchEngine.loadIndex(apps: loadedApps, aliases: loadedAliases)
+            guard revision == refreshRevision else { return }
             appState.quickLauncherController.updateIndex(rebuiltIndex)
+            let targetPaths = Array(Set(loadedAliases.map(\.targetPath)))
+            let existenceMap = await Self.computeAppExistenceMap(for: targetPaths)
+            let pendingShellSync = await appState.quickLaunchEngine.hasPendingShellSync
+            guard revision == refreshRevision else { return }
             aliases = loadedAliases
             discoveredApps = loadedApps
-            hasPendingShellSync = await appState.quickLaunchEngine.hasPendingShellSync
+            appExistsByPath = existenceMap
+            hasPendingShellSync = pendingShellSync
         } catch {
-            hasPendingShellSync = await appState.quickLaunchEngine.hasPendingShellSync
+            let pendingShellSync = await appState.quickLaunchEngine.hasPendingShellSync
+            guard revision == refreshRevision else { return }
+            hasPendingShellSync = pendingShellSync
         }
     }
 
