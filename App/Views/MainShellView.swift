@@ -130,8 +130,50 @@ struct MainShellView: View {
                 defaultValue: "\(vfoxStore.installedPluginCount) installed · \(vfoxStore.totalPluginCount) plugins",
                 table: "CoreViews"
             )
-        case .quickLaunch, .terminal, .aiMCP:
-            return ""
+        case .quickLaunch:
+            let quickLaunchStore = appState.workspaceStores.quickLaunch
+            return String(
+                localized: "quicklaunch.meta.counts",
+                defaultValue:
+                    "\(quickLaunchStore.aliases.count) aliases · \(quickLaunchStore.syncedToTerminalCount) synced to Zsh",
+                table: "AuxViews"
+            )
+        case .terminal:
+            let terminalStore = appState.workspaceStores.terminal
+            if terminalStore.managedShellHasPendingChanges {
+                return String(
+                    localized: "terminal.meta.pending_sync",
+                    defaultValue: "Unsynced shell.zsh changes",
+                    table: "AuxViews"
+                )
+            }
+            if terminalStore.scanResult?.initOrderStatus == .optimal {
+                return String(
+                    localized: "terminal.meta.optimal",
+                    defaultValue: "Zsh startup order optimal",
+                    table: "AuxViews"
+                )
+            }
+            return String(
+                localized: "terminal.meta.managed",
+                defaultValue: "Managed Zsh & CLI presets",
+                table: "AuxViews"
+            )
+        case .aiMCP:
+            let aiMCPStore = appState.workspaceStores.aiMCP
+            if aiMCPStore.auditReport.entries.isEmpty && aiMCPStore.auditLogEntries.isEmpty {
+                return String(
+                    localized: "mcp.meta.dual_track",
+                    defaultValue: "Dual-track CLI & read-only MCP",
+                    table: "AuxViews"
+                )
+            }
+            return String(
+                localized: "mcp.meta.counts",
+                defaultValue:
+                    "\(aiMCPStore.auditReport.entries.count) clients audited · \(aiMCPStore.auditLogEntries.count) log entries",
+                table: "AuxViews"
+            )
         }
     }
 
@@ -171,172 +213,334 @@ struct MainShellView: View {
 
     @ToolbarContentBuilder
     private var shellToolbarItems: some ToolbarContent {
-        if appState.selectedSection == .overview {
-            let overviewStore = appState.workspaceStores.overview
+        sectionContextToolbarItems
+        ToolbarSpacer(.fixed, placement: .primaryAction)
+        globalToolbarItems
+    }
 
-            ShellPriorityToolbarItem(priority: .high) {
-                Button {
-                    Task { await overviewStore.runDoctorDiagnostics() }
-                } label: {
-                    ShellProgressLabel(
-                        title: String(
-                            localized: "overview.action.run_doctor",
-                            defaultValue: "Run Doctor",
-                            table: "CoreViews"
-                        ),
-                        systemImage: "stethoscope",
-                        isProgressing: overviewStore.isRunningDoctor
-                    )
-                }
-                .disabled(overviewStore.isRunningDoctor)
-                .accessibilityIdentifier("cmdrack.overview.runDiagnostics")
+    @ToolbarContentBuilder
+    private var sectionContextToolbarItems: some ToolbarContent {
+        switch appState.selectedSection {
+        case .overview:
+            overviewToolbarItems
+        case .brew:
+            brewToolbarItems
+        case .vfox:
+            vfoxToolbarItems
+        case .quickLaunch:
+            quickLaunchToolbarItems
+        case .terminal:
+            terminalToolbarItems
+        case .aiMCP:
+            aiMCPToolbarItems
+        }
+    }
+
+    @ToolbarContentBuilder
+    private var overviewToolbarItems: some ToolbarContent {
+        let overviewStore = appState.workspaceStores.overview
+
+        ShellPriorityToolbarItem(priority: .high) {
+            Button {
+                Task { await overviewStore.runDoctorDiagnostics() }
+            } label: {
+                ShellProgressLabel(
+                    title: String(
+                        localized: "overview.action.run_doctor",
+                        defaultValue: "Run Doctor",
+                        table: "CoreViews"
+                    ),
+                    systemImage: "stethoscope",
+                    isProgressing: overviewStore.isRunningDoctor
+                )
             }
+            .disabled(overviewStore.isRunningDoctor)
+            .accessibilityIdentifier("cmdrack.overview.runDiagnostics")
+        }
 
-            ShellPriorityToolbarItem(priority: .low) {
-                Button {
-                    appState.presentOnboarding()
-                } label: {
-                    Label(
-                        String(
-                            localized: "overview.action.setup_wizard",
-                            defaultValue: "Setup Wizard",
-                            table: "CoreViews"
-                        ),
-                        systemImage: "wand.and.stars"
-                    )
-                }
-                .accessibilityIdentifier("cmdrack.overview.openOnboarding")
+        ShellPriorityToolbarItem(priority: .low) {
+            Button {
+                appState.presentOnboarding()
+            } label: {
+                Label(
+                    String(
+                        localized: "overview.action.setup_wizard",
+                        defaultValue: "Setup Wizard",
+                        table: "CoreViews"
+                    ),
+                    systemImage: "wand.and.stars"
+                )
             }
+            .accessibilityIdentifier("cmdrack.overview.openOnboarding")
+        }
+    }
 
-            ToolbarSpacer(.fixed, placement: .primaryAction)
-        } else if appState.selectedSection == .brew {
-            let brewStore = appState.workspaceStores.brew
+    @ToolbarContentBuilder
+    private var brewToolbarItems: some ToolbarContent {
+        let brewStore = appState.workspaceStores.brew
 
-            ShellPriorityToolbarItem(priority: .automatic) {
-                Button {
-                    Task { await brewStore.syncCatalog(force: true) }
-                } label: {
-                    ShellProgressLabel(
-                        title: String(
-                            localized: "brew.action.sync_catalog",
-                            defaultValue: "Sync Catalog",
-                            table: "CoreViews"
-                        ),
-                        systemImage: "arrow.triangle.2.circlepath",
-                        isProgressing: brewStore.isSyncingCatalog
-                    )
-                }
-                .disabled(brewStore.isSyncingCatalog)
-                .accessibilityIdentifier("cmdrack.brew.syncCatalog")
+        ShellPriorityToolbarItem(priority: .automatic) {
+            Button {
+                Task { await brewStore.syncCatalog(force: true) }
+            } label: {
+                ShellProgressLabel(
+                    title: String(
+                        localized: "brew.action.sync_catalog",
+                        defaultValue: "Sync Catalog",
+                        table: "CoreViews"
+                    ),
+                    systemImage: "arrow.triangle.2.circlepath",
+                    isProgressing: brewStore.isSyncingCatalog
+                )
             }
+            .disabled(brewStore.isSyncingCatalog)
+            .accessibilityIdentifier("cmdrack.brew.syncCatalog")
+        }
 
-            ShellPriorityToolbarItem(priority: .low) {
-                Button {
-                    brewStore.loadBrewEnvSettings()
-                    brewStore.isEnvSettingsPresented = true
-                } label: {
-                    Label(
-                        String(
-                            localized: "brew.action.env_settings",
-                            defaultValue: "brew.env",
-                            table: "CoreViews"
-                        ),
-                        systemImage: "slider.horizontal.3"
-                    )
-                }
-                .accessibilityIdentifier("cmdrack.brew.envSettings")
+        ShellPriorityToolbarItem(priority: .low) {
+            Button {
+                brewStore.loadBrewEnvSettings()
+                brewStore.isEnvSettingsPresented = true
+            } label: {
+                Label(
+                    String(
+                        localized: "brew.action.env_settings",
+                        defaultValue: "brew.env",
+                        table: "CoreViews"
+                    ),
+                    systemImage: "slider.horizontal.3"
+                )
             }
+            .accessibilityIdentifier("cmdrack.brew.envSettings")
+        }
 
-            // Reserved slot (Phase 6 / v0.1.5 & v0.2): secondary menu for `Maintenance…`,
-            // `Taps & Trust…`, and `Brewfile…`.
+        // Reserved slot (Phase 6 / v0.1.5 & v0.2): secondary menu for `Maintenance…`,
+        // `Taps & Trust…`, and `Brewfile…`.
 
-            ShellPriorityToolbarItem(priority: .high) {
-                Button {
-                    appState.toggleBrewInspector()
-                } label: {
-                    Label(
-                        String(
-                            localized: "brew.action.toggle_inspector",
-                            defaultValue: "Toggle Inspector",
-                            table: "CoreViews"
-                        ),
-                        systemImage: "sidebar.right"
-                    )
-                }
-                .help(
+        ShellPriorityToolbarItem(priority: .high) {
+            Button {
+                appState.toggleBrewInspector()
+            } label: {
+                Label(
                     String(
                         localized: "brew.action.toggle_inspector",
                         defaultValue: "Toggle Inspector",
                         table: "CoreViews"
-                    )
+                    ),
+                    systemImage: "sidebar.right"
                 )
-                .accessibilityIdentifier("cmdrack.brew.toggleInspector")
             }
+            .help(
+                String(
+                    localized: "brew.action.toggle_inspector",
+                    defaultValue: "Toggle Inspector",
+                    table: "CoreViews"
+                )
+            )
+            .accessibilityIdentifier("cmdrack.brew.toggleInspector")
+        }
+    }
 
-            ToolbarSpacer(.fixed, placement: .primaryAction)
-        } else if appState.selectedSection == .vfox {
-            let vfoxStore = appState.workspaceStores.vfox
+    @ToolbarContentBuilder
+    private var vfoxToolbarItems: some ToolbarContent {
+        let vfoxStore = appState.workspaceStores.vfox
 
-            ShellPriorityToolbarItem(priority: .automatic) {
-                Button {
-                    Task { await vfoxStore.syncPluginCatalog() }
-                } label: {
-                    ShellProgressLabel(
-                        title: String(
-                            localized: "vfox.action.sync_registry",
-                            defaultValue: "Sync Registry",
-                            table: "CoreViews"
-                        ),
-                        systemImage: "arrow.triangle.2.circlepath",
-                        isProgressing: vfoxStore.isSyncingRegistry
-                    )
-                }
-                .disabled(vfoxStore.isSyncingRegistry)
-                .accessibilityIdentifier("cmdrack.vfox.syncRegistry")
+        ShellPriorityToolbarItem(priority: .automatic) {
+            Button {
+                Task { await vfoxStore.syncPluginCatalog() }
+            } label: {
+                ShellProgressLabel(
+                    title: String(
+                        localized: "vfox.action.sync_registry",
+                        defaultValue: "Sync Registry",
+                        table: "CoreViews"
+                    ),
+                    systemImage: "arrow.triangle.2.circlepath",
+                    isProgressing: vfoxStore.isSyncingRegistry
+                )
             }
+            .disabled(vfoxStore.isSyncingRegistry)
+            .accessibilityIdentifier("cmdrack.vfox.syncRegistry")
+        }
 
+        ShellPriorityToolbarItem(priority: .low) {
+            Button {
+                vfoxStore.isVfoxConfigSheetPresented = true
+                Task { await vfoxStore.loadVfoxConfig() }
+            } label: {
+                Label(
+                    String(
+                        localized: "vfox.action.config",
+                        defaultValue: "vfox Config",
+                        table: "CoreViews"
+                    ),
+                    systemImage: "slider.horizontal.3"
+                )
+            }
+            .accessibilityIdentifier("cmdrack.vfox.config")
+        }
+
+        if appState.viewMode == .advanced {
             ShellPriorityToolbarItem(priority: .low) {
                 Button {
-                    vfoxStore.isVfoxConfigSheetPresented = true
-                    Task { await vfoxStore.loadVfoxConfig() }
+                    vfoxStore.customPluginAlias = ""
+                    vfoxStore.customPluginSourceURLText = ""
+                    vfoxStore.isCustomPluginSheetPresented = true
                 } label: {
                     Label(
                         String(
-                            localized: "vfox.action.config",
-                            defaultValue: "vfox Config",
+                            localized: "vfox.action.custom_plugin",
+                            defaultValue: "Custom Source",
                             table: "CoreViews"
                         ),
-                        systemImage: "slider.horizontal.3"
+                        systemImage: "plus.circle"
                     )
                 }
-                .accessibilityIdentifier("cmdrack.vfox.config")
+                .accessibilityIdentifier("cmdrack.vfox.customSource")
             }
-
-            if appState.viewMode == .advanced {
-                ShellPriorityToolbarItem(priority: .low) {
-                    Button {
-                        vfoxStore.customPluginAlias = ""
-                        vfoxStore.customPluginSourceURLText = ""
-                        vfoxStore.isCustomPluginSheetPresented = true
-                    } label: {
-                        Label(
-                            String(
-                                localized: "vfox.action.custom_plugin",
-                                defaultValue: "Custom Source",
-                                table: "CoreViews"
-                            ),
-                            systemImage: "plus.circle"
-                        )
-                    }
-                    .accessibilityIdentifier("cmdrack.vfox.customSource")
-                }
-            }
-
-            // Reserved slot (Phase 6 / v0.1.5): `Update All Plugins` secondary menu entry.
-
-            ToolbarSpacer(.fixed, placement: .primaryAction)
         }
 
+        // Reserved slot (Phase 6 / v0.1.5): `Update All Plugins` secondary menu entry.
+    }
+
+    @ToolbarContentBuilder
+    private var quickLaunchToolbarItems: some ToolbarContent {
+        let quickLaunchStore = appState.workspaceStores.quickLaunch
+
+        ShellPriorityToolbarItem(priority: .low) {
+            Button {
+                openSettings()
+            } label: {
+                Label(
+                    quickLaunchStore.shortcutHint,
+                    systemImage: appState.isQuickLaunchEnabled ? "keyboard" : "keyboard.badge.ellipsis"
+                )
+            }
+            .help(
+                String(
+                    localized: "quicklaunch.hotkey.help",
+                    defaultValue: "Open Settings to customize or disable the global Quick Launcher shortcut",
+                    table: "AuxViews"
+                )
+            )
+        }
+
+        ShellPriorityToolbarItem(priority: .high) {
+            Button {
+                quickLaunchStore.openAddSheet()
+            } label: {
+                Label(
+                    String(
+                        localized: "quicklaunch.action.add_alias",
+                        defaultValue: "Add Alias",
+                        table: "AuxViews"
+                    ),
+                    systemImage: "plus"
+                )
+            }
+            .buttonStyle(.borderedProminent)
+            .accessibilityIdentifier("cmdrack.quicklaunch.add")
+        }
+    }
+
+    @ToolbarContentBuilder
+    private var terminalToolbarItems: some ToolbarContent {
+        let terminalStore = appState.workspaceStores.terminal
+
+        ShellPriorityToolbarItem(priority: .low) {
+            if terminalStore.scanResult?.hasManagedFence == true {
+                Button {
+                    terminalStore.requestFenceConfirmation(kind: .remove)
+                } label: {
+                    Label(
+                        String(
+                            localized: "terminal.action.remove_fence",
+                            defaultValue: "Remove .zshrc Fence",
+                            table: "AuxViews"
+                        ),
+                        systemImage: "minus.circle"
+                    )
+                }
+                .accessibilityIdentifier("cmdrack.terminal.removeFence")
+            } else {
+                Button {
+                    terminalStore.requestFenceConfirmation(kind: .apply)
+                } label: {
+                    Label(
+                        String(
+                            localized: "terminal.action.apply_fence",
+                            defaultValue: "Apply .zshrc Fence",
+                            table: "AuxViews"
+                        ),
+                        systemImage: "plus.rectangle.on.rectangle"
+                    )
+                }
+                .accessibilityIdentifier("cmdrack.terminal.applyFence")
+            }
+        }
+
+        ShellPriorityToolbarItem(priority: .high) {
+            if terminalStore.managedShellHasPendingChanges {
+                Button {
+                    Task { await terminalStore.syncManagedShellNow() }
+                } label: {
+                    ShellProgressLabel(
+                        title: String(
+                            localized: "terminal.action.sync_shell",
+                            defaultValue: "Sync shell.zsh",
+                            table: "AuxViews"
+                        ),
+                        systemImage: "checkmark.shield",
+                        isProgressing: terminalStore.isSavingShell
+                    )
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(terminalStore.isSavingShell)
+                .accessibilityIdentifier("cmdrack.terminal.save")
+            } else {
+                Button {
+                    Task { await terminalStore.syncManagedShellNow() }
+                } label: {
+                    ShellProgressLabel(
+                        title: String(
+                            localized: "terminal.action.sync_shell",
+                            defaultValue: "Sync shell.zsh",
+                            table: "AuxViews"
+                        ),
+                        systemImage: "checkmark.shield",
+                        isProgressing: terminalStore.isSavingShell
+                    )
+                }
+                .disabled(terminalStore.isSavingShell)
+                .accessibilityIdentifier("cmdrack.terminal.save")
+            }
+        }
+    }
+
+    @ToolbarContentBuilder
+    private var aiMCPToolbarItems: some ToolbarContent {
+        let aiMCPStore = appState.workspaceStores.aiMCP
+
+        ShellPriorityToolbarItem(priority: .high) {
+            Button {
+                aiMCPStore.requestSkillMarkdownExport()
+            } label: {
+                Label(
+                    String(
+                        localized: "mcp.action.export_skill",
+                        defaultValue: "Export SKILL.md…",
+                        table: "AuxViews"
+                    ),
+                    systemImage: "square.and.arrow.up"
+                )
+            }
+            .buttonStyle(.borderedProminent)
+            .accessibilityIdentifier("cmdrack.mcp.exportSkill")
+        }
+    }
+
+    @ToolbarContentBuilder
+    private var globalToolbarItems: some ToolbarContent {
         if let activeLabel = appState.activeTask?.title ?? appState.activePlanExecution?.currentStepDescription,
             !appState.isTerminalDrawerExpanded
         {

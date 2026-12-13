@@ -69,8 +69,15 @@ final class QuickLauncherPanelController: NSObject, NSWindowDelegate {
     @ObservationIgnored private var indexSnapshot = QuickLaunchIndex(apps: [], aliases: [])
     @ObservationIgnored private var iconCache: [String: NSImage] = [:]
     @ObservationIgnored private var panel: QuickLauncherPanel?
+    @ObservationIgnored private var hostingView: NSHostingView<QuickLauncherPanelView>?
+    @ObservationIgnored private var displayOptionsObserver: WorkspaceNotificationObserver?
     @ObservationIgnored private var isMonitoringHotkey = false
     @ObservationIgnored private var onLaunchError: (@MainActor (any Error) -> Void)?
+
+    var selectedItemID: QuickLaunchSearchItem.ID? {
+        guard results.indices.contains(selectedIndex) else { return nil }
+        return results[selectedIndex].id
+    }
 
     init(
         engine: QuickLaunchEngine,
@@ -113,6 +120,8 @@ final class QuickLauncherPanelController: NSObject, NSWindowDelegate {
 
     func teardown() {
         stopMonitoringHotkey()
+        displayOptionsObserver?.invalidate()
+        displayOptionsObserver = nil
         if let existingPanel = panel {
             existingPanel.delegate = nil
             existingPanel.onEscape = nil
@@ -120,6 +129,7 @@ final class QuickLauncherPanelController: NSObject, NSWindowDelegate {
             existingPanel.close()
             panel = nil
         }
+        hostingView = nil
         iconCache.removeAll()
     }
 
@@ -164,6 +174,7 @@ final class QuickLauncherPanelController: NSObject, NSWindowDelegate {
 
     func show() {
         let targetPanel = ensurePanel()
+        applyPanelAppearanceForReduceTransparency()
         selectedIndex = 0
         query = ""
         performSearch()
@@ -271,21 +282,62 @@ final class QuickLauncherPanelController: NSObject, NSWindowDelegate {
             self?.hide()
         }
 
-        let hostingView = NSHostingView(rootView: QuickLauncherPanelView(controller: self))
-        hostingView.frame = rect
-        hostingView.autoresizingMask = [.width, .height]
-        hostingView.wantsLayer = true
-        hostingView.layer?.backgroundColor = NSColor.clear.cgColor
+        let contentHostingView = NSHostingView(rootView: QuickLauncherPanelView(controller: self))
+        contentHostingView.frame = rect
+        contentHostingView.autoresizingMask = [.width, .height]
+        contentHostingView.wantsLayer = true
+        contentHostingView.layer?.backgroundColor = NSColor.clear.cgColor
+        hostingView = contentHostingView
 
-        let glassView = NSGlassEffectView(frame: rect)
-        glassView.style = .regular
-        glassView.cornerRadius = 18
-        glassView.autoresizingMask = [.width, .height]
-        glassView.contentView = hostingView
-
-        newPanel.contentView = glassView
         panel = newPanel
+        applyPanelAppearanceForReduceTransparency()
+        installDisplayOptionsObserverIfNeeded()
         return newPanel
+    }
+
+    private func installDisplayOptionsObserverIfNeeded() {
+        guard displayOptionsObserver == nil else { return }
+        // Accessibility display options are posted on `NSWorkspace.shared.notificationCenter`,
+        // not `NotificationCenter.default`.
+        let token = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.applyPanelAppearanceForReduceTransparency()
+            }
+        }
+        displayOptionsObserver = WorkspaceNotificationObserver(token: token)
+    }
+
+    private func applyPanelAppearanceForReduceTransparency() {
+        guard let targetPanel = panel, let contentHostingView = hostingView else { return }
+        let bounds = NSRect(x: 0, y: 0, width: Self.panelWidth, height: Self.panelHeight)
+        contentHostingView.removeFromSuperview()
+        contentHostingView.frame = bounds
+        contentHostingView.autoresizingMask = [.width, .height]
+
+        if NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency {
+            let opaqueContainer = NSView(frame: bounds)
+            opaqueContainer.autoresizingMask = [.width, .height]
+            opaqueContainer.wantsLayer = true
+            opaqueContainer.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
+            opaqueContainer.layer?.cornerRadius = RackRadius.panel
+            opaqueContainer.layer?.cornerCurve = .continuous
+            opaqueContainer.layer?.masksToBounds = true
+            opaqueContainer.layer?.borderWidth = 1
+            opaqueContainer.layer?.borderColor = NSColor.separatorColor.cgColor
+            opaqueContainer.addSubview(contentHostingView)
+            targetPanel.contentView = opaqueContainer
+        } else {
+            let glassView = NSGlassEffectView(frame: bounds)
+            glassView.style = .regular
+            glassView.cornerRadius = RackRadius.panel
+            glassView.autoresizingMask = [.width, .height]
+            glassView.contentView = contentHostingView
+            targetPanel.contentView = glassView
+        }
     }
 
     private func positionPanel(_ panel: NSPanel) {
@@ -354,5 +406,31 @@ final class QuickLauncherPanelController: NSObject, NSWindowDelegate {
         ]
         controller.updateIndex(QuickLaunchIndex(apps: sampleApps, aliases: sampleAliases))
         return controller
+    }
+}
+
+/// Owns an `NSWorkspace.shared.notificationCenter` observer token and unregisters it on
+/// `invalidate()` or deallocation without violating Swift 6 actor isolation.
+private final class WorkspaceNotificationObserver: @unchecked Sendable {
+    private let lock = NSLock()
+    private var token: (any NSObjectProtocol)?
+
+    init(token: any NSObjectProtocol) {
+        self.token = token
+    }
+
+    func invalidate() {
+        let removed: (any NSObjectProtocol)?
+        lock.lock()
+        removed = token
+        token = nil
+        lock.unlock()
+        if let removed {
+            NSWorkspace.shared.notificationCenter.removeObserver(removed)
+        }
+    }
+
+    deinit {
+        invalidate()
     }
 }

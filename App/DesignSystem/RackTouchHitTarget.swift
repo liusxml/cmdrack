@@ -41,3 +41,69 @@ extension View {
         modifier(RackTouchHitTargetModifier(minWidth: minWidth, minHeight: minHeight))
     }
 }
+
+/// Declarative switch wrapper for store-backed async boolean mutations without closure `Binding(get:set:)`.
+///
+/// Mirrors the external source of truth via `.onChange` and reverts automatically if an async
+/// mutation fails without changing the underlying model state.
+struct RackAsyncToggle: View {
+    let title: String
+    let value: Bool
+    let isDisabled: Bool
+    let labelsHidden: Bool
+    let controlSize: ControlSize
+    let onToggle: (Bool) -> Void
+
+    @State private var localValue: Bool
+
+    init(
+        _ title: String,
+        isOn value: Bool,
+        isDisabled: Bool = false,
+        labelsHidden: Bool = false,
+        controlSize: ControlSize = .small,
+        onToggle: @escaping (Bool) -> Void
+    ) {
+        self.title = title
+        self.value = value
+        self.isDisabled = isDisabled
+        self.labelsHidden = labelsHidden
+        self.controlSize = controlSize
+        self.onToggle = onToggle
+        self._localValue = State(initialValue: value)
+    }
+
+    var body: some View {
+        toggleView
+            .toggleStyle(.switch)
+            .controlSize(controlSize)
+            .disabled(isDisabled)
+            .onChange(of: value) { _, newValue in
+                if localValue != newValue {
+                    localValue = newValue
+                }
+            }
+            .onChange(of: isDisabled) { _, disabled in
+                if !disabled && localValue != value {
+                    localValue = value
+                }
+            }
+            .onChange(of: localValue) { _, newValue in
+                if newValue != value {
+                    onToggle(newValue)
+                }
+            }
+    }
+
+    @ViewBuilder
+    private var toggleView: some View {
+        if labelsHidden {
+            Toggle(title, isOn: $localValue)
+                .labelsHidden()
+                .fixedSize()
+        } else {
+            Toggle(title, isOn: $localValue)
+                .fixedSize()
+        }
+    }
+}
