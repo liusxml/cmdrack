@@ -290,6 +290,13 @@ final class AppState {
                 isOnboardingPresented = true
             }
         }
+
+        if isUITestMode,
+            let rawInitialURL = ProcessInfo.processInfo.environment["CMDRACK_UI_TEST_INITIAL_URL"],
+            let initialURL = URL(string: rawInitialURL)
+        {
+            handleIncomingURL(initialURL)
+        }
     }
 
     func stopListeners() {
