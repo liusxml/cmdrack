@@ -1937,4 +1937,13 @@ struct EventBusAndCoordinatorTests {
             #expect(events[index + 1] == nil)
         }
     }
+
+    @Test("CommandRunner typealias resolves to StructuredPipeRunner")
+    func commandRunnerAliasCompatibility() {
+        let runner: CommandRunner = StructuredPipeRunner(processRole: .cli)
+        #expect(runner.processRole == .cli)
+        let handle = PTYSlotHandle(engine: .brew, taskTitle: "brew upgrade")
+        #expect(handle.engine == .brew)
+        #expect(handle.taskTitle == "brew upgrade")
+    }
 }
