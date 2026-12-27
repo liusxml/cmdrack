@@ -233,6 +233,9 @@ final class BrewStore {
     var isEnvSettingsPresented = false
     var isServicesSheetPresented = false
     var isTapTrustSheetPresented = false
+    var isBundleSheetPresented = false
+    var rateLimitRetryAfterSeconds: Int?
+    var rateLimitResetDate: Date?
     var envSettings = BrewEnvironmentSettings()
     var cleanupDaysText = "14"
     var autoUpdateSecsText = "86400"

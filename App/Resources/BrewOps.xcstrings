@@ -22,6 +22,195 @@
         "zh-Hant": { "stringUnit": { "state": "translated", "value": "Tap 與信任…" } }
       }
     },
+    "brew.action.bundle": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Import Brewfile…" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "导入 Brewfile…" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "匯入 Brewfile…" } }
+      }
+    },
+    "brew.action.adopt": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Adopt…" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "接管现有应用…" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "接管現有應用程式…" } }
+      }
+    },
+    "brew.swr.rate_limited": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Rate limited — showing cached results. Retry available shortly." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "请求受限 — 当前显示缓存结果，稍后可重试。" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "要求受限 — 目前顯示快取結果，稍後可重試。" } }
+      }
+    },
+    "brew.swr.ready_to_retry": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Cached results active — ready to retry catalog sync." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "当前显示缓存结果 — 可立即重试同步目录。" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "目前顯示快取結果 — 可立即重試同步目錄。" } }
+      }
+    },
+    "terminal.action.history": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "History…" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "历史快照…" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "歷史快照…" } }
+      }
+    },
+    "brewops.bundle.title": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Import Brewfile" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "导入 Brewfile" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "匯入 Brewfile" } }
+      }
+    },
+    "brewops.bundle.subtitle": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Pure-Swift AST parsing blocks dynamic Ruby code and diverts runtimes to vfox." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "纯 Swift AST 解析阻断动态 Ruby 代码，并将语言运行时分流至 vfox。" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "純 Swift AST 解析阻斷動態 Ruby 程式碼，並將語言執行環境分流至 vfox。" } }
+      }
+    },
+    "brewops.bundle.empty.title": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Select a Brewfile" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "选择一个 Brewfile" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "選擇一個 Brewfile" } }
+      }
+    },
+    "brewops.bundle.empty.body": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "CmdRack validates every line locally without running brew bundle list." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "CmdRack 在本地逐行校验，不会执行 brew bundle list。" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "CmdRack 在本機逐行驗證，不會執行 brew bundle list。" } }
+      }
+    },
+    "brewops.bundle.action.choose": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Choose Brewfile…" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "选择 Brewfile…" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "選擇 Brewfile…" } }
+      }
+    },
+    "brewops.bundle.action.install": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Install Sanitized" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "安装净化后的条目" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "安裝淨化後的項目" } }
+      }
+    },
+    "brewops.bundle.action.copy": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Copy Brewfile" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "复制 Brewfile" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "複製 Brewfile" } }
+      }
+    },
+    "brewops.bundle.action.completed": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Sanitized Brewfile installation completed." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "净化后的 Brewfile 安装已完成。" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "淨化後的 Brewfile 安裝已完成。" } }
+      }
+    },
+    "brewops.bundle.error.unsafe": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Unsafe Brewfile constructs detected. Dynamic Ruby code is blocked." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "检测到不安全的 Brewfile 语法，已阻止动态 Ruby 代码。" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "偵測到不安全的 Brewfile 語法，已阻止動態 Ruby 程式碼。" } }
+      }
+    },
+    "brewops.bundle.section.rejections": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Security Rejections (Blocked)" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "安全拦截（已阻断）" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "安全攔截（已阻斷）" } }
+      }
+    },
+    "brewops.bundle.section.vfox_redirects": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Diverted to vfox" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "已分流至 vfox" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "已分流至 vfox" } }
+      }
+    },
+    "brewops.bundle.section.stripped": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Stripped Non-Homebrew Extensions" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "已剥离的非 Homebrew 扩展" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "已移除的非 Homebrew 擴充" } }
+      }
+    },
+    "brewops.bundle.section.sanitized": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Sanitized Brewfile (Single-Quoted)" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "净化后的 Brewfile（单引号字面量）" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "淨化後的 Brewfile（單引號字面值）" } }
+      }
+    },
+    "brewops.rollback.title": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Config Snapshots" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "配置快照" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "設定快照" } }
+      }
+    },
+    "brewops.rollback.subtitle": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Browse up to 20 backups, review line diffs, and restore atomically with /bin/zsh -n." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "浏览最多 20 个备份，审阅逐行差异，并经 /bin/zsh -n 校验后原子恢复。" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "瀏覽最多 20 個備份，檢視逐行差異，並經 /bin/zsh -n 驗證後原子還原。" } }
+      }
+    },
+    "brewops.rollback.empty.title": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "No Backups Yet" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "暂无备份" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "尚無備份" } }
+      }
+    },
+    "brewops.rollback.empty.body": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Snapshots are created automatically before CmdRack edits config files." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "CmdRack 在修改配置文件前会自动创建快照。" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "CmdRack 在修改設定檔前會自動建立快照。" } }
+      }
+    },
+    "brewops.rollback.select_prompt": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Select a Snapshot" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "选择一个快照" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "選擇一個快照" } }
+      }
+    },
+    "brewops.rollback.status.changed": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Changes" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "有差异" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "有差異" } }
+      }
+    },
+    "brewops.rollback.status.identical": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Identical" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "完全一致" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "完全一致" } }
+      }
+    },
+    "brewops.rollback.action.restore": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Restore Snapshot" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "恢复此快照" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "還原此快照" } }
+      }
+    },
+    "brewops.rollback.action.restored": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Restored configuration snapshot safely after validation." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "校验通过，已安全恢复配置快照。" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "驗證通過，已安全還原設定快照。" } }
+      }
+    },
     "brewops.common.add": {
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "Add" } },

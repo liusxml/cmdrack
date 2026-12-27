@@ -280,6 +280,20 @@ struct MainShellView: View {
                 }
                 .accessibilityIdentifier("cmdrack.brew.tapsTrust")
 
+                Button {
+                    brewStore.isBundleSheetPresented = true
+                } label: {
+                    Label(
+                        String(
+                            localized: "brew.action.bundle",
+                            defaultValue: "Import Brewfile…",
+                            table: "BrewOps"
+                        ),
+                        systemImage: "doc.badge.gearshape"
+                    )
+                }
+                .accessibilityIdentifier("cmdrack.brew.bundle")
+
                 Divider()
 
                 Button {
@@ -467,6 +481,22 @@ struct MainShellView: View {
     @ToolbarContentBuilder
     private var terminalToolbarItems: some ToolbarContent {
         let terminalStore = appState.workspaceStores.terminal
+
+        ShellPriorityToolbarItem(priority: .low) {
+            Button {
+                terminalStore.isRollbackSheetPresented = true
+            } label: {
+                Label(
+                    String(
+                        localized: "terminal.action.history",
+                        defaultValue: "History…",
+                        table: "BrewOps"
+                    ),
+                    systemImage: "clock.arrow.circlepath"
+                )
+            }
+            .accessibilityIdentifier("cmdrack.terminal.history")
+        }
 
         ShellPriorityToolbarItem(priority: .low) {
             if terminalStore.scanResult?.hasManagedFence == true {

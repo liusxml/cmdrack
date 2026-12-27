@@ -182,11 +182,16 @@ extension RackError {
                 "error.invalid_app_install_location.recovery",
                 "Move CmdRack.app into /Applications or ~/Applications and relaunch before configuring CLI or MCP integrations.",
                 locale)
-        case .ioError:
-            Self.loc(
-                "error.io_error.recovery",
-                "Check file permissions and available disk space at the target path, then retry.",
-                locale)
+        case let .ioError(path, detail):
+            HomebrewWritePermissionReport.isAppManagementPermissionDenied(path: path, detail: detail)
+                ? Self.loc(
+                    "error.app_management_tcc.recovery",
+                    "Grant App Management permission (kTCCServiceSystemPolicyAppBundles) to CmdRack in System Settings → Privacy & Security → App Management, then retry.",
+                    locale)
+                : Self.loc(
+                    "error.io_error.recovery",
+                    "Check file permissions and available disk space at the target path, then retry.",
+                    locale)
         case .databaseError:
             Self.loc(
                 "error.database_error.recovery",
@@ -197,11 +202,16 @@ extension RackError {
                 "error.network_error.recovery",
                 "Verify your internet connection or proxy settings in Settings. Local catalog search remains available offline.",
                 locale)
-        case .commandFailed:
-            Self.loc(
-                "error.command_failed.recovery",
-                "Inspect the sanitized error summary or run the command diagnostics in CmdRack for details.",
-                locale)
+        case let .commandFailed(command, _, stderrSummary):
+            HomebrewWritePermissionReport.isAppManagementPermissionDenied(path: command, detail: stderrSummary)
+                ? Self.loc(
+                    "error.app_management_tcc.recovery",
+                    "Grant App Management permission (kTCCServiceSystemPolicyAppBundles) to CmdRack in System Settings → Privacy & Security → App Management, then retry.",
+                    locale)
+                : Self.loc(
+                    "error.command_failed.recovery",
+                    "Inspect the sanitized error summary or run the command diagnostics in CmdRack for details.",
+                    locale)
         }
     }
 

@@ -27,7 +27,29 @@ struct BrewCenterView: View {
                 )
             }
 
-            if let errorMessage = store.recoverableErrorMessage {
+            if let resetDate = store.rateLimitResetDate {
+                TimelineView(.periodic(from: .now, by: 1.0)) { timeline in
+                    let remaining = max(0, Int(ceil(resetDate.timeIntervalSince(timeline.date))))
+                    RackInlineBanner(
+                        severity: .warning,
+                        style: .topStrip,
+                        message: remaining > 0
+                            ? String(
+                                localized: "brew.swr.rate_limited",
+                                defaultValue: "Rate limited — showing cached results. Retry available shortly.",
+                                table: "BrewOps"
+                            ) + " (\(remaining)s)"
+                            : String(
+                                localized: "brew.swr.ready_to_retry",
+                                defaultValue: "Cached results active — ready to retry catalog sync.",
+                                table: "BrewOps"
+                            ),
+                        actionTitle: String(localized: "brew.action.retry", defaultValue: "Retry", table: "CoreViews"),
+                        isActionDisabled: remaining > 0 || store.isSyncingCatalog,
+                        onAction: { Task { await store.syncCatalog(force: true) } }
+                    )
+                }
+            } else if let errorMessage = store.recoverableErrorMessage {
                 RackInlineBanner(
                     severity: .warning,
                     style: .topStrip,
@@ -157,6 +179,13 @@ struct BrewCenterView: View {
                 appState: appState,
                 isAppWriteTaskActive: appState.hasActiveWriteTask,
                 onDismiss: { store.isTapTrustSheetPresented = false }
+            )
+        }
+        .sheet(isPresented: $store.isBundleSheetPresented) {
+            BrewBundleSheet(
+                appState: appState,
+                isAppWriteTaskActive: appState.hasActiveWriteTask,
+                onDismiss: { store.isBundleSheetPresented = false }
             )
         }
     }

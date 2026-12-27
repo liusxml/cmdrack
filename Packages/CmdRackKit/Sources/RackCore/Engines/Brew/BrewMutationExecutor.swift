@@ -14,7 +14,8 @@ extension BrewService {
         action: BrewMutationAction,
         kind: PackageKind,
         target: String,
-        bypassRuntimeGuardrail: Bool = false
+        bypassRuntimeGuardrail: Bool = false,
+        adoptExistingApp: Bool = false
     ) async throws(RackError) -> BrewMutationPlan {
         switch action {
         case .reinstall:
@@ -32,7 +33,10 @@ extension BrewService {
         }
 
         let now = nowProvider()
-        let baseArguments = Self.mutationArguments(action: action, kind: kind, target: target, dryRun: false)
+        let effectiveAdopt = adoptExistingApp && action == .install && kind == .cask
+        let baseArguments = Self.mutationArguments(
+            action: action, kind: kind, target: target, dryRun: false, adoptExistingApp: effectiveAdopt
+        )
 
         var guardrailClassification: OwnershipClassification?
         if kind == .formula && action == .install {
@@ -67,7 +71,9 @@ extension BrewService {
             }
         }
 
-        let dryRunArguments = Self.mutationArguments(action: action, kind: kind, target: target, dryRun: true)
+        let dryRunArguments = Self.mutationArguments(
+            action: action, kind: kind, target: target, dryRun: true, adoptExistingApp: effectiveAdopt
+        )
         let combinedDryRun: String
         let affectedPackages: [String]
         do throws(RackError) {
@@ -94,6 +100,7 @@ extension BrewService {
             elevationReasons: elevationReasons,
             guardrailClassification: guardrailClassification,
             guardrailBypassed: guardrailClassification?.shouldRedirectToVfox == true && bypassRuntimeGuardrail,
+            adoptExistingApp: effectiveAdopt,
             plannedAt: now
         )
     }

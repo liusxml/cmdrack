@@ -138,6 +138,7 @@ final class TerminalStore {
     var scanResult: ZshStartupChainScanResult?
     var managedShellPreview = ""
     var managedShellExistsOnDisk = false
+    var isRollbackSheetPresented = false
     var managedShellHasPendingChanges = false {
         didSet {
             appState?.updateSidebarBadges(hasPendingShellSync: managedShellHasPendingChanges)

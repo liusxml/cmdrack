@@ -25,6 +25,8 @@ extension BrewStore {
 
         do {
             let report = try await appState.brewService.syncCatalog(force: force)
+            rateLimitRetryAfterSeconds = nil
+            rateLimitResetDate = nil
             refreshMetadataCounts()
             executeSearchImmediately()
             let total = report.formula.recordCount + report.cask.recordCount
@@ -50,6 +52,11 @@ extension BrewStore {
                 }
             }
         } catch {
+            if case let .rateLimited(_, retryAfter) = error {
+                let seconds = retryAfter ?? 60
+                rateLimitRetryAfterSeconds = seconds
+                rateLimitResetDate = Date().addingTimeInterval(TimeInterval(seconds))
+            }
             recoverableErrorMessage = CredentialRedactor.redact(error.localizedDescription())
             appState.errorCenter.present(
                 error,
@@ -68,6 +75,7 @@ extension BrewStore {
         kind: PackageKind,
         target: String,
         bypassRuntimeGuardrail: Bool = false,
+        adoptExistingApp: Bool = false,
         expectedPresentationID: UUID? = nil
     ) async {
         guard let appState, !isPlanningMutation else { return }
@@ -103,7 +111,8 @@ extension BrewStore {
                 action: action,
                 kind: kind,
                 target: target,
-                bypassRuntimeGuardrail: bypassRuntimeGuardrail
+                bypassRuntimeGuardrail: bypassRuntimeGuardrail,
+                adoptExistingApp: adoptExistingApp
             )
             guard generation == planGeneration, !Task.isCancelled else { return }
             if let expectedPresentationID, presentedPlan?.id != expectedPresentationID {
@@ -128,6 +137,7 @@ extension BrewStore {
                         kind: kind,
                         target: target,
                         bypassRuntimeGuardrail: bypassRuntimeGuardrail,
+                        adoptExistingApp: adoptExistingApp,
                         expectedPresentationID: expectedPresentationID
                     )
                 }

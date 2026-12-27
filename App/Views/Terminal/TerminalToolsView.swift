@@ -77,6 +77,9 @@ struct TerminalToolsView: View {
         .sheet(item: $store.pendingPresetInstall) { pending in
             PresetInstallPlanSheet(store: store, pending: pending)
         }
+        .sheet(isPresented: $store.isRollbackSheetPresented) {
+            ConfigRollbackSheet(appState: appState, onDismiss: { store.isRollbackSheetPresented = false })
+        }
     }
 
     // MARK: - Top Status Banners

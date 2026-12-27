@@ -57,7 +57,8 @@ extension BrewService {
         action: BrewMutationAction,
         kind: PackageKind,
         target: String,
-        dryRun: Bool
+        dryRun: Bool,
+        adoptExistingApp: Bool = false
     ) -> [String] {
         var args = [action.rawValue]
         if dryRun {
@@ -65,6 +66,9 @@ extension BrewService {
         }
         if kind == .cask {
             args.append("--cask")
+            if action == .install && adoptExistingApp {
+                args.append("--adopt")
+            }
         }
         args.append(target)
         return args

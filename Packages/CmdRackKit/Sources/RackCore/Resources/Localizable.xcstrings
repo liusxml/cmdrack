@@ -969,6 +969,28 @@
         }
       }
     },
+    "error.app_management_tcc.recovery" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Grant App Management permission (kTCCServiceSystemPolicyAppBundles) to CmdRack in System Settings → Privacy & Security → App Management, then retry."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请在“系统设置 → 隐私与安全性 → App 管理”中为 CmdRack 授予权限（kTCCServiceSystemPolicyAppBundles），然后重试。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請在「系統設定 → 隱私權與安全性 → App 管理」中為 CmdRack 授予權限（kTCCServiceSystemPolicyAppBundles），然後重試。"
+          }
+        }
+      }
+    },
     "error.vfox_plugin_not_installed.recovery" : {
       "localizations" : {
         "en" : {

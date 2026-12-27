@@ -199,8 +199,9 @@ extension BrewStore {
             selectedLinkageState = .idle
             return
         }
+        let shortToken = result.record.token.split(separator: "/").last.map(String.init) ?? result.record.token
         let kegURL = appState.paths.homebrewCellarURL
-            .appendingPathComponent(result.record.token, isDirectory: true)
+            .appendingPathComponent(shortToken, isDirectory: true)
             .appendingPathComponent(installedVersion, isDirectory: true)
         if !force, selectedLinkageState.value?.kegPath == kegURL.standardizedFileURL.path {
             return

@@ -106,6 +106,7 @@ public struct BrewMutationPlan: Sendable, Equatable {
     public let elevationReasons: [String]
     public let guardrailClassification: OwnershipClassification?
     public let guardrailBypassed: Bool
+    public let adoptExistingApp: Bool
     public let skippedSelfUpgradeCommand: String?
     public let plannedAt: Date
 
@@ -120,6 +121,7 @@ public struct BrewMutationPlan: Sendable, Equatable {
         elevationReasons: [String] = [],
         guardrailClassification: OwnershipClassification? = nil,
         guardrailBypassed: Bool = false,
+        adoptExistingApp: Bool = false,
         skippedSelfUpgradeCommand: String? = nil,
         plannedAt: Date = Date()
     ) {
@@ -133,6 +135,7 @@ public struct BrewMutationPlan: Sendable, Equatable {
         self.elevationReasons = elevationReasons
         self.guardrailClassification = guardrailClassification
         self.guardrailBypassed = guardrailBypassed
+        self.adoptExistingApp = adoptExistingApp
         self.skippedSelfUpgradeCommand = skippedSelfUpgradeCommand
         self.plannedAt = plannedAt
     }
