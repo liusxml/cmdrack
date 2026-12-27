@@ -71,13 +71,13 @@ final class AppShellState {
     var lastExternalChangeTimestamp: Date?
     var sidebarBadges = SidebarBadgesSnapshot()
     var settledSectionSubtitles: [SidebarSection: String] = [:]
+    var runtimeGeneration: UInt64 = 0
 
     // MARK: - Hoisted Per-Module Workspace Stores & Non-Observable DI Container
 
     let workspaceStores = WorkspaceStores()
     let errorCenter: ErrorCenter
     @ObservationIgnored var runtime: RackRuntimeContainer
-    let drawerStore = TerminalDrawerStore()
     var onboardingCoordinator: OnboardingCoordinator
 
     // MARK: - Lifecycle Tracking
@@ -88,7 +88,7 @@ final class AppShellState {
     @ObservationIgnored var rackEventTask: Task<Void, Never>?
     @ObservationIgnored var caskSyncTask: Task<Void, Never>?
     @ObservationIgnored var activeWorkflowTask: Task<Void, Never>?
-    @ObservationIgnored var workspaceObservers: [any NSObjectProtocol] = []
+    @ObservationIgnored var workspaceObserverBag: WorkspaceObserverBag?
 
     // MARK: - Forwarding Accessors to Tier 1 Container
 
@@ -101,6 +101,7 @@ final class AppShellState {
     var fileSystemWatcher: FileSystemWatcher { runtime.fileSystemWatcher }
     var engineCoordinator: EngineCoordinator { runtime.engineCoordinator }
     var commandRunner: StructuredPipeRunner { runtime.commandRunner }
+    var commandExecutionRouter: CommandExecutionRouter { runtime.commandExecutionRouter }
     var httpFetcher: EphemeralHTTPFetcher { runtime.httpFetcher }
     var diagnosticsLogger: DiagnosticsLogger { runtime.diagnosticsLogger }
     var environmentProbeService: EnvironmentProbeService { runtime.environmentProbeService }
@@ -111,9 +112,7 @@ final class AppShellState {
     var shellConfigStore: ShellConfigStore { runtime.shellConfigStore }
     var quickLaunchEngine: QuickLaunchEngine { runtime.quickLaunchEngine }
     var aiClientConfigAdapter: AIClientConfigAdapter { runtime.aiClientConfigAdapter }
-    var onboardingBootstrapUseCase: OnboardingBootstrapUseCase { runtime.onboardingBootstrapUseCase }
     var actionPlanWorkflowUseCase: ActionPlanWorkflowUseCase { runtime.actionPlanWorkflowUseCase }
-    var workspaceSnapshotCoordinator: WorkspaceSnapshotCoordinator { runtime.workspaceSnapshotCoordinator }
     var startupJanitorUseCase: StartupJanitorUseCase { runtime.startupJanitorUseCase }
     var terminalRunner: SwiftTermProcessRunner { runtime.terminalRunner }
     var terminalSessionManager: TerminalSessionManager { runtime.terminalSessionManager }
@@ -272,13 +271,11 @@ final class AppShellState {
 
     func expandAndFocusTerminalDrawer() {
         isTerminalDrawerExpanded = true
-        drawerStore.isExpanded = true
         terminalSessionManager.focusActiveTerminal()
     }
 
     func toggleTerminalDrawer() {
         isTerminalDrawerExpanded.toggle()
-        drawerStore.isExpanded = isTerminalDrawerExpanded
         if isTerminalDrawerExpanded { terminalSessionManager.focusActiveTerminal() }
     }
 

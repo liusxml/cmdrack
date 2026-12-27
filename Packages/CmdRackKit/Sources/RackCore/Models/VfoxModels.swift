@@ -111,3 +111,41 @@ public struct VfoxVersionsCacheRecord: Codable, Sendable, Equatable {
         "\(pluginName)|\(pluginFingerprint)|\(registryURL)"
     }
 }
+
+// MARK: - vfox Plugin Provenance Models
+
+public enum VfoxPluginSourceKind: String, Codable, Sendable, Equatable {
+    case official
+    case custom
+}
+
+public struct VfoxPluginProvenanceRecord: Codable, Sendable, Equatable {
+    public let pluginName: String
+    public let sourceKind: VfoxPluginSourceKind
+    public let sourceURL: String?
+    public let trustedTreeSHA256: String?
+    public let verifiedAt: Date
+
+    public init(
+        pluginName: String,
+        sourceKind: VfoxPluginSourceKind,
+        sourceURL: String? = nil,
+        trustedTreeSHA256: String? = nil,
+        verifiedAt: Date = Date()
+    ) {
+        self.pluginName = pluginName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        self.sourceKind = sourceKind
+        self.sourceURL = sourceURL
+        self.trustedTreeSHA256 = trustedTreeSHA256
+        self.verifiedAt = verifiedAt
+    }
+}
+
+/// Abstract provenance store so `state.db` v2 (`vfox_plugin_provenance`) plugs in cleanly
+/// without coupling `VfoxProvenanceVerifier` to `DatabaseManager` or `Storage/` to `Engines/`.
+public protocol VfoxProvenanceStoring: Sendable {
+    func record(for pluginName: String) throws(RackError) -> VfoxPluginProvenanceRecord?
+    func upsert(_ record: VfoxPluginProvenanceRecord) throws(RackError)
+    func delete(pluginName: String) throws(RackError)
+    func allRecords() throws(RackError) -> [VfoxPluginProvenanceRecord]
+}

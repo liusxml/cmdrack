@@ -4,8 +4,8 @@ extension BrewService {
 
     // MARK: - Self-Upgrade Guard (ADR-5 Option 1) & Uninstall Safety
 
-    public static let selfUpgradeCaskToken = "cmdrack"
-    public static let selfUpgradeTerminalCommand = "brew upgrade --cask cmdrack && open -a CmdRack"
+    public static let selfUpgradeCaskToken = BrewSelfUpgradePolicy.caskToken
+    public static let selfUpgradeTerminalCommand = BrewSelfUpgradePolicy.terminalCommand
     internal static let uninstallCommandAliases: Set<String> = ["uninstall", "remove", "rm"]
 
     public static func isSelfUpgradeTarget(
@@ -56,27 +56,15 @@ extension BrewService {
     }
 
     public static func isSelfUpgradeBlockedError(_ error: RackError) -> Bool {
-        guard case let .commandFailed(_, _, stderrSummary) = error else {
-            return false
-        }
-        return stderrSummary.contains("ADR-5 Option 1") && stderrSummary.contains(selfUpgradeTerminalCommand)
+        BrewSelfUpgradePolicy.isSelfUpgradeBlockedError(error)
     }
 
     internal static func isCmdRackCaskIdentifier(_ raw: String) -> Bool {
-        let normalized = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard let base = normalized.split(separator: "/").last else {
-            return false
-        }
-        return base == selfUpgradeCaskToken
+        BrewSelfUpgradePolicy.isCmdRackCaskIdentifier(raw)
     }
 
     internal static func makeSelfUpgradeBlockedError(action: BrewMutationAction, target: String) -> RackError {
-        .commandFailed(
-            command: "brew \(action.rawValue) --cask \(target)",
-            exitCode: CLIExitCode.validationError.rawValue,
-            stderrSummary:
-                "In-place self-upgrade of CmdRack is blocked (ADR-5 Option 1). Quit CmdRack and run: \(selfUpgradeTerminalCommand)"
-        )
+        BrewSelfUpgradePolicy.makeBlockedError(actionName: action.rawValue, target: target)
     }
 
     internal static func enforcedEnvironmentAdditions(

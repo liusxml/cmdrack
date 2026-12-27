@@ -16,7 +16,7 @@ extension BrewStore {
         query: String?,
         selectToken: String?
     ) {
-        searchDebounceTask?.cancel()
+        searchGate.cancel()
         isApplyingNavigationIntent = true
         if let filter {
             selectedFilter = filter
@@ -108,6 +108,14 @@ extension BrewStore {
         isRunningMaintenance = false
         maintenanceErrorMessage = nil
         isEnvSettingsPresented = false
+        isServicesSheetPresented = false
+        isTapTrustSheetPresented = false
+        isBundleSheetPresented = false
+        rateLimitRetryAfterSeconds = nil
+        rateLimitResetDate = nil
+        selectedInspectorTab = .info
+        selectedSourceState = .idle
+        selectedLinkageState = .idle
         envSettingsStatusMessage = nil
         envSettingsValidationError = nil
         isInspectorPresented = appState.isBrewInspectorPresented
@@ -119,14 +127,17 @@ extension BrewStore {
         maintenancePreviewGeneration &+= 1
         isPlanningMutation = false
         isLoadingMaintenancePreview = false
+        searchGate.cancel()
         eventTask?.cancel()
         eventTask = nil
-        searchDebounceTask?.cancel()
-        searchDebounceTask = nil
         detailLoadTask?.cancel()
         detailLoadTask = nil
         requiredByLoadTask?.cancel()
         requiredByLoadTask = nil
+        sourceLoadTask?.cancel()
+        sourceLoadTask = nil
+        linkageLoadTask?.cancel()
+        linkageLoadTask = nil
         maintenancePreviewTask?.cancel()
         maintenancePreviewTask = nil
     }
@@ -157,7 +168,7 @@ extension BrewStore {
     }
 
     func applyQuickSearch(_ query: String) {
-        searchDebounceTask?.cancel()
+        searchGate.cancel()
         searchQuery = query
         executeSearchImmediately()
     }
@@ -166,15 +177,14 @@ extension BrewStore {
 
     internal func scheduleDebouncedSearch() {
         isSearching = true
-        searchGate.schedule(debounce: Self.searchDebounceInterval) { generation, gate in
-            guard gate.isCurrent(generation) else { return }
+        searchGate.schedule(debounce: Self.searchDebounceInterval) { [weak self] generation, gate in
+            guard let self, gate.isCurrent(generation) else { return }
             self.executeSearchImmediately()
         }
     }
 
     func executeSearchImmediately() {
         searchGate.cancel()
-        searchDebounceTask?.cancel()
         guard let appState else {
             isSearching = false
             return

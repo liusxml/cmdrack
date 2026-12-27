@@ -532,6 +532,62 @@
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "已信任条目：" } },
         "zh-Hant": { "stringUnit": { "state": "translated", "value": "已信任項目：" } }
       }
+    },
+    "brewops.bundle.copied": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Copied sanitized Brewfile." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "已复制净化后的 Brewfile。" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "已複製淨化後的 Brewfile。" } }
+      }
+    },
+    "brewops.bundle.env_warnings.title": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "brew.env Override Warnings" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "brew.env 覆盖警告" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "brew.env 覆寫警告" } }
+      }
+    },
+    "brewops.bundle.env_warnings_banner": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "brew.env override warnings detected: %@" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "检测到 brew.env 覆盖警告：%@" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "偵測到 brew.env 覆寫警告：%@" } }
+      }
+    },
+    "brewops.services.pid": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "PID %lld" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "PID %lld" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "PID %lld" } }
+      }
+    },
+    "brewops.services.exit_code": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "exit %lld" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "退出码 %lld" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "結束代碼 %lld" } }
+      }
+    },
+    "brewops.services.env.row_key_placeholder": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "KEY" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "键名" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "鍵名" } }
+      }
+    },
+    "brewops.services.env.row_value_placeholder": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "VALUE" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "值" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "值" } }
+      }
+    },
+    "brewops.services.plist_kind.custom": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Custom" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "自定义" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "自訂" } }
+      }
     }
   },
   "version": "1.0"

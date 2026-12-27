@@ -6,6 +6,9 @@ import Testing
 
 @testable import RackCore
 
+@_silgen_name("flock")
+private func posixFlock(_ fd: Int32, _ operation: Int32) -> Int32
+
 private final class RouterStubCommandRunner: CommandRunning, Sendable {
     private let state:
         Mutex<
@@ -343,7 +346,10 @@ struct ExecutionRoutingAndCoordinatorTests {
         )
         var lockClosed = false
         defer {
-            if !lockClosed { try? lockFD.close() }
+            if !lockClosed {
+                _ = posixFlock(lockFD.rawValue, Darwin.LOCK_UN)
+                try? lockFD.close()
+            }
         }
 
         let pipeRunner = RouterStubCommandRunner { _ async throws(RackError) -> CommandOutput in
@@ -365,6 +371,7 @@ struct ExecutionRoutingAndCoordinatorTests {
         }
         #expect(pipeRunner.specs.isEmpty)
 
+        _ = posixFlock(lockFD.rawValue, Darwin.LOCK_UN)
         try lockFD.close()
         lockClosed = true
 

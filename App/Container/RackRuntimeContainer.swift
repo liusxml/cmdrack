@@ -14,6 +14,7 @@ struct RackRuntimeContainer {
     let fileSystemWatcher: FileSystemWatcher
     let engineCoordinator: EngineCoordinator
     let commandRunner: StructuredPipeRunner
+    let commandExecutionRouter: CommandExecutionRouter
     let httpFetcher: EphemeralHTTPFetcher
     let diagnosticsLogger: DiagnosticsLogger
     let environmentProbeService: EnvironmentProbeService
@@ -26,9 +27,7 @@ struct RackRuntimeContainer {
     let aiClientConfigAdapter: AIClientConfigAdapter
 
     // Use Cases
-    let onboardingBootstrapUseCase: OnboardingBootstrapUseCase
     let actionPlanWorkflowUseCase: ActionPlanWorkflowUseCase
-    let workspaceSnapshotCoordinator: WorkspaceSnapshotCoordinator
     let startupJanitorUseCase: StartupJanitorUseCase
 
     // L4 Runners
@@ -117,22 +116,24 @@ struct RackRuntimeContainer {
         )
         let aiClientConfigAdapter = AIClientConfigAdapter(paths: paths)
 
-        let onboardingBootstrapUseCase = OnboardingBootstrapUseCase(
-            paths: paths,
-            stateStore: stateStore,
-            catalogStore: catalogStore
-        )
         let actionPlanWorkflowUseCase = ActionPlanWorkflowUseCase()
-        let workspaceSnapshotCoordinator = WorkspaceSnapshotCoordinator(
-            catalogStore: catalogStore,
-            stateStore: stateStore
-        )
         let startupJanitorUseCase = StartupJanitorUseCase(
             paths: paths,
             databaseManager: dbManager
         )
 
         let terminalRunner = SwiftTermProcessRunner(paths: paths, logger: logger)
+        let commandExecutionRouter = CommandExecutionRouter(
+            paths: paths,
+            pipeRunner: commandRunner,
+            interactiveRunner: terminalRunner,
+            coordinator: engineCoordinator,
+            eventBus: eventBus,
+            processRole: .gui,
+            proxyConfigProvider: {
+                try? proxySyncService.currentEffectiveProxyConfig()
+            }
+        )
         let terminalSessionManager = TerminalSessionManager(
             paths: paths,
             provenanceVerifier: vfoxService.provenanceVerifier,
@@ -158,6 +159,7 @@ struct RackRuntimeContainer {
             fileSystemWatcher: fileSystemWatcher,
             engineCoordinator: engineCoordinator,
             commandRunner: commandRunner,
+            commandExecutionRouter: commandExecutionRouter,
             httpFetcher: httpFetcher,
             diagnosticsLogger: logger,
             environmentProbeService: environmentProbeService,
@@ -168,9 +170,7 @@ struct RackRuntimeContainer {
             shellConfigStore: shellConfigStore,
             quickLaunchEngine: quickLaunchEngine,
             aiClientConfigAdapter: aiClientConfigAdapter,
-            onboardingBootstrapUseCase: onboardingBootstrapUseCase,
             actionPlanWorkflowUseCase: actionPlanWorkflowUseCase,
-            workspaceSnapshotCoordinator: workspaceSnapshotCoordinator,
             startupJanitorUseCase: startupJanitorUseCase,
             terminalRunner: terminalRunner,
             terminalSessionManager: terminalSessionManager,

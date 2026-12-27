@@ -117,11 +117,15 @@ extension AppShellState {
             var completedIndices = presentedPlan.completedOperationIndices
             var inventoryRefreshFailures: [(target: String, error: RackError?)] = []
             var wasCancelled = false
+            var shouldPromoteNext = false
 
             defer {
                 self.activeWorkflowTask = nil
                 self.activePlanExecution = nil
                 self.isWorkflowRunning = false
+                if shouldPromoteNext {
+                    self.promoteNextQueuedPlanIfIdle()
+                }
             }
 
             do {
@@ -236,15 +240,15 @@ extension AppShellState {
                     )
                 }
 
-                self.promoteNextQueuedPlanIfIdle()
+                shouldPromoteNext = true
             } catch {
                 if Task.isCancelled {
-                    self.promoteNextQueuedPlanIfIdle()
+                    shouldPromoteNext = true
                     return
                 }
                 if let rackError = error as? RackError, BrewService.isSelfUpgradeBlockedError(rackError) {
                     self.presentSelfUpgradeGuard(command: BrewService.selfUpgradeTerminalCommand)
-                    self.promoteNextQueuedPlanIfIdle()
+                    shouldPromoteNext = true
                     return
                 }
                 let retryPlan = PresentedActionPlan(

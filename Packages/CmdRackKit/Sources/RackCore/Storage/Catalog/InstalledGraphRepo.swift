@@ -157,7 +157,7 @@ public struct InstalledGraphRepo: Sendable {
                         version: installedVersion,
                         tap: row[21],
                         runtimeOwner: itemKind == .formula
-                            ? RuntimeGuardrail.runtimeOwnerTag(forFormulaToken: token) : nil
+                            ? RuntimeOwnershipClassifier.runtimeOwnerTag(forFormulaToken: token) : nil
                     )
                 }
                 return BrewSearchResult(

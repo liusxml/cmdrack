@@ -4,12 +4,13 @@ import SwiftUI
 /// Installed Homebrew taps & `trust.json` management sheet.
 /// Owns a transient `@State private var sheetStore` so dismissal releases memory immediately.
 struct BrewTapTrustSheet: View {
-    @State private var sheetStore: BrewTapTrustSheetStore
+    @State private var sheetStore = BrewTapTrustSheetStore()
+    let appState: AppShellState
     let isAppWriteTaskActive: Bool
     let onDismiss: () -> Void
 
     init(appState: AppShellState, isAppWriteTaskActive: Bool, onDismiss: @escaping () -> Void) {
-        _sheetStore = State(initialValue: BrewTapTrustSheetStore(appState: appState))
+        self.appState = appState
         self.isAppWriteTaskActive = isAppWriteTaskActive
         self.onDismiss = onDismiss
     }
@@ -41,7 +42,7 @@ struct BrewTapTrustSheet: View {
                         style: .topStrip,
                         message: errorMessage,
                         actionTitle: String(localized: "brewops.common.retry", defaultValue: "Retry", table: "BrewOps"),
-                        onAction: { sheetStore.loadTaps() }
+                        onAction: { Task { await sheetStore.loadTaps() } }
                     )
                 } else if let statusMessage = sheetStore.statusMessage {
                     RackInlineBanner(severity: .info, style: .topStrip, message: statusMessage)
@@ -80,7 +81,7 @@ struct BrewTapTrustSheet: View {
         }
         .secondaryFooter {
             Button {
-                sheetStore.loadTaps()
+                Task { await sheetStore.loadTaps() }
             } label: {
                 Label(
                     String(localized: "brewops.common.refresh", defaultValue: "Refresh", table: "BrewOps"),
@@ -92,7 +93,8 @@ struct BrewTapTrustSheet: View {
             .accessibilityIdentifier("cmdrack.brew.tapsRefresh")
         }
         .task {
-            sheetStore.loadTaps()
+            sheetStore.configureIfNeeded(appState: appState)
+            await sheetStore.loadTaps()
         }
     }
 

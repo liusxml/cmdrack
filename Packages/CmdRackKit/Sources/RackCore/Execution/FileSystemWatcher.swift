@@ -126,7 +126,7 @@ public actor FileSystemWatcher {
         if let unmountedVolumePath, !unmountedVolumePath.isEmpty {
             disconnected.append(unmountedVolumePath)
         }
-        if let sdkPath = VfoxDiskInventoryScanner(paths: paths).readConfiguredSDKPath() {
+        if let sdkPath = EnvironmentParsing.readVfoxConfiguredSDKPath(from: paths.vfoxConfigFileURL) {
             let expanded = AppPaths.expandTilde(sdkPath, homeDirectoryURL: paths.homeDirectoryURL).path
             if !volumeOnlineChecker(expanded), !disconnected.contains(expanded) {
                 disconnected.append(expanded)

@@ -185,7 +185,7 @@ struct QuickLaunchView: View {
                     entry: entry,
                     icon: store.icon(for: entry.targetPath),
                     appExists: store.targetAppExists(at: entry.targetPath),
-                    isSelected: store.selectedAliasID == entry.id,
+                    isSelected: false,
                     isBusy: store.isSaving,
                     onToggleEnabled: { enabled in
                         await store.setAliasEnabled(entry, enabled: enabled)

@@ -10,16 +10,8 @@ public struct ProxySyncService: Sendable {
     public static let vfoxCommandTimeout: Duration = .seconds(15)
 
     /// All 8 managed lowercase/uppercase proxy environment variable keys stripped before overlaying active settings.
-    public static let managedProxyEnvironmentKeys: Set<String> = [
-        "http_proxy",
-        "HTTP_PROXY",
-        "https_proxy",
-        "HTTPS_PROXY",
-        "all_proxy",
-        "ALL_PROXY",
-        "no_proxy",
-        "NO_PROXY",
-    ]
+    public static let managedProxyEnvironmentKeys: Set<String> =
+        EnvironmentParsing.managedProxyEnvironmentKeys
 
     internal static let supportedManualSchemes: Set<String> = ["http", "https"]
 

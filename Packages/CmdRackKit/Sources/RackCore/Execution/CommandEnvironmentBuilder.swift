@@ -129,8 +129,8 @@ public enum CommandEnvironmentBuilder: Sendable {
         env["PATH"] = buildOrderedPATH(prefixURL: paths.homebrewPrefixURL, existing: env["PATH"])
 
         // Strip stale proxy keys first so disabled or changed configs never leak old values.
-        var removals: Set<String> = ProxySyncService.managedProxyEnvironmentKeys
-        for key in ProxySyncService.managedProxyEnvironmentKeys {
+        var removals: Set<String> = EnvironmentParsing.managedProxyEnvironmentKeys
+        for key in EnvironmentParsing.managedProxyEnvironmentKeys {
             env.removeValue(forKey: key)
         }
 
@@ -286,7 +286,7 @@ public enum CommandEnvironmentBuilder: Sendable {
             guard let value = nonEmptyTrimmed(raw) else {
                 continue
             }
-            guard let scheme = BrewEnvPatcher.extractScheme(from: value) else {
+            guard let scheme = EnvironmentParsing.extractScheme(from: value) else {
                 throw .proxyProtocolUnsupported(scheme: "unknown", target: "vfox")
             }
             if scheme != "http" && scheme != "https" {
@@ -364,7 +364,7 @@ public enum CommandEnvironmentBuilder: Sendable {
             ]
         }
 
-        let entries = BrewEnvPatcher.parse(content: content)
+        let entries = EnvironmentParsing.parseBrewEnv(content: content)
         var findings: [BrewEnvOverrideFinding] = []
         if let val = entries["HOMEBREW_NO_SUDO"] {
             let trimmed = val.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()

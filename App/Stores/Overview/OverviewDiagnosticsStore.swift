@@ -16,6 +16,7 @@ extension OverviewStore {
         let generation = cleanupGeneration
         isRunningVulns = true
         recoverableErrorMessage = nil
+        osvDegradedMessage = nil
         defer {
             if generation == cleanupGeneration {
                 isRunningVulns = false
@@ -27,7 +28,6 @@ extension OverviewStore {
             guard !Task.isCancelled, generation == cleanupGeneration else { return }
             vulnsReport = report
             vulnsUpdatedAt = report.updatedAt
-            publishSidebarBadges(to: appState)
         } catch {
             guard !Task.isCancelled, generation == cleanupGeneration else { return }
             recoverableErrorMessage = CredentialRedactor.redact(error.localizedDescription())
@@ -37,6 +37,35 @@ extension OverviewStore {
                 retryAction: { [weak self] in
                     await self?.runVulnerabilityScan()
                 }
+            )
+        }
+
+        await runDualLayerOSVScan(from: appState, generation: generation)
+        guard !Task.isCancelled, generation == cleanupGeneration else { return }
+        publishSidebarBadges(to: appState)
+    }
+
+    private func runDualLayerOSVScan(from appState: AppShellState, generation: UInt64) async {
+        let osvClient = BrewOSVBatchClient(
+            httpFetcher: appState.httpFetcher, osvCacheRepo: appState.catalogStore.osvCache
+        )
+        let dualEngine = BrewOSVSecurityEngine(
+            paths: appState.paths, catalogStore: appState.catalogStore, osvClient: osvClient
+        )
+        let proxy = try? appState.proxySyncService.currentEffectiveProxyConfig()
+        do {
+            let report = try await dualEngine.scanInstalledFormulae(proxyConfig: proxy)
+            guard !Task.isCancelled, generation == cleanupGeneration else { return }
+            osvScanReport = report
+            osvDegradedMessage = nil
+        } catch {
+            guard !Task.isCancelled, generation == cleanupGeneration else { return }
+            let localEngine = BrewOSVSecurityEngine(paths: appState.paths, catalogStore: appState.catalogStore)
+            osvScanReport = try? await localEngine.scanInstalledFormulae()
+            osvDegradedMessage = String(
+                localized: "overview.vulns.osv_offline_degraded",
+                defaultValue: "OSV network check unavailable — showing local Homebrew advisory matches.",
+                table: "CoreViews"
             )
         }
     }
@@ -217,6 +246,37 @@ extension OverviewStore {
             }
         }
         fixableHighVulnItems = items
+    }
+
+    internal func recomputeOSVFindingItems() {
+        guard let report = osvScanReport else {
+            osvFindingItems = []
+            return
+        }
+        let ranked = report.findings.filter { $0.status == .affected || $0.status == .unverifiedCommitRange }
+            .sorted { lhs, rhs in
+                if lhs.status != rhs.status { return lhs.status == .affected }
+                return lhs.formulaToken.localizedCaseInsensitiveCompare(rhs.formulaToken) == .orderedAscending
+            }
+        osvFindingItems = ranked.prefix(8).enumerated().map { index, finding in
+            let label = finding.identifiers.first ?? finding.vulnID
+            let summary =
+                if let fixedIn = finding.fixedIn, !fixedIn.isEmpty {
+                    "\(label) → \(fixedIn)"
+                } else if let severity = finding.severity, !severity.isEmpty {
+                    "\(label) (\(severity))"
+                } else {
+                    label
+                }
+            return OverviewOSVFindingItem(
+                id: "\(finding.source.rawValue):\(finding.formulaToken):\(finding.vulnID)#\(index)",
+                formula: finding.formulaToken,
+                version: finding.installedVersion,
+                source: finding.source,
+                status: finding.status,
+                advisorySummary: summary
+            )
+        }
     }
 
     internal func recomputeBrewDoctorFindingItems() {

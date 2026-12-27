@@ -4,11 +4,12 @@ import SwiftUI
 /// Snapshot history browser, line-by-line diff preview, and atomic rollback sheet.
 /// Owns a transient `@State private var sheetStore` so dismissal releases memory immediately.
 struct ConfigRollbackSheet: View {
-    @State private var sheetStore: ConfigRollbackSheetStore
+    @State private var sheetStore = ConfigRollbackSheetStore()
+    let appState: AppShellState
     let onDismiss: () -> Void
 
     init(appState: AppShellState, onDismiss: @escaping () -> Void) {
-        _sheetStore = State(initialValue: ConfigRollbackSheetStore(appState: appState))
+        self.appState = appState
         self.onDismiss = onDismiss
     }
 
@@ -90,7 +91,7 @@ struct ConfigRollbackSheet: View {
         }
         .secondaryFooter {
             Button {
-                sheetStore.loadSnapshots()
+                Task { await sheetStore.loadSnapshots() }
             } label: {
                 Label(
                     String(localized: "brewops.common.refresh", defaultValue: "Refresh", table: "BrewOps"),
@@ -99,8 +100,9 @@ struct ConfigRollbackSheet: View {
             }
             .buttonStyle(.bordered)
         }
-        .onAppear {
-            sheetStore.loadSnapshots()
+        .task {
+            sheetStore.configureIfNeeded(appState: appState)
+            await sheetStore.loadSnapshots()
         }
     }
 

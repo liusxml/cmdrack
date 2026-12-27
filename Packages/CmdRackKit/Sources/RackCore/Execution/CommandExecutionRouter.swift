@@ -330,19 +330,21 @@ public actor CommandExecutionRouter {
             targets.append(token)
         }
         if hasFormulaFlag && !hasCaskFlag { return }
-        let targetsCmdRack = targets.contains { BrewService.isCmdRackCaskIdentifier($0) }
+        let targetsCmdRack = targets.contains { BrewSelfUpgradePolicy.isCmdRackCaskIdentifier($0) }
         if subcommand == "upgrade", targets.isEmpty || targetsCmdRack {
-            throw BrewService.makeSelfUpgradeBlockedError(action: .upgrade, target: BrewService.selfUpgradeCaskToken)
+            throw BrewSelfUpgradePolicy.makeBlockedError(
+                actionName: "upgrade", target: BrewSelfUpgradePolicy.caskToken)
         }
         if subcommand == "reinstall", targetsCmdRack {
-            throw BrewService.makeSelfUpgradeBlockedError(action: .reinstall, target: BrewService.selfUpgradeCaskToken)
+            throw BrewSelfUpgradePolicy.makeBlockedError(
+                actionName: "reinstall", target: BrewSelfUpgradePolicy.caskToken)
         }
         if subcommand == "install", targetsCmdRack {
             let entry = paths.homebrewCaskroomURL
-                .appendingPathComponent(BrewService.selfUpgradeCaskToken, isDirectory: true)
+                .appendingPathComponent(BrewSelfUpgradePolicy.caskToken, isDirectory: true)
             if hasAdoptFlag || UnsafeDarwinBridge.inspectPath(entry.path).exists {
-                throw BrewService.makeSelfUpgradeBlockedError(
-                    action: .install, target: BrewService.selfUpgradeCaskToken)
+                throw BrewSelfUpgradePolicy.makeBlockedError(
+                    actionName: "install", target: BrewSelfUpgradePolicy.caskToken)
             }
         }
     }
@@ -355,7 +357,7 @@ public actor CommandExecutionRouter {
             if key.hasPrefix("__VFOX_")
                 || key.hasPrefix("DYLD_")
                 || key.hasPrefix("LD_")
-                || ProxySyncService.managedProxyEnvironmentKeys.contains(key)
+                || EnvironmentParsing.managedProxyEnvironmentKeys.contains(key)
                 || key == "SUDO_ASKPASS"
             {
                 continue

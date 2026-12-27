@@ -55,42 +55,93 @@ final class VfoxMigrationSheetStore {
     var isDestinationImporterPresented = false
     var migrationPreflight: VfoxSDKMigrationPreflight?
 
-    func installWithAlias(plugin: String, appState: AppShellState) async {
+    func installWithAlias(
+        plugin: String,
+        appState: AppShellState,
+        onDismissBeforePTY: () -> Void
+    ) async {
         guard !isWorking else { return }
-        let workflows = VfoxAdvancedWorkflows(paths: appState.paths)
+        let verifier = appState.vfoxService.provenanceVerifier
+        let workflows = VfoxAdvancedWorkflows(paths: appState.paths, provenanceVerifier: verifier)
         errorMessage = nil
         statusMessage = nil
 
+        let descriptor: TypedCommandDescriptor
         do {
-            let descriptor = try workflows.installWithAliasDescriptor(
+            descriptor = try workflows.installWithAliasDescriptor(
                 plugin: plugin,
                 version: installVersionText,
                 alias: installAliasText
             )
-            if appState.isPreviewMode || appState.isUITestMode {
-                statusMessage = descriptor.arguments.joined(separator: " ")
-                return
+            if !appState.isPreviewMode && !appState.isUITestMode {
+                _ = try verifier.verifyTrustedForAutoExecution(plugin: plugin)
             }
-            isWorking = true
-            defer { isWorking = false }
-            _ = try await run(descriptor, appState: appState, provenancePlugin: plugin)
-            statusMessage = String(
-                localized: "vfox.adv.install.success",
-                defaultValue: "Installed \(plugin)@\(installVersionText) as '\(installAliasText)'.",
-                table: "VfoxWorkbench"
-            )
         } catch {
             errorMessage = CredentialRedactor.redact(error.localizedDescription)
+            return
+        }
+
+        if appState.isPreviewMode || appState.isUITestMode {
+            statusMessage = descriptor.arguments.joined(separator: " ")
+            return
+        }
+        guard !appState.hasActiveWriteTask else {
+            let busyTask =
+                appState.activeTask?.title ?? appState.activePlanExecution?.currentStepDescription ?? "Active task"
+            errorMessage = RackError.engineBusy(engine: EngineKind.vfox.rawValue, activeTask: busyTask)
+                .localizedDescription()
+            return
+        }
+
+        let versionLabel = installVersionText
+        let aliasLabel = installAliasText
+        let router = appState.commandExecutionRouter
+        let errorCenter = appState.errorCenter
+        let vfoxStore = appState.workspaceStores.vfox
+        let paths = appState.paths
+        let configuredSDKPath = await Task.detached(priority: .userInitiated) {
+            VfoxDiskInventoryScanner(paths: paths).readConfiguredSDKPath()
+        }.value
+
+        onDismissBeforePTY()
+        appState.expandAndFocusTerminalDrawer()
+
+        Task { @MainActor in
+            do throws(RackError) {
+                _ = try await router.execute(
+                    descriptor,
+                    taskTitle: "vfox install \(plugin)@\(versionLabel) --as \(aliasLabel)",
+                    configuredSDKPath: configuredSDKPath
+                )
+                vfoxStore.statusMessage = String(
+                    localized: "vfox.adv.install.success",
+                    defaultValue: "Installed \(plugin)@\(versionLabel) as '\(aliasLabel)'.",
+                    table: "VfoxWorkbench"
+                )
+            } catch {
+                errorCenter.present(error, context: "vfox install --as")
+            }
         }
     }
 
     func checkDetectHook(plugin: String, appState: AppShellState) {
         errorMessage = nil
         statusMessage = nil
-        let workflows = VfoxAdvancedWorkflows(paths: appState.paths)
-        let pluginDir = appState.paths.vfoxPluginsDirURL.appendingPathComponent(plugin, isDirectory: true)
+        guard let pluginDir = appState.vfoxService.installedPluginDirectory(for: plugin) else {
+            detectLinkOutcome = .requiresManualPath(
+                plugin: plugin,
+                reason: "Plugin '\(plugin)' is not installed; install it first or specify the local SDK path manually."
+            )
+            return
+        }
+        let verifier = appState.vfoxService.provenanceVerifier
+        let workflows = VfoxAdvancedWorkflows(paths: appState.paths, provenanceVerifier: verifier)
         do {
-            detectLinkOutcome = try workflows.detectAndLinkPlan(plugin: plugin, pluginDir: pluginDir)
+            detectLinkOutcome = try workflows.detectAndLinkPlan(
+                plugin: plugin,
+                pluginDir: pluginDir,
+                provenanceVerifier: verifier
+            )
         } catch {
             errorMessage = CredentialRedactor.redact(error.localizedDescription)
         }
@@ -107,7 +158,12 @@ final class VfoxMigrationSheetStore {
         isWorking = true
         defer { isWorking = false }
         do {
-            _ = try await run(descriptor, appState: appState, provenancePlugin: plugin)
+            _ = try await run(
+                descriptor,
+                appState: appState,
+                taskTitle: "vfox link --detect \(plugin)",
+                provenancePlugin: plugin
+            )
             statusMessage = String(
                 localized: "vfox.adv.link.success",
                 defaultValue: "Linked local SDK for '\(plugin)'.",
@@ -130,7 +186,10 @@ final class VfoxMigrationSheetStore {
         guard !isWorking else { return }
         errorMessage = nil
         statusMessage = nil
-        let workflows = VfoxAdvancedWorkflows(paths: appState.paths)
+        let workflows = VfoxAdvancedWorkflows(
+            paths: appState.paths,
+            provenanceVerifier: appState.vfoxService.provenanceVerifier
+        )
         do {
             let descriptor = try workflows.manualLinkDescriptor(
                 plugin: plugin,
@@ -143,7 +202,12 @@ final class VfoxMigrationSheetStore {
             }
             isWorking = true
             defer { isWorking = false }
-            _ = try await run(descriptor, appState: appState, provenancePlugin: plugin)
+            _ = try await run(
+                descriptor,
+                appState: appState,
+                taskTitle: "vfox link \(plugin)",
+                provenancePlugin: plugin
+            )
             statusMessage = String(
                 localized: "vfox.adv.link.success",
                 defaultValue: "Linked local SDK for '\(plugin)'.",
@@ -162,8 +226,8 @@ final class VfoxMigrationSheetStore {
         }
         let descriptor = TypedCommandDescriptor.vfoxRead(paths: appState.paths, arguments: ["alias", "list", plugin])
         do {
-            let output = try await run(descriptor, appState: appState)
-            aliasesState = .loaded(VfoxAdvancedWorkflows.parseAliasListOutput(output.stdoutString))
+            let output = try await run(descriptor, appState: appState, taskTitle: "vfox alias list \(plugin)")
+            aliasesState = .loaded(VfoxAdvancedWorkflows.parseAliasListOutput(output.pipeOutput?.stdoutString ?? ""))
         } catch {
             aliasesState.fail(message: CredentialRedactor.redact(error.localizedDescription))
         }
@@ -190,7 +254,7 @@ final class VfoxMigrationSheetStore {
             }
             isWorking = true
             defer { isWorking = false }
-            _ = try await run(descriptor, appState: appState)
+            _ = try await run(descriptor, appState: appState, taskTitle: "vfox alias set \(plugin)")
             aliasNameDraft = ""
             aliasVersionDraft = ""
             await refreshAliases(plugin: plugin, appState: appState)
@@ -214,7 +278,7 @@ final class VfoxMigrationSheetStore {
             }
             isWorking = true
             defer { isWorking = false }
-            _ = try await run(descriptor, appState: appState)
+            _ = try await run(descriptor, appState: appState, taskTitle: "vfox alias unset \(plugin)")
             await refreshAliases(plugin: plugin, appState: appState)
         } catch {
             errorMessage = CredentialRedactor.redact(error.localizedDescription)
@@ -233,7 +297,7 @@ final class VfoxMigrationSheetStore {
         isWorking = true
         defer { isWorking = false }
         do {
-            _ = try await run(descriptor, appState: appState)
+            _ = try await run(descriptor, appState: appState, taskTitle: "vfox env --cleanup")
             statusMessage = String(
                 localized: "vfox.adv.cleanup.success",
                 defaultValue: "Cleaned stale vfox transient environment directories.",
@@ -252,40 +316,6 @@ final class VfoxMigrationSheetStore {
         }
     }
 
-    func runMigrationPreflight(recentProjects: [RecentProjectRecord], appState: AppShellState) {
-        errorMessage = nil
-        statusMessage = nil
-        migrationPreflight = nil
-        let trimmedDest = destinationPathText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedDest.isEmpty else {
-            errorMessage = String(
-                localized: "vfox.adv.migrate.missing_dest",
-                defaultValue: "Choose a destination directory before running migration preflight.",
-                table: "VfoxWorkbench"
-            )
-            return
-        }
-        let configured = VfoxDiskInventoryScanner(paths: appState.paths).readConfiguredSDKPath()
-        let sourceURL =
-            if let configured {
-                AppPaths.expandTilde(configured, homeDirectoryURL: appState.paths.homeDirectoryURL)
-            } else {
-                appState.paths.vfoxPluginsDirURL
-                    .deletingLastPathComponent()
-                    .appendingPathComponent("cache", isDirectory: true)
-            }
-        let destURL = AppPaths.expandTilde(trimmedDest, homeDirectoryURL: appState.paths.homeDirectoryURL)
-        do {
-            migrationPreflight = try VfoxAdvancedWorkflows(paths: appState.paths).preflightMigrateSDKPath(
-                sourceDir: sourceURL,
-                destinationDir: destURL,
-                recentProjects: recentProjects.map(\.path)
-            )
-        } catch {
-            errorMessage = CredentialRedactor.redact(error.localizedDescription)
-        }
-    }
-
     func revealProjectExplicitly(_ path: String) {
         let url = URL(fileURLWithPath: path, isDirectory: true)
         NSWorkspace.shared.activateFileViewerSelecting([url])
@@ -294,40 +324,20 @@ final class VfoxMigrationSheetStore {
     private func run(
         _ descriptor: TypedCommandDescriptor,
         appState: AppShellState,
+        taskTitle: String,
         provenancePlugin: String? = nil
-    ) async throws(RackError) -> CommandOutput {
+    ) async throws(RackError) -> RoutedCommandResult {
         if let provenancePlugin {
             _ = try appState.vfoxService.provenanceVerifier.verifyTrustedForAutoExecution(plugin: provenancePlugin)
         }
         let paths = appState.paths
-        let commandRunner = appState.commandRunner
-        let proxyConfig = try? appState.proxySyncService.currentEffectiveProxyConfig()
-        return try await Self.execute(
+        let configuredSDKPath = await Task.detached(priority: .userInitiated) {
+            VfoxDiskInventoryScanner(paths: paths).readConfiguredSDKPath()
+        }.value
+        return try await appState.commandExecutionRouter.execute(
             descriptor,
-            paths: paths,
-            commandRunner: commandRunner,
-            proxyConfig: proxyConfig
+            taskTitle: taskTitle,
+            configuredSDKPath: configuredSDKPath
         )
-    }
-
-    private nonisolated static func execute(
-        _ descriptor: TypedCommandDescriptor,
-        paths: AppPaths,
-        commandRunner: StructuredPipeRunner,
-        proxyConfig: ProxyConfig?
-    ) async throws(RackError) -> CommandOutput {
-        try await CommandEnvironmentBuilder.withPreparedEnvironment(
-            for: descriptor,
-            paths: paths,
-            processRole: .gui,
-            proxyConfig: proxyConfig
-        ) { prepared async throws(RackError) -> CommandOutput in
-            try await commandRunner.run(
-                descriptor.toCommandSpec(
-                    environmentAdditions: prepared.environment,
-                    environmentRemovals: prepared.removals
-                )
-            )
-        }
     }
 }

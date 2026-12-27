@@ -212,43 +212,11 @@ public struct VfoxDiskInventoryScanner: Sendable {
 
     /// Pure-Swift extraction of `storage.sdkPath` from `$HOME/.vfox/config.yaml` (no YAML library, ignores symlinks).
     public func readConfiguredSDKPath() -> String? {
-        let configURL = paths.vfoxConfigFileURL
-        let status = UnsafeDarwinBridge.inspectPath(configURL.path)
-        guard status.exists, !status.isSymlink, let text = try? String(contentsOf: configURL, encoding: .utf8) else {
-            return nil
-        }
-        return Self.parseSDKPath(fromConfigYAML: text)
+        EnvironmentParsing.readVfoxConfiguredSDKPath(from: paths.vfoxConfigFileURL)
     }
 
     static func parseSDKPath(fromConfigYAML text: String) -> String? {
-        var inStorage = false
-        var storageIndent = -1
-        for rawLine in text.split(whereSeparator: \.isNewline) {
-            let lineStr = String(rawLine)
-            let stripped = stripInlineComment(lineStr)
-            let trimmed = stripped.trimmingCharacters(in: .whitespaces)
-            if trimmed.isEmpty { continue }
-            let indent = lineStr.prefix(while: { $0 == " " || $0 == "\t" }).count
-
-            if !inStorage {
-                if trimmed == "storage:" {
-                    inStorage = true
-                    storageIndent = indent
-                }
-                continue
-            }
-            if indent <= storageIndent {
-                inStorage = trimmed == "storage:"
-                storageIndent = inStorage ? indent : -1
-                continue
-            }
-            if trimmed.hasPrefix("sdkPath:") {
-                let rawVal = String(trimmed.dropFirst("sdkPath:".count)).trimmingCharacters(in: .whitespaces)
-                let unquoted = unquoteScalar(rawVal)
-                return unquoted.isEmpty ? nil : unquoted
-            }
-        }
-        return nil
+        EnvironmentParsing.parseVfoxSDKPath(fromConfigYAML: text)
     }
 
     static func readProjectVersionBindings(in projectDir: URL) -> [String: String] {
@@ -340,26 +308,10 @@ public struct VfoxDiskInventoryScanner: Sendable {
     }
 
     private static func stripInlineComment(_ line: String) -> String {
-        var inSingle = false
-        var inDouble = false
-        var result = ""
-        for ch in line {
-            if ch == "'" && !inDouble { inSingle.toggle() }
-            if ch == "\"" && !inSingle { inDouble.toggle() }
-            if ch == "#" && !inSingle && !inDouble { break }
-            result.append(ch)
-        }
-        return result
+        EnvironmentParsing.stripInlineComment(line)
     }
 
     private static func unquoteScalar(_ raw: String) -> String {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.count >= 2,
-            (trimmed.hasPrefix("\"") && trimmed.hasSuffix("\""))
-                || (trimmed.hasPrefix("'") && trimmed.hasSuffix("'"))
-        {
-            return String(trimmed.dropFirst().dropLast())
-        }
-        return trimmed
+        EnvironmentParsing.unquoteScalar(raw)
     }
 }

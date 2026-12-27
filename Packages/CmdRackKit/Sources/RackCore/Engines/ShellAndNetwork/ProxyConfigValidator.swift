@@ -133,12 +133,7 @@ extension BrewEnvPatcher {
 
     /// Extracts the lowercased URL scheme (before `://`) from `rawURL`, if present.
     public static func extractScheme(from rawURL: String) -> String? {
-        let trimmed = rawURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let range = trimmed.range(of: "://") else {
-            return nil
-        }
-        let scheme = String(trimmed[..<range.lowerBound]).lowercased()
-        return scheme.isEmpty ? nil : scheme
+        EnvironmentParsing.extractScheme(from: rawURL)
     }
 
     /// Returns `true` when `proxyURL` contains embedded authority credentials (`user@` or `user:pass@`).
@@ -197,53 +192,15 @@ extension BrewEnvPatcher {
     }
 
     internal static func splitLines(_ content: String) -> [String] {
-        guard !content.isEmpty else { return [] }
-        let normalized =
-            content
-            .replacingOccurrences(of: "\r\n", with: "\n")
-            .replacingOccurrences(of: "\r", with: "\n")
-        var lines = normalized.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-        if lines.last == "" {
-            lines.removeLast()
-        }
-        return lines
+        EnvironmentParsing.splitLines(content)
     }
 
     internal static func parseAssignmentLine(_ line: String) -> (String, String)? {
-        let trimmedLeading = line.drop { $0 == " " || $0 == "\t" }
-        guard !trimmedLeading.isEmpty, !trimmedLeading.hasPrefix("#") else {
-            return nil
-        }
-        guard let equalsIndex = trimmedLeading.firstIndex(of: "=") else {
-            return nil
-        }
-        let rawKey = String(trimmedLeading[..<equalsIndex])
-        guard isValidEnvKey(rawKey) else {
-            return nil
-        }
-        let value = String(trimmedLeading[trimmedLeading.index(after: equalsIndex)...])
-        return (rawKey, value)
+        EnvironmentParsing.parseAssignmentLine(line)
     }
 
     internal static func isValidEnvKey(_ key: String) -> Bool {
-        guard let first = key.unicodeScalars.first else { return false }
-        let validStart =
-            (first.value >= 0x41 && first.value <= 0x5A)
-            || (first.value >= 0x61 && first.value <= 0x7A)
-            || first == "_"
-        guard validStart else { return false }
-        for scalar in key.unicodeScalars.dropFirst() {
-            let v = scalar.value
-            let validChar =
-                (v >= 0x30 && v <= 0x39)
-                || (v >= 0x41 && v <= 0x5A)
-                || (v >= 0x61 && v <= 0x7A)
-                || scalar == "_"
-            if !validChar {
-                return false
-            }
-        }
-        return true
+        EnvironmentParsing.isValidEnvKey(key)
     }
 
     internal static func sanitizeSingleLineValue(_ value: String) -> String {

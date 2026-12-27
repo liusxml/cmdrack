@@ -1298,6 +1298,138 @@
           }
         }
       }
+    },
+    "vfox.terminal.tab.task_runner": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Task Runner"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "任务执行器"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "任務執行器"
+          }
+        }
+      }
+    },
+    "vfox.adv.migrate.cache_only_note": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Note: storage.sdkPath relocates cache/ only; $HOME/.vfox/sdks and config.yaml remain fixed."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "提示：storage.sdkPath 仅迁移 cache/ 目录；$HOME/.vfox/sdks 与 config.yaml 保持不变。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "提示：storage.sdkPath 僅遷移 cache/ 目錄；$HOME/.vfox/sdks 與 config.yaml 保持不變。"
+          }
+        }
+      }
+    },
+    "vfox.adv.migrate.copy_command": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copy Migration Command"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "复制迁移命令"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "複製遷移指令"
+          }
+        }
+      }
+    },
+    "vfox.adv.migrate.copied": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copied SDK cache migration command."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已复制 SDK 缓存迁移命令。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已複製 SDK 快取遷移指令。"
+          }
+        }
+      }
+    },
+    "vfox.adv.migrate.apply_config": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apply storage.sdkPath"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "应用 storage.sdkPath"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "套用 storage.sdkPath"
+          }
+        }
+      }
+    },
+    "vfox.adv.migrate.applied": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Updated storage.sdkPath to the selected destination."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已将 storage.sdkPath 更新为所选目标目录。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已將 storage.sdkPath 更新為所選目標目錄。"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

@@ -2,6 +2,29 @@ import AppKit
 import Foundation
 import RackCore
 
+/// Releases registered `NSWorkspace` notification tokens deterministically on `release()` or `deinit`.
+final class WorkspaceObserverBag {
+    private let center: NotificationCenter
+    private var observers: [any NSObjectProtocol]
+
+    init(center: NotificationCenter, observers: [any NSObjectProtocol]) {
+        self.center = center
+        self.observers = observers
+    }
+
+    func release() {
+        guard !observers.isEmpty else { return }
+        for observer in observers {
+            center.removeObserver(observer)
+        }
+        observers.removeAll()
+    }
+
+    deinit {
+        release()
+    }
+}
+
 extension AppShellState {
     // MARK: - Managed Data Cleanup & Container Rebuild
 
@@ -57,6 +80,7 @@ extension AppShellState {
     private func rebuildLiveServicesAfterCleanup() async {
         quickLauncherController.teardown()
         runtime = RackRuntimeContainer.build(paths: paths, logger: diagnosticsLogger, errorCenter: errorCenter)
+        runtimeGeneration &+= 1
         wireCoordinatorCallbacks()
         loadPersistedPreferences()
         startEventListeners()
@@ -154,11 +178,8 @@ extension AppShellState {
         rackEventTask = nil
         caskSyncTask?.cancel()
         caskSyncTask = nil
-        let center = NSWorkspace.shared.notificationCenter
-        for observer in workspaceObservers {
-            center.removeObserver(observer)
-        }
-        workspaceObservers.removeAll()
+        workspaceObserverBag?.release()
+        workspaceObserverBag = nil
         let watcher = fileSystemWatcher
         Task { await watcher.stop() }
     }
@@ -207,7 +228,10 @@ extension AppShellState {
                 )
             }
         }
-        workspaceObservers = [wakeObserver, mountObserver, unmountObserver]
+        workspaceObserverBag = WorkspaceObserverBag(
+            center: center,
+            observers: [wakeObserver, mountObserver, unmountObserver]
+        )
     }
 
     func handleRackEvent(_ event: RackEvent) {
@@ -251,6 +275,8 @@ extension AppShellState {
             }
         case let .volumeDisconnected(unmountedPaths, _):
             diagnosticsLogger.info("Volume disconnected: \(unmountedPaths.joined(separator: ", ")).")
+            workspaceStores.markInactiveStoresDirty(activeSection: selectedSection)
+            workspaceStores.markVfoxDirty()
             refreshSidebarBadges()
             foregroundRefreshToken &+= 1
         }

@@ -26,6 +26,9 @@ struct PlanReviewSheet: View {
 
     @State private var items: [ReviewedOperationItem] = []
     @State private var isReverifying = true
+    @State private var isSubmitting = false
+
+    private var isAnyItemLoading: Bool { items.contains(where: \.isLoading) }
 
     var body: some View {
         RackSheetScaffold(
@@ -37,15 +40,17 @@ struct PlanReviewSheet: View {
             sizing: RackSheetSizing(minWidth: 620, idealWidth: 680, minHeight: 440, idealHeight: 540),
             cancel: RackSheetCancelAction(
                 String(localized: "common.cancel", defaultValue: "Cancel"),
-                accessibilityID: "cmdrack.plan.cancel"
+                accessibilityID: "cmdrack.plan.cancel",
+                isDisabled: isSubmitting || isAnyItemLoading
             ) {
-                appState.dismissPlanReview(id: presentedPlan.id)
+                guard !isSubmitting else { return }
                 dismiss()
             },
             primary: RackSheetPrimaryAction(
                 String(localized: "plan.review.approve_execute", defaultValue: "Approve & Execute"),
                 accessibilityID: "cmdrack.plan.confirm",
-                isDisabled: !canApprove
+                isDisabled: !canApprove,
+                isSubmitting: isSubmitting
             ) {
                 approveAndLaunchExecution()
             }
@@ -225,12 +230,14 @@ struct PlanReviewSheet: View {
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.regular)
+                .disabled(item.isLoading || isSubmitting)
 
                 Button(String(localized: "plan.review.choose_cask", defaultValue: "Choose Cask")) {
                     Task { await selectBrewPackageKind(itemID: item.id, kind: .cask) }
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.regular)
+                .disabled(item.isLoading || isSubmitting)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -287,6 +294,7 @@ struct PlanReviewSheet: View {
                         }
                         .buttonStyle(.borderedProminent)
                         .controlSize(.regular)
+                        .disabled(item.isLoading || isSubmitting)
                     }
 
                     Button(
@@ -299,6 +307,7 @@ struct PlanReviewSheet: View {
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.regular)
+                    .disabled(item.isLoading || isSubmitting)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -362,7 +371,7 @@ struct PlanReviewSheet: View {
 
     private var canApprove: Bool {
         let unfinished = items.filter { !$0.isCompleted }
-        guard !isReverifying, !appState.hasActiveWriteTask, !unfinished.isEmpty else {
+        guard !isReverifying, !isSubmitting, !isAnyItemLoading, !appState.hasActiveWriteTask, !unfinished.isEmpty else {
             return false
         }
         return unfinished.allSatisfy { item in
@@ -378,6 +387,7 @@ struct PlanReviewSheet: View {
 
     private func runLiveVerification() async {
         isReverifying = true
+        defer { isReverifying = false }
         let completedSet = presentedPlan.completedOperationIndices
         items = presentedPlan.plan.operations.enumerated().map { index, operation in
             let done = completedSet.contains(index)
@@ -391,9 +401,19 @@ struct PlanReviewSheet: View {
         }
 
         for index in items.indices where !items[index].isCompleted {
+            if Task.isCancelled {
+                for idx in items.indices where items[idx].isLoading {
+                    items[idx].isLoading = false
+                }
+                return
+            }
             await verifyOperation(at: index, bypassRuntimeGuardrail: false)
         }
-        isReverifying = false
+        if Task.isCancelled {
+            for idx in items.indices where items[idx].isLoading {
+                items[idx].isLoading = false
+            }
+        }
     }
 
     private func verifyOperation(
@@ -572,6 +592,7 @@ struct PlanReviewSheet: View {
 
     private func approveAndLaunchExecution() {
         guard canApprove else { return }
+        isSubmitting = true
         let unfinished =
             items
             .filter { !$0.isCompleted }

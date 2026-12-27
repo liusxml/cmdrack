@@ -4,12 +4,13 @@ import SwiftUI
 /// Native Homebrew 7.x launchd services & raw `0600` `.env` editor sheet.
 /// Owns a transient `@State private var sheetStore` so dismissal releases memory immediately.
 struct BrewServicesSheet: View {
-    @State private var sheetStore: BrewServicesSheetStore
+    @State private var sheetStore = BrewServicesSheetStore()
+    let appState: AppShellState
     let isAppWriteTaskActive: Bool
     let onDismiss: () -> Void
 
     init(appState: AppShellState, isAppWriteTaskActive: Bool, onDismiss: @escaping () -> Void) {
-        _sheetStore = State(initialValue: BrewServicesSheetStore(appState: appState))
+        self.appState = appState
         self.isAppWriteTaskActive = isAppWriteTaskActive
         self.onDismiss = onDismiss
     }
@@ -81,6 +82,7 @@ struct BrewServicesSheet: View {
             .accessibilityIdentifier("cmdrack.brew.servicesRefresh")
         }
         .task {
+            sheetStore.configureIfNeeded(appState: appState)
             await sheetStore.loadServices()
         }
     }
@@ -148,14 +150,26 @@ struct BrewServicesSheet: View {
                             HStack(spacing: RackSpacing.xs) {
                                 statusBadge(for: service.status)
                                 if let pid = service.pid {
-                                    Text("PID \(pid)")
-                                        .font(RackTypography.code)
-                                        .foregroundStyle(.secondary)
+                                    Text(
+                                        String(
+                                            localized: "brewops.services.pid",
+                                            defaultValue: "PID \(pid)",
+                                            table: "BrewOps"
+                                        )
+                                    )
+                                    .font(RackTypography.code)
+                                    .foregroundStyle(.secondary)
                                 }
                                 if let exitCode = service.exitCode {
-                                    Text("exit \(exitCode)")
-                                        .font(RackTypography.code)
-                                        .foregroundStyle(.secondary)
+                                    Text(
+                                        String(
+                                            localized: "brewops.services.exit_code",
+                                            defaultValue: "exit \(exitCode)",
+                                            table: "BrewOps"
+                                        )
+                                    )
+                                    .font(RackTypography.code)
+                                    .foregroundStyle(.secondary)
                                 }
                             }
 
@@ -227,13 +241,27 @@ struct BrewServicesSheet: View {
 
                 ForEach($sheetStore.envRows) { $row in
                     HStack(spacing: RackSpacing.xs) {
-                        TextField("KEY", text: $row.key)
-                            .textFieldStyle(.roundedBorder)
-                            .font(RackTypography.code)
-                            .frame(maxWidth: 160)
-                        TextField("VALUE", text: $row.value)
-                            .textFieldStyle(.roundedBorder)
-                            .font(RackTypography.code)
+                        TextField(
+                            String(
+                                localized: "brewops.services.env.row_key_placeholder",
+                                defaultValue: "KEY",
+                                table: "BrewOps"
+                            ),
+                            text: $row.key
+                        )
+                        .textFieldStyle(.roundedBorder)
+                        .font(RackTypography.code)
+                        .frame(maxWidth: 160)
+                        TextField(
+                            String(
+                                localized: "brewops.services.env.row_value_placeholder",
+                                defaultValue: "VALUE",
+                                table: "BrewOps"
+                            ),
+                            text: $row.value
+                        )
+                        .textFieldStyle(.roundedBorder)
+                        .font(RackTypography.code)
                         Button {
                             sheetStore.removeEnvRow(id: row.id)
                         } label: {
@@ -349,7 +377,12 @@ struct BrewServicesSheet: View {
         switch kind {
         case .modern: "sh.brew"
         case .legacy: "homebrew.mxcl"
-        case .custom: "custom"
+        case .custom:
+            String(
+                localized: "brewops.services.plist_kind.custom",
+                defaultValue: "Custom",
+                table: "BrewOps"
+            )
         }
     }
 }

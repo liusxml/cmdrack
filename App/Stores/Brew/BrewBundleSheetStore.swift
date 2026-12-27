@@ -9,25 +9,27 @@ import RackCore
 final class BrewBundleSheetStore {
     var selectedFileURL: URL?
     var bundlePlan: BrewBundlePlan?
+    var dedupedVfoxRedirects: [OwnershipClassification] = []
+    var brewEnvWarnings: [BrewEnvOverrideFinding] = []
+    var sanitizedBrewEnvWarnings: [String] = []
     var isImporting = false
     var isExecuting = false
     var statusMessage: String?
     var errorMessage: String?
 
-    @ObservationIgnored private let orchestrator: BrewBundleOrchestrator
-    @ObservationIgnored private let router: CommandExecutionRouter
+    @ObservationIgnored private weak var appState: AppShellState?
+    @ObservationIgnored private var orchestrator: BrewBundleOrchestrator?
 
-    init(appState: AppShellState) {
+    init() {}
+
+    func configureIfNeeded(appState: AppShellState) {
+        guard self.appState !== appState else { return }
+        self.appState = appState
         self.orchestrator = BrewBundleOrchestrator(
             paths: appState.paths,
             runtimeGuardrail: appState.runtimeGuardrail
         )
-        self.router = CommandExecutionRouter(
-            paths: appState.paths,
-            pipeRunner: appState.commandRunner,
-            coordinator: appState.engineCoordinator,
-            eventBus: appState.eventBus
-        )
+        refreshBrewEnvWarnings()
     }
 
     var canExecute: Bool {
@@ -35,7 +37,19 @@ final class BrewBundleSheetStore {
         return bundlePlan.isSafe && bundlePlan.totalBrewInstallCount > 0 && !isExecuting
     }
 
+    func refreshBrewEnvWarnings() {
+        guard let appState else { return }
+        let findings = CommandEnvironmentBuilder.auditBrewEnvOverrides(paths: appState.paths)
+        brewEnvWarnings = findings
+        sanitizedBrewEnvWarnings = findings.map { finding in
+            let fileName = CredentialRedactor.redact(finding.fileURL.lastPathComponent)
+            let safeValue = CredentialRedactor.redact(finding.value)
+            return "[\(finding.scope.rawValue)] \(fileName): \(finding.key)=\(safeValue)"
+        }
+    }
+
     func importBrewfile(from url: URL) {
+        guard let orchestrator else { return }
         let accessed = url.startAccessingSecurityScopedResource()
         defer {
             if accessed { url.stopAccessingSecurityScopedResource() }
@@ -45,10 +59,13 @@ final class BrewBundleSheetStore {
         statusMessage = nil
         defer { isImporting = false }
 
+        refreshBrewEnvWarnings()
         do {
             let plan = try orchestrator.readAndPlan(from: url)
             selectedFileURL = url
             bundlePlan = plan
+            var seenTokens: Set<String> = []
+            dedupedVfoxRedirects = plan.vfoxRedirects.filter { seenTokens.insert($0.formulaToken).inserted }
             if !plan.isSafe {
                 errorMessage = String(
                     localized: "brewops.bundle.error.unsafe",
@@ -58,28 +75,77 @@ final class BrewBundleSheetStore {
             }
         } catch {
             bundlePlan = nil
+            dedupedVfoxRedirects = []
             errorMessage = error.localizedDescription
         }
     }
 
-    func executeSanitizedBundle() async {
-        guard let bundlePlan, bundlePlan.isSafe, !isExecuting else { return }
+    func executeSanitizedBundle(onDismissBeforePTY: () -> Void) {
+        guard let appState, let orchestrator, let bundlePlan, bundlePlan.isSafe, !isExecuting else { return }
+        guard !appState.hasActiveWriteTask else {
+            let busyTask =
+                appState.activeTask?.title ?? appState.activePlanExecution?.currentStepDescription ?? "Active task"
+            errorMessage = RackError.engineBusy(engine: EngineKind.brew.rawValue, activeTask: busyTask)
+                .localizedDescription()
+            return
+        }
+
         isExecuting = true
         errorMessage = nil
         statusMessage = nil
-        defer { isExecuting = false }
 
+        let pkg: BrewBundleExecutionPackage
         do {
-            let pkg = try orchestrator.prepareExecution(for: bundlePlan)
-            defer { BrewBundleOrchestrator.cleanupTempBrewfile(at: pkg.tempBrewfileURL) }
-            _ = try await router.execute(pkg.descriptor, taskTitle: "brew bundle install")
+            pkg = try orchestrator.prepareExecution(for: bundlePlan)
+        } catch {
+            isExecuting = false
+            errorMessage = error.localizedDescription
+            return
+        }
+
+        if appState.isUITestMode || appState.isPreviewMode {
+            BrewBundleOrchestrator.cleanupTempBrewfile(at: pkg.tempBrewfileURL)
+            isExecuting = false
             statusMessage = String(
                 localized: "brewops.bundle.action.completed",
                 defaultValue: "Sanitized Brewfile installation completed.",
                 table: "BrewOps"
             )
-        } catch {
-            errorMessage = error.localizedDescription
+            return
+        }
+
+        // Dismiss the sheet and focus the terminal drawer BEFORE launching Lane B PTY.
+        onDismissBeforePTY()
+        appState.expandAndFocusTerminalDrawer()
+
+        let router = appState.commandExecutionRouter
+        let errorCenter = appState.errorCenter
+        let brewStore = appState.workspaceStores.brew
+        let tempURL = pkg.tempBrewfileURL
+        let descriptor = pkg.descriptor
+        Task { @MainActor in
+            defer { BrewBundleOrchestrator.cleanupTempBrewfile(at: tempURL) }
+            do throws(RackError) {
+                let result = try await router.execute(descriptor, taskTitle: "brew bundle install")
+                if !result.brewEnvWarnings.isEmpty {
+                    let summary = result.brewEnvWarnings
+                        .map { "\($0.key)=\(CredentialRedactor.redact($0.value))" }
+                        .joined(separator: ", ")
+                    brewStore.syncStatusMessage = String(
+                        localized: "brewops.bundle.env_warnings_banner",
+                        defaultValue: "brew.env override warnings detected: \(summary)",
+                        table: "BrewOps"
+                    )
+                } else {
+                    brewStore.syncStatusMessage = String(
+                        localized: "brewops.bundle.action.completed",
+                        defaultValue: "Sanitized Brewfile installation completed.",
+                        table: "BrewOps"
+                    )
+                }
+            } catch {
+                errorCenter.present(error, context: "brew bundle install")
+            }
         }
     }
 
@@ -87,8 +153,8 @@ final class BrewBundleSheetStore {
         guard let text = bundlePlan?.sanitizedBrewfileText, !text.isEmpty else { return }
         RackPasteboard.copy(text)
         statusMessage = String(
-            localized: "brewops.common.copied",
-            defaultValue: "Copied CLI command.",
+            localized: "brewops.bundle.copied",
+            defaultValue: "Copied sanitized Brewfile.",
             table: "BrewOps"
         )
     }

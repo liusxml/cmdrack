@@ -5,13 +5,14 @@ import UniformTypeIdentifiers
 /// Pure-Swift AST-sanitized Brewfile import sheet using non-blocking `.fileImporter`.
 /// Owns a transient `@State private var sheetStore` so dismissal releases memory immediately.
 struct BrewBundleSheet: View {
-    @State private var sheetStore: BrewBundleSheetStore
+    @State private var sheetStore = BrewBundleSheetStore()
     @State private var isImporterPresented = false
+    let appState: AppShellState
     let isAppWriteTaskActive: Bool
     let onDismiss: () -> Void
 
     init(appState: AppShellState, isAppWriteTaskActive: Bool, onDismiss: @escaping () -> Void) {
-        _sheetStore = State(initialValue: BrewBundleSheetStore(appState: appState))
+        self.appState = appState
         self.isAppWriteTaskActive = isAppWriteTaskActive
         self.onDismiss = onDismiss
     }
@@ -38,7 +39,10 @@ struct BrewBundleSheet: View {
                 accessibilityID: "cmdrack.brew.bundleInstall",
                 isDisabled: !sheetStore.canExecute || isAppWriteTaskActive,
                 isSubmitting: sheetStore.isExecuting,
-                action: { Task { await sheetStore.executeSanitizedBundle() } }
+                action: {
+                    sheetStore.configureIfNeeded(appState: appState)
+                    sheetStore.executeSanitizedBundle(onDismissBeforePTY: onDismiss)
+                }
             )
         ) {
             VStack(alignment: .leading, spacing: RackSpacing.md) {
@@ -46,6 +50,19 @@ struct BrewBundleSheet: View {
                     RackInlineBanner(severity: .error, style: .insetCard, message: errorMessage)
                 } else if let statusMessage = sheetStore.statusMessage {
                     RackInlineBanner(severity: .success, style: .insetCard, message: statusMessage)
+                }
+
+                if !sheetStore.sanitizedBrewEnvWarnings.isEmpty {
+                    RackInlineBanner(
+                        severity: .warning,
+                        style: .insetCard,
+                        title: String(
+                            localized: "brewops.bundle.env_warnings.title",
+                            defaultValue: "brew.env Override Warnings",
+                            table: "BrewOps"
+                        ),
+                        message: sheetStore.sanitizedBrewEnvWarnings.joined(separator: "\n")
+                    )
                 }
 
                 pickerBar
@@ -72,7 +89,6 @@ struct BrewBundleSheet: View {
                     .frame(maxWidth: .infinity, minHeight: 200)
                 }
             }
-            .padding(RackSpacing.md)
         }
         .secondaryFooter {
             if let plan = sheetStore.bundlePlan, plan.isSafe, !plan.sanitizedBrewfileText.isEmpty {
@@ -88,6 +104,9 @@ struct BrewBundleSheet: View {
                 .buttonStyle(.bordered)
             }
         }
+        .task {
+            sheetStore.configureIfNeeded(appState: appState)
+        }
         .fileImporter(
             isPresented: $isImporterPresented,
             allowedContentTypes: [.plainText, .data],
@@ -96,6 +115,7 @@ struct BrewBundleSheet: View {
             switch result {
             case let .success(urls):
                 if let url = urls.first {
+                    sheetStore.configureIfNeeded(appState: appState)
                     sheetStore.importBrewfile(from: url)
                 }
             case let .failure(error):
@@ -154,7 +174,7 @@ struct BrewBundleSheet: View {
             }
         }
 
-        if !plan.vfoxRedirects.isEmpty {
+        if !sheetStore.dedupedVfoxRedirects.isEmpty {
             RackSectionCard(
                 title: String(
                     localized: "brewops.bundle.section.vfox_redirects",
@@ -164,7 +184,7 @@ struct BrewBundleSheet: View {
                 systemImage: "wrench.and.screwdriver"
             ) {
                 VStack(alignment: .leading, spacing: RackSpacing.xxs) {
-                    ForEach(plan.vfoxRedirects, id: \.formulaToken) { item in
+                    ForEach(sheetStore.dedupedVfoxRedirects, id: \.formulaToken) { item in
                         HStack(spacing: RackSpacing.xs) {
                             Text(item.formulaToken).font(RackTypography.code)
                             Spacer()

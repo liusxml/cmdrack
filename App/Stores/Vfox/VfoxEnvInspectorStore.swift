@@ -13,7 +13,13 @@ final class VfoxEnvInspectorStore {
     var includeFullEnvironment = false
     var isLoading = false
     var isOpeningShell = false
-    var snapshot: VfoxEnvSnapshot?
+    var snapshot: VfoxEnvSnapshot? {
+        didSet {
+            recomputeCachedEntries()
+        }
+    }
+    var sortedEnvEntries: [(key: String, value: String)] = []
+    var sortedActiveSDKs: [(name: String, version: String)] = []
     var errorMessage: String?
     var statusMessage: String?
     var lastInspectedPlugin: String?
@@ -21,30 +27,57 @@ final class VfoxEnvInspectorStore {
 
     @ObservationIgnored private var loadGeneration: UInt64 = 0
 
-    var sortedEnvEntries: [(key: String, value: String)] {
-        guard let envVars = snapshot?.envVars else { return [] }
-        return envVars.keys.sorted().compactMap { key in
-            guard let raw = envVars[key] else { return nil }
+    private func recomputeCachedEntries() {
+        guard let snapshot else {
+            sortedEnvEntries = []
+            sortedActiveSDKs = []
+            return
+        }
+        sortedEnvEntries = snapshot.envVars.keys.sorted().compactMap { key in
+            guard let raw = snapshot.envVars[key] else { return nil }
             return (key: key, value: CredentialRedactor.redact(raw))
         }
-    }
-
-    var sortedActiveSDKs: [(name: String, version: String)] {
-        guard let activeSDKs = snapshot?.activeSDKs else { return [] }
-        return activeSDKs.keys.sorted().compactMap { name in
-            activeSDKs[name].map { (name: name, version: $0) }
+        sortedActiveSDKs = snapshot.activeSDKs.keys.sorted().compactMap { name in
+            snapshot.activeSDKs[name].map { (name: name, version: $0) }
         }
     }
 
-    func resetIfPluginChanged(to plugin: String) {
+    func reset() {
+        loadGeneration &+= 1
+        selectedVersion = nil
+        includeFullEnvironment = false
+        isLoading = false
+        isOpeningShell = false
+        snapshot = nil
+        errorMessage = nil
+        statusMessage = nil
+        lastInspectedPlugin = nil
+        lastInspectedKey = nil
+    }
+
+    func resetIfPluginChanged(to plugin: String?) {
+        guard let plugin else {
+            if lastInspectedPlugin != nil || snapshot != nil || errorMessage != nil || isLoading {
+                loadGeneration &+= 1
+                lastInspectedPlugin = nil
+                selectedVersion = nil
+                isLoading = false
+                snapshot = nil
+                errorMessage = nil
+                statusMessage = nil
+                lastInspectedKey = nil
+            }
+            return
+        }
         if lastInspectedPlugin != plugin {
+            loadGeneration &+= 1
             lastInspectedPlugin = plugin
             selectedVersion = nil
+            isLoading = false
             snapshot = nil
             errorMessage = nil
             statusMessage = nil
             lastInspectedKey = nil
-            loadGeneration &+= 1
         }
     }
 

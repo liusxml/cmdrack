@@ -23,6 +23,8 @@ struct OverviewDiagnosticsList: View {
         ) {
             OverviewVulnsRow(
                 report: store.vulnsReport,
+                osvFindings: store.osvFindingItems,
+                osvDegradedMessage: store.osvDegradedMessage,
                 updatedAt: store.vulnsUpdatedAt,
                 fixableHighCount: store.highSeverityFixableVulnsCount,
                 fixableItems: store.fixableHighVulnItems,
@@ -147,6 +149,8 @@ private struct OverviewDiagnosticRow<TitleAccessory: View, Trailing: View, Detai
 
 private struct OverviewVulnsRow: View {
     let report: BrewVulnsReport?
+    let osvFindings: [OverviewOSVFindingItem]
+    let osvDegradedMessage: String?
     let updatedAt: Date?
     let fixableHighCount: Int
     let fixableItems: [OverviewVulnFindingItem]
@@ -156,10 +160,12 @@ private struct OverviewVulnsRow: View {
     let onUpgrade: () -> Void
 
     var body: some View {
-        let isIncomplete = report?.complete == false
-        let tone: RackSemanticTone = fixableHighCount > 0 ? .destructive : (isIncomplete ? .warning : .success)
+        let hasOSVAffected = osvFindings.contains { $0.status == .affected }
+        let isIncomplete = report?.complete == false || osvDegradedMessage != nil
+        let tone: RackSemanticTone =
+            (fixableHighCount > 0 || hasOSVAffected) ? .destructive : (isIncomplete ? .warning : .success)
         let symbolName =
-            fixableHighCount > 0
+            (fixableHighCount > 0 || hasOSVAffected)
             ? "shield.lefthalf.filled.badge.checkmark"
             : (isIncomplete ? "exclamationmark.shield.fill" : "checkmark.shield.fill")
 
@@ -173,7 +179,7 @@ private struct OverviewVulnsRow: View {
             ),
             summary: summaryText,
             updatedAt: updatedAt,
-            hasDetails: !fixableItems.isEmpty
+            hasDetails: !fixableItems.isEmpty || !osvFindings.isEmpty || osvDegradedMessage != nil
         ) {
             Button(action: onScan) {
                 HStack(spacing: RackSpacing.xxs) {
@@ -235,11 +241,67 @@ private struct OverviewVulnsRow: View {
                     }
                 }
             }
+            if let osvDegradedMessage {
+                Text(osvDegradedMessage)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            ForEach(osvFindings) { item in
+                HStack(alignment: .firstTextBaseline, spacing: RackSpacing.xs) {
+                    Text(item.formula)
+                        .font(RackTypography.code.weight(.semibold))
+                        .textSelection(.enabled)
+                    Text(item.version)
+                        .font(RackTypography.code)
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                    RackStatusBadge(
+                        item.source == .osv
+                            ? "OSV"
+                            : String(
+                                localized: "overview.vulns.source_advisory",
+                                defaultValue: "Advisory",
+                                table: "CoreViews"
+                            ),
+                        tone: item.status == .affected ? .destructive : .warning
+                    )
+                    if item.status == .unverifiedCommitRange {
+                        RackStatusBadge(
+                            String(
+                                localized: "overview.vulns.status_unverified",
+                                defaultValue: "Unverified Range",
+                                table: "CoreViews"
+                            ),
+                            tone: .warning
+                        )
+                    }
+                    Spacer(minLength: RackSpacing.xs)
+                    Text(item.advisorySummary)
+                        .font(RackTypography.code)
+                        .foregroundStyle(.primary)
+                        .textSelection(.enabled)
+                }
+            }
         }
     }
 
     private var summaryText: String {
+        let osvAffectedCount = osvFindings.filter { $0.status == .affected }.count
         guard let report else {
+            if osvAffectedCount > 0 {
+                return String(
+                    localized: "overview.vulns.osv_affected_summary",
+                    defaultValue: "\(osvAffectedCount) affected advisory(ies) detected by dual-layer OSV scan.",
+                    table: "CoreViews"
+                )
+            }
+            if !osvFindings.isEmpty {
+                return String(
+                    localized: "overview.vulns.osv_unverified_summary",
+                    defaultValue: "\(osvFindings.count) unverified commit-range advisory(ies) reported by OSV scan.",
+                    table: "CoreViews"
+                )
+            }
             return String(
                 localized: "overview.vulns.never_scanned",
                 defaultValue:
@@ -252,6 +314,13 @@ private struct OverviewVulnsRow: View {
                 localized: "overview.vulns.summary_found",
                 defaultValue:
                     "\(fixableHighCount) fixable high-severity advisory(ies) across \(report.checked) checked Formulae.",
+                table: "CoreViews"
+            )
+        }
+        if osvAffectedCount > 0 {
+            return String(
+                localized: "overview.vulns.osv_affected_summary",
+                defaultValue: "\(osvAffectedCount) affected advisory(ies) detected by dual-layer OSV scan.",
                 table: "CoreViews"
             )
         }

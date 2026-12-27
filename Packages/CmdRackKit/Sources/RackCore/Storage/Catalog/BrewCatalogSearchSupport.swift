@@ -192,7 +192,8 @@ internal enum BrewCatalogSearchSupport: Sendable {
                 token: token,
                 version: installedVersion,
                 tap: row[2],
-                runtimeOwner: itemKind == .formula ? RuntimeGuardrail.runtimeOwnerTag(forFormulaToken: token) : nil
+                runtimeOwner: itemKind == .formula
+                    ? RuntimeOwnershipClassifier.runtimeOwnerTag(forFormulaToken: token) : nil
             )
             mergeCandidate(
                 BrewSearchResult(

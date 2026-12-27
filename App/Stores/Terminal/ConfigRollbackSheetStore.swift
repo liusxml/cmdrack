@@ -11,19 +11,30 @@ final class ConfigRollbackSheetStore {
     var selectedSnapshotID: String? {
         didSet {
             guard selectedSnapshotID != oldValue else { return }
-            loadDiffPreview()
+            let keepStatus = preserveStatusOnSelectionChange
+            preserveStatusOnSelectionChange = false
+            loadDiffPreview(preserveStatus: keepStatus)
         }
     }
     var diffPreview: TextChangePreview?
+    var isLoadingDiff = false
     var isRestoring = false
     var statusMessage: String?
     var errorMessage: String?
 
-    @ObservationIgnored private let paths: AppPaths
-    @ObservationIgnored private let commandRunner: any CommandRunning
-    @ObservationIgnored private let eventBus: RackEventBus
+    @ObservationIgnored private weak var appState: AppShellState?
+    @ObservationIgnored private var paths: AppPaths?
+    @ObservationIgnored private var commandRunner: (any CommandRunning)?
+    @ObservationIgnored private var eventBus: RackEventBus?
+    @ObservationIgnored private var preserveStatusOnSelectionChange = false
+    @ObservationIgnored private var diffGeneration: UInt64 = 0
+    @ObservationIgnored private var listGeneration: UInt64 = 0
 
-    init(appState: AppShellState) {
+    init() {}
+
+    func configureIfNeeded(appState: AppShellState) {
+        guard self.appState !== appState else { return }
+        self.appState = appState
         self.paths = appState.paths
         self.commandRunner = appState.commandRunner
         self.eventBus = appState.eventBus
@@ -35,52 +46,105 @@ final class ConfigRollbackSheetStore {
     }
 
     var canRestore: Bool {
-        selectedSnapshot != nil && diffPreview?.hasChanges == true && !isRestoring
+        selectedSnapshot != nil && diffPreview?.hasChanges == true && !isRestoring && !isLoadingDiff
     }
 
-    func loadSnapshots() {
+    func loadSnapshots(preserveStatus: Bool = false) async {
+        guard let paths else { return }
+        listGeneration &+= 1
+        let expectedListGen = listGeneration
         errorMessage = nil
-        snapshots = ConfigSnapshotStore.listSnapshots(inBackupsDir: paths.backupsDirURL)
-        if let current = selectedSnapshotID, snapshots.contains(where: { $0.id == current }) {
-            loadDiffPreview()
+        if !preserveStatus {
+            statusMessage = nil
+        }
+
+        let backupsDir = paths.backupsDirURL
+        let loaded = await Task.detached(priority: .userInitiated) {
+            ConfigSnapshotStore.listSnapshots(inBackupsDir: backupsDir)
+        }.value
+        guard !Task.isCancelled, listGeneration == expectedListGen else { return }
+
+        snapshots = loaded
+        if let current = selectedSnapshotID, loaded.contains(where: { $0.id == current }) {
+            loadDiffPreview(preserveStatus: preserveStatus)
         } else {
-            selectedSnapshotID = snapshots.first?.id
+            preserveStatusOnSelectionChange = preserveStatus
+            selectedSnapshotID = loaded.first?.id
+            preserveStatusOnSelectionChange = false
         }
     }
 
     func liveURL(for snapshot: ConfigSnapshotFile) -> URL? {
-        switch snapshot.fileName {
+        guard let paths else { return nil }
+        switch Self.canonicalConfigFileName(for: snapshot.fileName) {
         case "shell.zsh":
-            paths.managedShellFileURL
+            return paths.managedShellFileURL
         case ".zshrc":
-            paths.targetZshrcURL
+            return paths.targetZshrcURL
         case ".zshenv":
-            paths.targetZshenvURL
+            return paths.targetZshenvURL
         case ".zprofile":
-            paths.targetZprofileURL
+            return paths.targetZprofileURL
         case "brew.env":
-            paths.authoritativeBrewEnvURL
+            return paths.authoritativeBrewEnvURL
         case "config.yaml":
-            paths.vfoxConfigFileURL
+            return paths.vfoxConfigFileURL
+        case "claude_desktop_config.json":
+            return paths.claudeDesktopConfigURL
         default:
-            nil
+            return nil
         }
     }
 
-    func loadDiffPreview() {
+    static func canonicalConfigFileName(for rawName: String) -> String {
+        if let match = rawName.wholeMatch(of: #/^(.+)\.[0-9A-Fa-f]{8}$/#) {
+            return String(match.1)
+        }
+        return rawName
+    }
+
+    func loadDiffPreview(preserveStatus: Bool = false) {
+        diffGeneration &+= 1
+        let expectedGen = diffGeneration
         diffPreview = nil
-        statusMessage = nil
-        guard let snapshot = selectedSnapshot, let target = liveURL(for: snapshot) else { return }
-        do {
-            diffPreview = try ConfigSnapshotStore.previewDiff(snapshotFileURL: snapshot.fileURL, liveURL: target)
-            errorMessage = nil
-        } catch {
-            errorMessage = error.localizedDescription
+        if !preserveStatus {
+            statusMessage = nil
+        }
+        guard let snapshot = selectedSnapshot, let target = liveURL(for: snapshot) else {
+            isLoadingDiff = false
+            return
+        }
+
+        isLoadingDiff = true
+        let snapshotFileURL = snapshot.fileURL
+        Task { @MainActor [weak self] in
+            let outcome = await Task.detached(priority: .userInitiated) { () -> Result<TextChangePreview, RackError> in
+                do throws(RackError) {
+                    let preview = try ConfigSnapshotStore.previewDiff(
+                        snapshotFileURL: snapshotFileURL,
+                        liveURL: target
+                    )
+                    return .success(preview)
+                } catch {
+                    return .failure(error)
+                }
+            }.value
+            guard let self, self.diffGeneration == expectedGen else { return }
+            self.isLoadingDiff = false
+            switch outcome {
+            case let .success(preview):
+                self.diffPreview = preview
+                self.errorMessage = nil
+            case let .failure(error):
+                self.errorMessage = error.localizedDescription
+            }
         }
     }
 
     func restoreSelectedSnapshot() async {
-        guard let snapshot = selectedSnapshot, let target = liveURL(for: snapshot), !isRestoring else { return }
+        guard let paths, let commandRunner, let eventBus,
+            let snapshot = selectedSnapshot, let target = liveURL(for: snapshot), !isRestoring
+        else { return }
         isRestoring = true
         errorMessage = nil
         statusMessage = nil
@@ -95,7 +159,7 @@ final class ConfigRollbackSheetStore {
                 defaultValue: "Restored configuration snapshot safely after validation.",
                 table: "BrewOps"
             )
-            loadSnapshots()
+            await loadSnapshots(preserveStatus: true)
         } catch {
             errorMessage = error.localizedDescription
         }

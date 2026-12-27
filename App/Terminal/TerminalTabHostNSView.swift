@@ -17,6 +17,7 @@ final class TerminalTabHostNSView: NSView {
 
     private var cachedTabs: [UUID: HostedTab] = [:]
     private(set) var activeSessionID: UUID?
+    private var pendingFocusSessionID: UUID?
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -51,7 +52,14 @@ final class TerminalTabHostNSView: NSView {
             view.topAnchor.constraint(equalTo: topAnchor),
             view.bottomAnchor.constraint(equalTo: bottomAnchor),
         ])
-        cachedTabs[sessionID] = HostedTab(view: view, processProvider: processProvider)
+        let hosted = HostedTab(view: view, processProvider: processProvider)
+        cachedTabs[sessionID] = hosted
+        if pendingFocusSessionID == sessionID, let window {
+            pendingFocusSessionID = nil
+            self.layoutSubtreeIfNeeded()
+            syncWindowSize(for: hosted)
+            window.makeFirstResponder(view)
+        }
     }
 
     func unregister(sessionID: UUID) {
@@ -60,6 +68,9 @@ final class TerminalTabHostNSView: NSView {
         if activeSessionID == sessionID {
             activeSessionID = nil
         }
+        if pendingFocusSessionID == sessionID {
+            pendingFocusSessionID = nil
+        }
     }
 
     func setActiveSession(_ sessionID: UUID, focus: Bool = true) {
@@ -67,17 +78,46 @@ final class TerminalTabHostNSView: NSView {
         for (id, entry) in cachedTabs {
             entry.view.isHidden = (id != sessionID)
         }
-        guard let active = cachedTabs[sessionID] else { return }
-        active.view.layoutSubtreeIfNeeded()
+        guard let active = cachedTabs[sessionID] else {
+            pendingFocusSessionID = focus ? sessionID : nil
+            return
+        }
+        self.layoutSubtreeIfNeeded()
         syncWindowSize(for: active)
         if focus {
-            window?.makeFirstResponder(active.view)
+            if let window {
+                pendingFocusSessionID = nil
+                window.makeFirstResponder(active.view)
+            } else {
+                pendingFocusSessionID = sessionID
+            }
+        } else if pendingFocusSessionID == sessionID {
+            pendingFocusSessionID = nil
         }
     }
 
     func focusActiveTerminal() {
         guard let activeSessionID, let active = cachedTabs[activeSessionID] else { return }
-        window?.makeFirstResponder(active.view)
+        if let window {
+            pendingFocusSessionID = nil
+            window.makeFirstResponder(active.view)
+        } else {
+            pendingFocusSessionID = activeSessionID
+        }
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard let window else { return }
+        if let targetID = pendingFocusSessionID, let entry = cachedTabs[targetID] {
+            pendingFocusSessionID = nil
+            self.layoutSubtreeIfNeeded()
+            syncWindowSize(for: entry)
+            window.makeFirstResponder(entry.view)
+        } else if let activeSessionID, let active = cachedTabs[activeSessionID] {
+            self.layoutSubtreeIfNeeded()
+            syncWindowSize(for: active)
+        }
     }
 
     override func layout() {

@@ -25,19 +25,30 @@ final class TerminalSessionManager {
     static let maxInteractiveTabs = 8
 
     private(set) var tabs: [TerminalTabItem] = [
-        TerminalTabItem(id: taskTabID, title: "Task Runner", isPinnedTaskSlot: true, isExited: false)
+        TerminalTabItem(
+            id: taskTabID,
+            title: String(
+                localized: "vfox.terminal.tab.task_runner",
+                defaultValue: "Task Runner",
+                table: "VfoxWorkbench"
+            ),
+            isPinnedTaskSlot: true,
+            isExited: false
+        )
     ]
     var activeTabID: UUID = taskTabID
+    private(set) var pendingInteractiveOpens = 0
 
     @ObservationIgnored let taskRunner: SwiftTermProcessRunner
     @ObservationIgnored private let paths: AppPaths
     @ObservationIgnored private let sessionBuilder: VfoxTerminalSessionBuilder
     @ObservationIgnored private let logger: DiagnosticsLogger
     @ObservationIgnored private weak var hostView: TerminalTabHostNSView?
+    @ObservationIgnored private var hasPendingFocus = false
     @ObservationIgnored private var interactiveSessions: [UUID: InteractiveTabSession] = [:]
 
-    var interactiveTabCount: Int { interactiveSessions.count }
-    var canOpenInteractiveTab: Bool { interactiveSessions.count < Self.maxInteractiveTabs }
+    var interactiveTabCount: Int { max(0, tabs.count - 1) }
+    var canOpenInteractiveTab: Bool { tabs.count - 1 + pendingInteractiveOpens < Self.maxInteractiveTabs }
     var isTaskTabActive: Bool { activeTabID == Self.taskTabID }
 
     private final class InteractiveTabSession {
@@ -108,21 +119,31 @@ final class TerminalSessionManager {
                 for: id
             )
         }
-        host.setActiveSession(activeTabID, focus: false)
+        let shouldFocus = hasPendingFocus
+        hasPendingFocus = false
+        host.setActiveSession(activeTabID, focus: shouldFocus)
     }
 
     func selectTab(id: UUID, focus: Bool = true) {
         guard id == Self.taskTabID || interactiveSessions[id] != nil else { return }
         activeTabID = id
-        hostView?.setActiveSession(id, focus: focus)
+        if let hostView {
+            hasPendingFocus = false
+            hostView.setActiveSession(id, focus: focus)
+        } else if focus {
+            hasPendingFocus = true
+        }
     }
 
     func focusActiveTerminal() {
-        if activeTabID == Self.taskTabID {
-            hostView?.setActiveSession(Self.taskTabID, focus: true)
-            taskRunner.focusTerminal()
+        if let hostView {
+            hasPendingFocus = false
+            hostView.setActiveSession(activeTabID, focus: true)
         } else {
-            hostView?.setActiveSession(activeTabID, focus: true)
+            hasPendingFocus = true
+        }
+        if activeTabID == Self.taskTabID {
+            taskRunner.focusTerminal()
         }
     }
 
@@ -132,7 +153,7 @@ final class TerminalSessionManager {
         title: String? = nil,
         isFixtureMode: Bool = false
     ) async throws(RackError) -> UUID {
-        guard interactiveSessions.count < Self.maxInteractiveTabs else {
+        guard canOpenInteractiveTab else {
             throw .commandFailed(
                 command: "open-terminal-tab",
                 exitCode: CLIExitCode.validationError.rawValue,
@@ -140,11 +161,27 @@ final class TerminalSessionManager {
             )
         }
 
+        pendingInteractiveOpens += 1
+        var reservationActive = true
+        defer {
+            if reservationActive {
+                pendingInteractiveOpens = max(0, pendingInteractiveOpens - 1)
+            }
+        }
+
         let prepared = try await sessionBuilder.buildSession(
             target: target,
             title: title,
             baseEnvironment: ProcessInfo.processInfo.environment
         )
+        guard !Task.isCancelled else {
+            prepared.lock.release(removeSessionDirectory: true)
+            throw .commandFailed(
+                command: "open-terminal-tab",
+                exitCode: CLIExitCode.validationError.rawValue,
+                stderrSummary: "Opening interactive terminal tab was cancelled."
+            )
+        }
         let sessionID = prepared.spec.sessionID
         let tabTitle = prepared.spec.title
 
@@ -201,15 +238,17 @@ final class TerminalSessionManager {
 
         interactiveSessions[sessionID] = session
         tabs.append(TerminalTabItem(id: sessionID, title: tabTitle, isPinnedTaskSlot: false, isExited: false))
+        pendingInteractiveOpens = max(0, pendingInteractiveOpens - 1)
+        reservationActive = false
         hostView?.register(
             view: view,
             processProvider: { [weak session] in session?.process },
             for: sessionID
         )
-        selectTab(id: sessionID, focus: true)
 
         if isFixtureMode {
             view.feedSender.feed(text: "[CmdRack Preview] Isolated shell ready for \(tabTitle)\r\n")
+            selectTab(id: sessionID, focus: true)
             return sessionID
         }
 
@@ -224,6 +263,7 @@ final class TerminalSessionManager {
         switch result {
         case .success:
             session.lastKnownPGID = process.shellPid > 0 ? process.shellPid : 0
+            selectTab(id: sessionID, focus: true)
             logger.info("Opened interactive verified shell tab '\(tabTitle)'.")
             return sessionID
         case let .failure(localError):

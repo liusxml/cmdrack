@@ -37,13 +37,7 @@ public enum BrewEnvPatcher: Sendable {
     /// Parses valid `KEY=VALUE` assignments from `brew.env` content, ignoring comments and blank lines.
     /// When a key appears multiple times, the last assignment wins (matching shell `export` semantics).
     public static func parse(content: String) -> [String: String] {
-        var entries: [String: String] = [:]
-        for line in splitLines(content) {
-            if let (key, value) = parseAssignmentLine(line) {
-                entries[key] = value
-            }
-        }
-        return entries
+        EnvironmentParsing.parseBrewEnv(content: content)
     }
 
     /// Reads and parses key-value entries from `fileURL`, returning `[:]` when the file does not exist.

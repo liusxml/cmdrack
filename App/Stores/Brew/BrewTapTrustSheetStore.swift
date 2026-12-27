@@ -15,17 +15,16 @@ final class BrewTapTrustSheetStore {
     var statusMessage: String?
     var errorMessage: String?
 
-    @ObservationIgnored private let manager: BrewTapAndTrustManager
-    @ObservationIgnored private let router: CommandExecutionRouter
+    @ObservationIgnored private weak var appState: AppShellState?
+    @ObservationIgnored private var manager: BrewTapAndTrustManager?
+    @ObservationIgnored private var loadGeneration: UInt64 = 0
 
-    init(appState: AppShellState) {
+    init() {}
+
+    func configureIfNeeded(appState: AppShellState) {
+        guard self.appState !== appState else { return }
+        self.appState = appState
         self.manager = BrewTapAndTrustManager(paths: appState.paths)
-        self.router = CommandExecutionRouter(
-            paths: appState.paths,
-            pipeRunner: appState.commandRunner,
-            coordinator: appState.engineCoordinator,
-            eventBus: appState.eventBus
-        )
     }
 
     var taps: [BrewTapRecord] {
@@ -36,21 +35,40 @@ final class BrewTapTrustSheetStore {
         !newTapName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !isPerformingAction
     }
 
-    func loadTaps() {
+    func loadTaps(preserveStatus: Bool = false) async {
+        guard let manager else { return }
+        loadGeneration &+= 1
+        let expectedGeneration = loadGeneration
         tapsState.beginLoading()
         errorMessage = nil
-        do {
-            let manifest = try manager.loadTrustManifest()
+        if !preserveStatus {
+            statusMessage = nil
+        }
+
+        let outcome = await Task.detached(priority: .userInitiated) {
+            () -> Result<(BrewTrustManifest, [BrewTapRecord]), RackError> in
+            do throws(RackError) {
+                let manifest = try manager.loadTrustManifest()
+                let scanned = try manager.scanInstalledTaps(manifest: manifest)
+                return .success((manifest, scanned))
+            } catch {
+                return .failure(error)
+            }
+        }.value
+
+        guard !Task.isCancelled, loadGeneration == expectedGeneration else { return }
+        switch outcome {
+        case let .success((manifest, scanned)):
             trustManifest = manifest
-            let scanned = try manager.scanInstalledTaps(manifest: manifest)
             tapsState.succeed(scanned)
-        } catch {
+        case let .failure(error):
             errorMessage = error.localizedDescription
             tapsState.fail(message: error.localizedDescription)
         }
     }
 
     func addTap() async {
+        guard let manager else { return }
         let tap = newTapName.trimmingCharacters(in: .whitespacesAndNewlines)
         let remote = newTapRemoteURL.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !tap.isEmpty, !isPerformingAction else { return }
@@ -63,18 +81,21 @@ final class BrewTapTrustSheetStore {
     }
 
     func untap(_ tapName: String) async {
+        guard let manager else { return }
         await executeDescriptor(title: "brew untap \(tapName)") {
             try manager.untapDescriptor(tap: tapName)
         }
     }
 
     func trust(target: String, kind: BrewTrustKind) async {
+        guard let manager else { return }
         await executeDescriptor(title: "brew trust \(kind.cliFlag) \(target)") {
             try manager.trustDescriptor(target: target, kind: kind)
         }
     }
 
     func untrust(target: String, kind: BrewTrustKind) async {
+        guard let manager else { return }
         await executeDescriptor(title: "brew untrust \(kind.cliFlag) \(target)") {
             try manager.untrustDescriptor(target: target, kind: kind)
         }
@@ -94,7 +115,7 @@ final class BrewTapTrustSheetStore {
         build: () throws -> TypedCommandDescriptor,
         onSuccess: (() -> Void)? = nil
     ) async {
-        guard !isPerformingAction else { return }
+        guard let appState, !isPerformingAction else { return }
         isPerformingAction = true
         errorMessage = nil
         statusMessage = nil
@@ -102,14 +123,14 @@ final class BrewTapTrustSheetStore {
 
         do {
             let descriptor = try build()
-            _ = try await router.execute(descriptor, taskTitle: title)
+            _ = try await appState.commandExecutionRouter.execute(descriptor, taskTitle: title)
             onSuccess?()
             statusMessage = String(
                 localized: "brewops.taps.action.completed",
                 defaultValue: "Tap operation completed.",
                 table: "BrewOps"
             )
-            loadTaps()
+            await loadTaps(preserveStatus: true)
         } catch {
             errorMessage = error.localizedDescription
         }

@@ -133,41 +133,6 @@ final class WorkspaceStores {
         return created
     }
 
-    // MARK: - KeyPath-Compatible Active Search Projection
-
-    /// KeyPath-compatible search projection for the currently active searchable section.
-    ///
-    /// Enables `@Bindable` `$workspaceStores.activeSearchQuery` without allocating
-    /// closure-based `Binding(get:set:)` wrappers.
-    var activeSearchQuery: String {
-        get {
-            guard let section = appState?.selectedSection else { return "" }
-            switch section {
-            case .brew:
-                return brew.searchQuery
-            case .vfox:
-                return vfox.pluginSearchQuery
-            case .quickLaunch:
-                return quickLaunch.searchQuery
-            case .overview, .terminal, .aiMCP:
-                return ""
-            }
-        }
-        set {
-            guard let section = appState?.selectedSection else { return }
-            switch section {
-            case .brew:
-                brew.searchQuery = newValue
-            case .vfox:
-                vfox.pluginSearchQuery = newValue
-            case .quickLaunch:
-                quickLaunch.searchQuery = newValue
-            case .overview, .terminal, .aiMCP:
-                break
-            }
-        }
-    }
-
     /// Reports whether the overview store (if already instantiated) currently has active warnings.
     var loadedOverviewHasWarning: Bool {
         overviewStore?.hasAnyDiagnosticWarning ?? false
@@ -184,6 +149,12 @@ final class WorkspaceStores {
         if activeSection != .quickLaunch { quickLaunchStore?.markDirty() }
         if activeSection != .terminal { terminalStore?.markDirty() }
         if activeSection != .aiMCP { aiMCPStore?.markDirty() }
+    }
+
+    /// Marks the instantiated `VfoxStore` dirty (even when active) so volume disconnects
+    /// trigger `reconcileLocalMatrixOnActivation()` without eagerly instantiating the store.
+    func markVfoxDirty() {
+        vfoxStore?.markDirty()
     }
 
     /// Cancels all background event-bus listeners owned by instantiated stores.

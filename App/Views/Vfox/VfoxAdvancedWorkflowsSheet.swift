@@ -118,7 +118,13 @@ struct VfoxAdvancedWorkflowsSheet: View {
                 .textFieldStyle(.roundedBorder)
 
                 Button {
-                    Task { await sheetStore.installWithAlias(plugin: pluginName, appState: appState) }
+                    Task {
+                        await sheetStore.installWithAlias(
+                            plugin: pluginName,
+                            appState: appState,
+                            onDismissBeforePTY: { dismiss() }
+                        )
+                    }
                 } label: {
                     Label(
                         String(
@@ -282,6 +288,7 @@ struct VfoxAdvancedWorkflowsSheet: View {
                             }
                             .buttonStyle(.bordered)
                             .controlSize(.small)
+                            .disabled(sheetStore.isWorking || appState.hasActiveWriteTask)
                         }
                     }
                 }
@@ -318,7 +325,7 @@ struct VfoxAdvancedWorkflowsSheet: View {
                 }
 
                 Button {
-                    sheetStore.runMigrationPreflight(recentProjects: recentProjects, appState: appState)
+                    Task { await sheetStore.runMigrationPreflight(recentProjects: recentProjects, appState: appState) }
                 } label: {
                     Label(
                         String(
@@ -330,6 +337,7 @@ struct VfoxAdvancedWorkflowsSheet: View {
                     )
                 }
                 .buttonStyle(.borderedProminent)
+                .disabled(sheetStore.isWorking)
 
                 if let preflight = sheetStore.migrationPreflight {
                     let src = ByteCountFormatter.string(
@@ -347,6 +355,54 @@ struct VfoxAdvancedWorkflowsSheet: View {
                         tone: .success,
                         systemImage: "checkmark.circle.fill"
                     )
+
+                    Text(
+                        String(
+                            localized: "vfox.adv.migrate.cache_only_note",
+                            defaultValue:
+                                "Note: storage.sdkPath relocates cache/ only; $HOME/.vfox/sdks and config.yaml remain fixed.",
+                            table: "VfoxWorkbench"
+                        )
+                    )
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+                    if let command = sheetStore.migrationCommand(for: preflight) {
+                        RackCodeContainer(text: command, axes: .horizontal)
+                        HStack(spacing: RackSpacing.xs) {
+                            Button {
+                                sheetStore.copyMigrationCommand(for: preflight)
+                            } label: {
+                                Label(
+                                    String(
+                                        localized: "vfox.adv.migrate.copy_command",
+                                        defaultValue: "Copy Migration Command",
+                                        table: "VfoxWorkbench"
+                                    ),
+                                    systemImage: "doc.on.doc"
+                                )
+                            }
+                            .buttonStyle(.bordered)
+                            .disabled(sheetStore.isWorking)
+
+                            Button {
+                                Task { await sheetStore.applyMigratedSDKPath(appState: appState) }
+                            } label: {
+                                Label(
+                                    String(
+                                        localized: "vfox.adv.migrate.apply_config",
+                                        defaultValue: "Apply storage.sdkPath",
+                                        table: "VfoxWorkbench"
+                                    ),
+                                    systemImage: "checkmark.circle"
+                                )
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .disabled(
+                                sheetStore.isWorking || appState.hasActiveWriteTask || !preflight.hasSufficientSpace
+                            )
+                        }
+                    }
 
                     ForEach(preflight.projectNotes) { note in
                         HStack {

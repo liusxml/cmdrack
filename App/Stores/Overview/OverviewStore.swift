@@ -9,6 +9,15 @@ struct OverviewVulnFindingItem: Identifiable, Equatable, Sendable {
     let advisorySummary: String
 }
 
+struct OverviewOSVFindingItem: Identifiable, Equatable, Sendable {
+    let id: String
+    let formula: String
+    let version: String
+    let source: BrewSecurityFindingSource
+    let status: BrewSecurityFindingStatus
+    let advisorySummary: String
+}
+
 struct OverviewBrewDoctorFindingItem: Identifiable, Equatable, Sendable {
     let id: String
     let sanitizedText: String
@@ -79,6 +88,13 @@ final class OverviewStore {
     }
     var vulnsUpdatedAt: Date?
     var fixableHighVulnItems: [OverviewVulnFindingItem] = []
+    var osvScanReport: BrewSecurityScanReport? {
+        didSet {
+            recomputeOSVFindingItems()
+        }
+    }
+    var osvFindingItems: [OverviewOSVFindingItem] = []
+    var osvDegradedMessage: String?
 
     var brewDoctorReport: BrewDoctorReport? {
         didSet {
@@ -151,6 +167,9 @@ final class OverviewStore {
         if highSeverityFixableVulnsCount > 0 {
             return true
         }
+        if osvFindingItems.contains(where: { $0.status == .affected }) {
+            return true
+        }
         if let brewDoc = brewDoctorReport, !brewDoc.ok {
             return true
         }
@@ -221,6 +240,9 @@ final class OverviewStore {
         vfoxPluginCount = 0
         vulnsReport = nil
         vulnsUpdatedAt = nil
+        osvScanReport = nil
+        osvFindingItems = []
+        osvDegradedMessage = nil
         brewDoctorReport = nil
         brewDoctorUpdatedAt = nil
         vfoxDoctorReport = nil

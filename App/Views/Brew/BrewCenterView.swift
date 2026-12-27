@@ -12,6 +12,7 @@ struct BrewCenterView: View {
 
     @Bindable var store: BrewStore
     @State private var isGuardrailEscapeExpanded = false
+    @State private var expiredRateLimitDate: Date?
     @FocusState private var isSearchFocused: Bool
 
     var body: some View {
@@ -28,26 +29,22 @@ struct BrewCenterView: View {
             }
 
             if let resetDate = store.rateLimitResetDate {
-                TimelineView(.periodic(from: .now, by: 1.0)) { timeline in
-                    let remaining = max(0, Int(ceil(resetDate.timeIntervalSince(timeline.date))))
-                    RackInlineBanner(
-                        severity: .warning,
-                        style: .topStrip,
-                        message: remaining > 0
-                            ? String(
-                                localized: "brew.swr.rate_limited",
-                                defaultValue: "Rate limited — showing cached results. Retry available shortly.",
-                                table: "BrewOps"
-                            ) + " (\(remaining)s)"
-                            : String(
-                                localized: "brew.swr.ready_to_retry",
-                                defaultValue: "Cached results active — ready to retry catalog sync.",
-                                table: "BrewOps"
-                            ),
-                        actionTitle: String(localized: "brew.action.retry", defaultValue: "Retry", table: "CoreViews"),
-                        isActionDisabled: remaining > 0 || store.isSyncingCatalog,
-                        onAction: { Task { await store.syncCatalog(force: true) } }
-                    )
+                if expiredRateLimitDate != resetDate && resetDate > Date() {
+                    TimelineView(.periodic(from: .now, by: 1.0)) { timeline in
+                        let remaining = max(0, Int(ceil(resetDate.timeIntervalSince(timeline.date))))
+                        rateLimitBanner(remaining: remaining)
+                    }
+                    .task(id: resetDate) {
+                        let delay = resetDate.timeIntervalSinceNow
+                        if delay > 0 {
+                            try? await Task.sleep(for: .seconds(delay))
+                        }
+                        if !Task.isCancelled {
+                            expiredRateLimitDate = resetDate
+                        }
+                    }
+                } else {
+                    rateLimitBanner(remaining: 0)
                 }
             } else if let errorMessage = store.recoverableErrorMessage {
                 RackInlineBanner(
@@ -188,6 +185,29 @@ struct BrewCenterView: View {
                 onDismiss: { store.isBundleSheetPresented = false }
             )
         }
+    }
+
+    // MARK: - Rate Limit Banner Helper
+
+    private func rateLimitBanner(remaining: Int) -> some View {
+        RackInlineBanner(
+            severity: .warning,
+            style: .topStrip,
+            message: remaining > 0
+                ? String(
+                    localized: "brew.swr.rate_limited",
+                    defaultValue: "Rate limited — showing cached results. Retry available shortly.",
+                    table: "BrewOps"
+                ) + " (\(remaining)s)"
+                : String(
+                    localized: "brew.swr.ready_to_retry",
+                    defaultValue: "Cached results active — ready to retry catalog sync.",
+                    table: "BrewOps"
+                ),
+            actionTitle: String(localized: "brew.action.retry", defaultValue: "Retry", table: "CoreViews"),
+            isActionDisabled: remaining > 0 || store.isSyncingCatalog,
+            onAction: { Task { await store.syncCatalog(force: true) } }
+        )
     }
 
     // MARK: - Results List / Empty / Loading States

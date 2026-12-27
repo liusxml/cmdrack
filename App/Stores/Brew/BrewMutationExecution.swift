@@ -11,6 +11,12 @@ extension BrewStore {
             return
         }
 
+        if plan.arguments.isEmpty, let skippedCommand = plan.skippedSelfUpgradeCommand {
+            presentedPlan = nil
+            appState.presentSelfUpgradeGuard(command: skippedCommand)
+            return
+        }
+
         guard !appState.hasActiveWriteTask else {
             let busyTask =
                 appState.activeTask?.title ?? appState.activePlanExecution?.currentStepDescription ?? "Active task"
@@ -53,6 +59,10 @@ extension BrewStore {
                 self.refreshAfterMutation()
             } catch {
                 self.refreshAfterMutation()
+                if BrewService.isSelfUpgradeBlockedError(error) {
+                    appState.presentSelfUpgradeGuard(command: BrewService.selfUpgradeTerminalCommand)
+                    return
+                }
                 appState.errorCenter.present(error, context: "Execute Homebrew Mutation")
             }
         }

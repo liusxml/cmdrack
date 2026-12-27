@@ -15,7 +15,7 @@ struct VfoxCenterView: View {
     @FocusState private var isPluginSearchFocused: Bool
     @State private var isLegacyUninstallDialogPresented = false
     @State private var isLegacyRemovePluginDialogPresented = false
-    @State private var isAdvancedWorkflowsPresented = false
+    @State private var advancedWorkflowsPlugin: VfoxPluginRowItem?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -98,14 +98,12 @@ struct VfoxCenterView: View {
         .sheet(isPresented: $store.isCustomPluginSheetPresented) {
             VfoxCustomPluginSheet(store: store)
         }
-        .sheet(isPresented: $isAdvancedWorkflowsPresented) {
-            if let pluginRow = store.selectedPluginRow {
-                VfoxAdvancedWorkflowsSheet(
-                    pluginName: pluginRow.name,
-                    recentProjects: store.recentProjects
-                )
-                .environment(appState)
-            }
+        .sheet(item: $advancedWorkflowsPlugin) { pluginRow in
+            VfoxAdvancedWorkflowsSheet(
+                pluginName: pluginRow.name,
+                recentProjects: store.recentProjects
+            )
+            .environment(appState)
         }
         .modifier(
             VfoxUninstallVersionConfirmationModifier(
@@ -153,7 +151,7 @@ struct VfoxCenterView: View {
                             store.copyText(pluginRow.name)
                         },
                         onOpenAdvancedWorkflows: {
-                            isAdvancedWorkflowsPresented = true
+                            advancedWorkflowsPlugin = pluginRow
                         }
                     )
 

@@ -101,6 +101,7 @@ extension VfoxStore {
         disconnectedSDKVolumePath = nil
         customPluginAlias = ""
         customPluginSourceURLText = ""
+        envInspectorStore.reset()
         subscribeToEventBus(appState: appState)
     }
 
@@ -161,13 +162,7 @@ extension VfoxStore {
         guard let appState else { return }
         isLoading = true
         recoverableErrorMessage = nil
-
-        if let configuredSDK = VfoxDiskInventoryScanner(paths: appState.paths).readConfiguredSDKPath() {
-            let expanded = AppPaths.expandTilde(configuredSDK, homeDirectoryURL: appState.paths.homeDirectoryURL).path
-            disconnectedSDKVolumePath = UnsafeDarwinBridge.isExternalStoragePathOnline(expanded) ? nil : expanded
-        } else {
-            disconnectedSDKVolumePath = nil
-        }
+        refreshDisconnectedSDKVolumePath(using: appState)
 
         do {
             catalogPlugins = try appState.catalogStore.listVfoxPlugins()
@@ -227,7 +222,9 @@ extension VfoxStore {
     }
 
     internal func reconcileLocalMatrixOnActivation() async {
-        guard let appState, !appState.isUITestMode, !appState.isPreviewMode else { return }
+        guard let appState else { return }
+        refreshDisconnectedSDKVolumePath(using: appState)
+        guard !appState.isUITestMode, !appState.isPreviewMode else { return }
         let generation = projectContextGeneration
         let projectURL = selectedProjectURL
         let workingDirectory = projectURL?.path
@@ -369,6 +366,15 @@ extension VfoxStore {
         }
     }
 
+    internal func refreshDisconnectedSDKVolumePath(using appState: AppShellState) {
+        if let configuredSDK = VfoxDiskInventoryScanner(paths: appState.paths).readConfiguredSDKPath() {
+            let expanded = AppPaths.expandTilde(configuredSDK, homeDirectoryURL: appState.paths.homeDirectoryURL).path
+            disconnectedSDKVolumePath = UnsafeDarwinBridge.isExternalStoragePathOnline(expanded) ? nil : expanded
+        } else {
+            disconnectedSDKVolumePath = nil
+        }
+    }
+
     internal func handleSelectedPluginChanged() {
         versionsTask?.cancel()
         availableVersionsResult = nil
@@ -377,6 +383,7 @@ extension VfoxStore {
         rateLimitNotice = nil
         versionsErrorMessage = nil
         lastVerificationMessage = nil
+        envInspectorStore.resetIfPluginChanged(to: selectedPluginName)
 
         // Strict two-stage Lua guard: NEVER query remote versions for an uninstalled plugin!
         loadVersionsIfInstalled(forceRefresh: false)

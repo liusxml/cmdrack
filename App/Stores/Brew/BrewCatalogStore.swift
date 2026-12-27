@@ -249,7 +249,6 @@ final class BrewStore {
 
     @ObservationIgnored internal weak var appState: AppShellState?
     @ObservationIgnored internal var eventTask: Task<Void, Never>?
-    @ObservationIgnored internal var searchDebounceTask: Task<Void, Never>?
     @ObservationIgnored internal let searchGate = LatestTaskGate()
     @ObservationIgnored internal var detailLoadTask: Task<Void, Never>?
     @ObservationIgnored internal var requiredByLoadTask: Task<Void, Never>?

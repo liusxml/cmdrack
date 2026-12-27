@@ -130,6 +130,7 @@ struct TerminalDrawerView: View {
                     // L2 opaque terminal surface: strictly NO Liquid Glass over terminal output.
                     // View-cached AppKit host keeps every TerminalView scrollback buffer alive.
                     TerminalTabHostRepresentable(sessionManager: sessionManager)
+                        .id(appState.runtimeGeneration)
                         .frame(height: clampedDrawerHeight)
                         .background(RackSurface.codeFill)
                         .overlay(alignment: .top) {
@@ -402,29 +403,53 @@ private struct TerminalDrawerTabBar: View {
     let onSelectTab: (UUID) -> Void
     let onCloseTab: (UUID) -> Void
 
+    private var stoppedLabel: String {
+        String(localized: "brewops.services.status.stopped", defaultValue: "Stopped", table: "BrewOps")
+    }
+
+    private var closeTabLabel: String {
+        String(localized: "vfox.terminal.tab.close", defaultValue: "Close Tab", table: "VfoxWorkbench")
+    }
+
+    private var taskRunnerTitle: String {
+        String(localized: "vfox.terminal.tab.task_runner", defaultValue: "Task Runner", table: "VfoxWorkbench")
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             Divider()
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: RackSpacing.xxs) {
+                HStack(spacing: RackSpacing.xs) {
                     ForEach(sessionManager.tabs) { tab in
                         let isActive = sessionManager.activeTabID == tab.id
-                        HStack(spacing: RackSpacing.xxs) {
+                        let tabTitle = tab.isPinnedTaskSlot ? taskRunnerTitle : tab.title
+                        HStack(spacing: RackSpacing.xs) {
                             Button {
                                 onSelectTab(tab.id)
                             } label: {
-                                HStack(spacing: 4) {
-                                    Image(systemName: tab.isPinnedTaskSlot ? "bolt.horizontal.circle" : "terminal")
+                                HStack(spacing: RackSpacing.xxs) {
+                                    Image(systemName: tabSymbol(for: tab))
                                         .font(.caption2)
-                                    Text(tab.title)
+                                    Text(tabTitle)
                                         .font(.caption.weight(isActive ? .semibold : .regular))
                                         .lineLimit(1)
+                                    if tab.isExited {
+                                        Text(stoppedLabel)
+                                            .font(.caption2.weight(.medium))
+                                            .foregroundStyle(.secondary)
+                                    }
                                 }
                                 .padding(.horizontal, RackSpacing.xs)
-                                .padding(.vertical, 3)
-                                .foregroundStyle(isActive ? Color.primary : Color.secondary)
+                                .foregroundStyle(
+                                    isActive
+                                        ? Color.primary
+                                        : (tab.isExited ? Color.secondary.opacity(0.75) : Color.secondary)
+                                )
+                                .rackTouchHitTarget()
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(RackPlainPressButtonStyle())
+                            .accessibilityAddTraits(isActive ? .isSelected : [])
+                            .accessibilityValue(tab.isExited ? stoppedLabel : "")
                             .accessibilityIdentifier(
                                 tab.isPinnedTaskSlot
                                     ? "cmdrack.drawer.tab.task"
@@ -438,19 +463,12 @@ private struct TerminalDrawerTabBar: View {
                                     Image(systemName: "xmark")
                                         .font(.caption2.weight(.semibold))
                                         .foregroundStyle(.secondary)
-                                        .padding(4)
+                                        .rackTouchHitTarget()
                                 }
-                                .buttonStyle(.plain)
-                                .accessibilityLabel(
-                                    String(
-                                        localized: "vfox.terminal.tab.close",
-                                        defaultValue: "Close Tab",
-                                        table: "VfoxWorkbench"
-                                    )
-                                )
+                                .buttonStyle(RackPlainPressButtonStyle())
+                                .accessibilityLabel("\(closeTabLabel): \(tabTitle)")
                             }
                         }
-                        .padding(.trailing, tab.isPinnedTaskSlot ? 0 : 2)
                         .background(
                             isActive ? Color.accentColor.opacity(0.16) : Color.secondary.opacity(0.08),
                             in: RoundedRectangle(cornerRadius: 6, style: .continuous)
@@ -460,11 +478,16 @@ private struct TerminalDrawerTabBar: View {
                 .padding(.horizontal, RackSpacing.sm)
                 .padding(.vertical, 4)
             }
-            .frame(height: 30)
+            .frame(minHeight: 44)
             .background(Color(nsColor: .controlBackgroundColor))
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("cmdrack.drawer.tabBar")
+    }
+
+    private func tabSymbol(for tab: TerminalTabItem) -> String {
+        if tab.isPinnedTaskSlot { return "bolt.horizontal.circle" }
+        return tab.isExited ? "stop.circle" : "terminal"
     }
 }
 

@@ -224,13 +224,14 @@ final class SwiftTermProcessRunner: InteractiveCommandRunning {
     }
 
     func cancelActiveProcess() async {
-        guard let session = activeSession else { return }
+        guard let session = activeSession, !session.isFinalizingTermination, !session.waitingForElevatedExit else {
+            return
+        }
         session.wasCancelled = true
         isCancellationRequested = true
         logger.notice("Cancellation requested for interactive PTY task: \(session.spec.taskTitle)")
         await session.onEvent?(.cancellationRequested)
-        let ctrlC: [UInt8] = [0x03]
-        session.process.send(data: ctrlC[...])
+        session.process.send(data: [0x03][...])
         guard session.cancelEscalationTask == nil else { return }
         let sessionID = session.id
         session.cancelEscalationTask = Task { @MainActor [weak self] in
@@ -238,9 +239,7 @@ final class SwiftTermProcessRunner: InteractiveCommandRunning {
         }
     }
 
-    func focusTerminal() {
-        terminalView.window?.makeFirstResponder(terminalView)
-    }
+    func focusTerminal() { terminalView.window?.makeFirstResponder(terminalView) }
 
     func clearDisplay() {
         guard !isRunning else { return }

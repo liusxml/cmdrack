@@ -34,20 +34,18 @@ final class BrewServicesSheetStore {
     var statusMessage: String?
     var errorMessage: String?
 
-    @ObservationIgnored private let manager: BrewLaunchdServiceManager
-    @ObservationIgnored private let router: CommandExecutionRouter
-    @ObservationIgnored private let catalogStore: CatalogStore
+    @ObservationIgnored private weak var appState: AppShellState?
+    @ObservationIgnored private var manager: BrewLaunchdServiceManager?
+    @ObservationIgnored private var catalogStore: CatalogStore?
 
-    init(appState: AppShellState) {
+    init() {}
+
+    func configureIfNeeded(appState: AppShellState) {
+        guard self.appState !== appState else { return }
+        self.appState = appState
         self.manager = BrewLaunchdServiceManager(
             paths: appState.paths,
             commandRunner: appState.commandRunner
-        )
-        self.router = CommandExecutionRouter(
-            paths: appState.paths,
-            pipeRunner: appState.commandRunner,
-            coordinator: appState.engineCoordinator,
-            eventBus: appState.eventBus
         )
         self.catalogStore = appState.catalogStore
     }
@@ -61,24 +59,30 @@ final class BrewServicesSheetStore {
         return services.first { $0.id == selectedServiceID }
     }
 
-    func loadServices() async {
+    func loadServices(preserveStatus: Bool = false) async {
+        guard let manager else { return }
         servicesState.beginLoading()
         errorMessage = nil
+        if !preserveStatus {
+            statusMessage = nil
+        }
         let details = loadCustomServiceDetails()
         let loaded = await manager.listServicesWithStatus(catalogDetails: details)
         servicesState.succeed(loaded)
 
         if let current = selectedServiceID, loaded.contains(where: { $0.id == current }) {
-            loadSelectedServiceEnv()
+            loadSelectedServiceEnv(preserveStatus: preserveStatus)
         } else {
             selectedServiceID = loaded.first?.id
         }
     }
 
-    func loadSelectedServiceEnv() {
+    func loadSelectedServiceEnv(preserveStatus: Bool = false) {
         envRows = []
-        statusMessage = nil
-        guard let service = selectedService else { return }
+        if !preserveStatus {
+            statusMessage = nil
+        }
+        guard let service = selectedService, let manager else { return }
         do {
             let entries = try manager.readServiceEnv(for: service.formula)
             envRows = entries.map { EditableServiceEnvRow(key: $0.key, value: $0.value) }
@@ -105,7 +109,7 @@ final class BrewServicesSheetStore {
     }
 
     func saveEnv() {
-        guard let service = selectedService, !isSavingEnv else { return }
+        guard let service = selectedService, let manager, !isSavingEnv else { return }
         isSavingEnv = true
         errorMessage = nil
         statusMessage = nil
@@ -138,7 +142,7 @@ final class BrewServicesSheetStore {
     }
 
     func performAction(_ action: BrewServiceAction, for formula: String) async {
-        guard !isPerformingAction else { return }
+        guard let appState, let manager, !isPerformingAction else { return }
         isPerformingAction = true
         errorMessage = nil
         statusMessage = nil
@@ -146,13 +150,16 @@ final class BrewServicesSheetStore {
 
         do {
             let descriptor = try manager.actionDescriptor(action: action, formula: formula)
-            _ = try await router.execute(descriptor, taskTitle: "brew services \(action.rawValue) \(formula)")
+            _ = try await appState.commandExecutionRouter.execute(
+                descriptor,
+                taskTitle: "brew services \(action.rawValue) \(formula)"
+            )
             statusMessage = String(
                 localized: "brewops.services.action.completed",
                 defaultValue: "Service action completed.",
                 table: "BrewOps"
             )
-            await loadServices()
+            await loadServices(preserveStatus: true)
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -168,7 +175,7 @@ final class BrewServicesSheetStore {
     }
 
     private func loadCustomServiceDetails() -> [BrewCatalogDetailRecord] {
-        guard let installed = try? catalogStore.listInstalledInventory() else { return [] }
+        guard let catalogStore, let installed = try? catalogStore.listInstalledInventory() else { return [] }
         return installed.compactMap { rec in
             guard rec.hasService, rec.kind == .formula else { return nil }
             return try? catalogStore.brewCatalog.detail(forID: rec.id)

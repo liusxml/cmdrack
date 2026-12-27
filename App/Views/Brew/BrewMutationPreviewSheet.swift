@@ -56,10 +56,21 @@ struct BrewMutationPreviewSheet: View {
                 action: onCancel
             ),
             primary: RackSheetPrimaryAction(
-                String(localized: "brew.plan.sheet.confirm", defaultValue: "Confirm & Execute", table: "CoreViews"),
+                plan.arguments.isEmpty && plan.skippedSelfUpgradeCommand != nil
+                    ? String(
+                        localized: "brew.plan.sheet.copy_terminal_cmd",
+                        defaultValue: "View Terminal Command",
+                        table: "CoreViews"
+                    )
+                    : String(
+                        localized: "brew.plan.sheet.confirm",
+                        defaultValue: "Confirm & Execute",
+                        table: "CoreViews"
+                    ),
                 role: plan.action == .uninstall ? .destructive : nil,
                 accessibilityID: "cmdrack.brew.planConfirm",
-                isDisabled: plan.shouldRedirectToVfox,
+                isDisabled: plan.shouldRedirectToVfox
+                    || (plan.arguments.isEmpty && plan.skippedSelfUpgradeCommand == nil),
                 isSubmitting: isExecuting,
                 action: onConfirm
             )
@@ -70,6 +81,25 @@ struct BrewMutationPreviewSheet: View {
                 if plan.shouldRedirectToVfox, let guardrail = plan.guardrailClassification {
                     guardrailRedirectSection(guardrail: guardrail)
                 } else {
+                    if let skippedCommand = plan.skippedSelfUpgradeCommand {
+                        RackInlineBanner(
+                            severity: .warning,
+                            style: .insetCard,
+                            title: String(
+                                localized: "brew.plan.sheet.self_upgrade_skipped_title",
+                                defaultValue: "CmdRack Self-Upgrade Skipped (ADR-5)",
+                                table: "CoreViews"
+                            ),
+                            message: String(
+                                localized: "brew.plan.sheet.self_upgrade_skipped_body",
+                                defaultValue:
+                                    "Quit CmdRack and run this command in Terminal to upgrade the app safely:\n\(skippedCommand)",
+                                table: "CoreViews"
+                            ),
+                            symbolName: "exclamationmark.shield.fill"
+                        )
+                    }
+
                     if plan.requiresElevation {
                         elevationNoticeBanner
                     }
@@ -96,7 +126,17 @@ struct BrewMutationPreviewSheet: View {
             .font(.caption.weight(.semibold))
             .foregroundStyle(.secondary)
 
-            RackCodeContainer(text: "brew \(plan.arguments.joined(separator: " "))", axes: .horizontal)
+            RackCodeContainer(
+                text: plan.arguments.isEmpty
+                    ? (plan.skippedSelfUpgradeCommand
+                        ?? String(
+                            localized: "brew.plan.sheet.no_command",
+                            defaultValue: "No executable command.",
+                            table: "CoreViews"
+                        ))
+                    : "brew \(plan.arguments.joined(separator: " "))",
+                axes: .horizontal
+            )
         }
     }
 

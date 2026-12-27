@@ -45,9 +45,9 @@ public struct OwnershipClassification: Codable, Sendable, Equatable, Hashable {
     }
 }
 
-/// Enforces CmdRack's engine ownership boundary: language SDKs belong to `vfox`,
-/// while CLI tools, GUI apps, derived developer tools, and indirect dependencies remain in Homebrew.
-public struct RuntimeGuardrail: Sendable {
+/// Pure, storage-free classifier enforcing CmdRack's engine ownership boundary: language SDKs belong
+/// to `vfox`, while CLI tools, GUI apps, derived developer tools, and indirect dependencies remain in Homebrew.
+public enum RuntimeOwnershipClassifier: Sendable {
     /// Exact `Formula base token -> vfox plugin` mapping aligned with `docs/designs/cmdrack-v0.1-design.md`.
     /// Uses exact base-token matching (never prefix matching) so derived tools like `node_exporter`,
     /// `rust-analyzer`, `rustup`, `gojq`, `golangci-lint`, `pyenv-virtualenv`, `maven-completion`,
@@ -71,84 +71,6 @@ public struct RuntimeGuardrail: Sendable {
         "elixir": "elixir",
         "dotnet": "dotnet",
     ]
-
-    private let catalogStore: CatalogStore?
-
-    public init(catalogStore: CatalogStore? = nil) {
-        self.catalogStore = catalogStore
-    }
-
-    /// Classifies `formulaToken` against the built-in ownership mapping and, when a `CatalogStore`
-    /// with a populated `vfox_plugins_catalog` is available, verifies the mapped plugin exists there.
-    /// Gracefully falls back to the built-in mapping when `catalogStore` is `nil` or its plugin catalog is empty.
-    public func classify(
-        formulaToken: String,
-        isDirectUserRequest: Bool = true
-    ) throws(RackError) -> OwnershipClassification {
-        let parsed = Self.parseFormulaToken(formulaToken)
-        guard isDirectUserRequest else {
-            return OwnershipClassification(
-                formulaToken: formulaToken,
-                normalizedBaseToken: parsed.baseToken,
-                owner: .brew,
-                reason: .indirectDependency
-            )
-        }
-
-        guard let mappedPlugin = Self.resolveMappedPlugin(for: parsed) else {
-            return OwnershipClassification(
-                formulaToken: formulaToken,
-                normalizedBaseToken: parsed.baseToken,
-                owner: .brew,
-                reason: .notLanguageRuntime
-            )
-        }
-
-        guard let catalogStore else {
-            return OwnershipClassification(
-                formulaToken: formulaToken,
-                normalizedBaseToken: parsed.baseToken,
-                owner: .vfox,
-                vfoxPlugin: mappedPlugin,
-                suggestedVersion: parsed.versionSuffix,
-                reason: .managedLanguageRuntime,
-                isCatalogVerified: false
-            )
-        }
-
-        let snapshot = try catalogStore.vfoxPluginLookupSnapshot(named: mappedPlugin)
-        if let pluginRecord = snapshot.plugin {
-            return OwnershipClassification(
-                formulaToken: formulaToken,
-                normalizedBaseToken: parsed.baseToken,
-                owner: .vfox,
-                vfoxPlugin: pluginRecord.name,
-                suggestedVersion: parsed.versionSuffix,
-                reason: .managedLanguageRuntime,
-                isCatalogVerified: true
-            )
-        }
-
-        if !snapshot.isCatalogEmpty {
-            return OwnershipClassification(
-                formulaToken: formulaToken,
-                normalizedBaseToken: parsed.baseToken,
-                owner: .brew,
-                reason: .vfoxPluginUnavailableInCatalog,
-                isCatalogVerified: true
-            )
-        }
-
-        return OwnershipClassification(
-            formulaToken: formulaToken,
-            normalizedBaseToken: parsed.baseToken,
-            owner: .vfox,
-            vfoxPlugin: mappedPlugin,
-            suggestedVersion: parsed.versionSuffix,
-            reason: .managedLanguageRuntime,
-            isCatalogVerified: false
-        )
-    }
 
     /// Pure classification helper accepting an explicit set of available `vfox` plugin names.
     /// When `availablePlugins` is empty, falls back to the built-in runtime mapping (`isCatalogVerified == false`).
@@ -220,20 +142,20 @@ public struct RuntimeGuardrail: Sendable {
 
     // MARK: - Token Normalization & Parsing
 
-    private struct ParsedFormulaToken: Equatable {
+    internal struct ParsedFormulaToken: Equatable {
         let baseToken: String
         let versionSuffix: String?
         let hasInvalidVersionSuffix: Bool
     }
 
-    private static func resolveMappedPlugin(for parsed: ParsedFormulaToken) -> String? {
+    internal static func resolveMappedPlugin(for parsed: ParsedFormulaToken) -> String? {
         guard !parsed.hasInvalidVersionSuffix, !parsed.baseToken.isEmpty else {
             return nil
         }
         return builtinFormulaToVfoxPlugin[parsed.baseToken]
     }
 
-    private static func parseFormulaToken(_ rawToken: String) -> ParsedFormulaToken {
+    internal static func parseFormulaToken(_ rawToken: String) -> ParsedFormulaToken {
         let trimmed = rawToken.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             return ParsedFormulaToken(baseToken: "", versionSuffix: nil, hasInvalidVersionSuffix: false)
