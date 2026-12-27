@@ -213,6 +213,7 @@ final class AppState {
     private(set) var catalogStore: CatalogStore
     private(set) var planStore: PlanStore
     private(set) var eventBus: RackEventBus
+    private(set) var fileSystemWatcher: FileSystemWatcher
     private(set) var engineCoordinator: EngineCoordinator
     private(set) var commandRunner: StructuredPipeRunner
     private(set) var httpFetcher: EphemeralHTTPFetcher
@@ -238,9 +239,10 @@ final class AppState {
     @ObservationIgnored private var hasStarted = false
     @ObservationIgnored private var isRestoringShellState = false
     @ObservationIgnored private var eventBusTask: Task<Void, Never>?
+    @ObservationIgnored private var rackEventTask: Task<Void, Never>?
     @ObservationIgnored private var caskSyncTask: Task<Void, Never>?
     @ObservationIgnored private var activeWorkflowTask: Task<Void, Never>?
-    @ObservationIgnored private var monitoredModificationDates: [String: Date] = [:]
+    @ObservationIgnored private var workspaceObservers: [any NSObjectProtocol] = []
 
     var hasActiveWriteTask: Bool {
         activeTask != nil
@@ -290,6 +292,7 @@ final class AppState {
         self.catalogStore = container.catalogStore
         self.planStore = container.planStore
         self.eventBus = container.eventBus
+        self.fileSystemWatcher = container.fileSystemWatcher
         self.engineCoordinator = container.engineCoordinator
         self.commandRunner = container.commandRunner
         self.httpFetcher = container.httpFetcher
@@ -316,7 +319,6 @@ final class AppState {
         loadPersistedPreferences()
         loadPersistedShellUIState()
         refreshSidebarBadges()
-        monitoredModificationDates = captureMonitoredModificationDates()
     }
 
     static func preview() -> AppState {
@@ -363,8 +365,17 @@ final class AppState {
     func stopListeners() {
         eventBusTask?.cancel()
         eventBusTask = nil
+        rackEventTask?.cancel()
+        rackEventTask = nil
         caskSyncTask?.cancel()
         caskSyncTask = nil
+        let center = NSWorkspace.shared.notificationCenter
+        for observer in workspaceObservers {
+            center.removeObserver(observer)
+        }
+        workspaceObservers.removeAll()
+        let watcher = fileSystemWatcher
+        Task { await watcher.stop() }
     }
 
     // MARK: - Preferences & Shell Actions
@@ -787,46 +798,12 @@ final class AppState {
         }
     }
 
-    // MARK: - Foreground Activation Lightweight mtime Refresh
+    // MARK: - Foreground Activation Reconcile Trigger
 
     func handleAppDidBecomeActive() {
-        guard !isPreviewMode else { return }
-
-        let currentDates = captureMonitoredModificationDates()
-        let changedPaths = Self.changedMonitoredPaths(
-            previous: monitoredModificationDates,
-            current: currentDates
-        )
-        monitoredModificationDates = currentDates
-
-        guard !changedPaths.isEmpty else {
-            return
-        }
-
-        lastExternalChangeTimestamp = Date()
-        workspaceStores.markInactiveStoresDirty(activeSection: selectedSection)
-        refreshSidebarBadges()
-        foregroundRefreshToken &+= 1
-        diagnosticsLogger.info("Detected \(changedPaths.count) external config/inventory path change(s) on activation.")
-
-        let cellarPrefix = paths.homebrewCellarURL.path + "/"
-        let caskroomPrefix = paths.homebrewCaskroomURL.path + "/"
-        let brewInventoryChanged = changedPaths.contains { path in
-            path == paths.homebrewCellarURL.path
-                || path == paths.homebrewCaskroomURL.path
-                || path.hasPrefix(cellarPrefix)
-                || path.hasPrefix(caskroomPrefix)
-        }
-
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            if !self.isUITestMode {
-                await self.quickLauncherController.refreshIndex(rescanApplications: true)
-                if brewInventoryChanged, !self.hasActiveWriteTask {
-                    _ = try? await self.brewService.refreshInstalledInventory()
-                }
-            }
-        }
+        guard !isPreviewMode, !isUITestMode else { return }
+        let watcher = fileSystemWatcher
+        Task { await watcher.triggerWakeOrMountReconcile(reason: "app_did_become_active") }
     }
 
     // MARK: - Managed Data Cleanup
@@ -901,7 +878,6 @@ final class AppState {
         } else {
             await quickLauncherController.refreshIndex(rescanApplications: true)
         }
-        monitoredModificationDates = captureMonitoredModificationDates()
         foregroundRefreshToken &+= 1
     }
 
@@ -914,6 +890,7 @@ final class AppState {
         let catalogStore: CatalogStore
         let planStore: PlanStore
         let eventBus: RackEventBus
+        let fileSystemWatcher: FileSystemWatcher
         let engineCoordinator: EngineCoordinator
         let commandRunner: StructuredPipeRunner
         let httpFetcher: EphemeralHTTPFetcher
@@ -955,6 +932,7 @@ final class AppState {
         let catalogStore = CatalogStore(databaseManager: dbManager)
         let planStore = PlanStore(paths: paths)
         let eventBus = RackEventBus()
+        let fileSystemWatcher = FileSystemWatcher(paths: paths, eventBus: eventBus)
         let engineCoordinator = EngineCoordinator(eventBus: eventBus)
         let commandRunner = StructuredPipeRunner(processRole: .gui, paths: paths)
         let proxySyncService = ProxySyncService(
@@ -1042,6 +1020,7 @@ final class AppState {
             catalogStore: catalogStore,
             planStore: planStore,
             eventBus: eventBus,
+            fileSystemWatcher: fileSystemWatcher,
             engineCoordinator: engineCoordinator,
             commandRunner: commandRunner,
             httpFetcher: httpFetcher,
@@ -1067,6 +1046,7 @@ final class AppState {
         catalogStore = container.catalogStore
         planStore = container.planStore
         eventBus = container.eventBus
+        fileSystemWatcher = container.fileSystemWatcher
         engineCoordinator = container.engineCoordinator
         commandRunner = container.commandRunner
         httpFetcher = container.httpFetcher
@@ -1167,6 +1147,86 @@ final class AppState {
                 self.handleDomainEvent(event)
             }
         }
+        rackEventTask = Task { @MainActor [weak self] in
+            let stream = await bus.subscribeRackEvents()
+            for await event in stream {
+                guard !Task.isCancelled, let self else { break }
+                self.handleRackEvent(event)
+            }
+        }
+        guard !isPreviewMode, !isUITestMode else { return }
+
+        let watcher = fileSystemWatcher
+        Task { await watcher.start() }
+
+        let center = NSWorkspace.shared.notificationCenter
+        let wakeObserver = center.addObserver(
+            forName: NSWorkspace.didWakeNotification, object: nil, queue: nil
+        ) { _ in
+            Task { await watcher.triggerWakeOrMountReconcile(reason: "did_wake") }
+        }
+        let mountObserver = center.addObserver(
+            forName: NSWorkspace.didMountNotification, object: nil, queue: nil
+        ) { _ in
+            Task { await watcher.triggerWakeOrMountReconcile(reason: "did_mount") }
+        }
+        let unmountObserver = center.addObserver(
+            forName: NSWorkspace.didUnmountNotification, object: nil, queue: nil
+        ) { notification in
+            let volumePath = (notification.userInfo?[NSWorkspace.volumeURLUserInfoKey] as? URL)?.path
+            Task {
+                await watcher.triggerWakeOrMountReconcile(
+                    reason: "did_unmount", unmountedVolumePath: volumePath
+                )
+            }
+        }
+        workspaceObservers = [wakeObserver, mountObserver, unmountObserver]
+    }
+
+    private func handleRackEvent(_ event: RackEvent) {
+        switch event {
+        case let .brewInventoryChanged(changedPaths, timestamp):
+            lastExternalChangeTimestamp = timestamp
+            workspaceStores.markInactiveStoresDirty(activeSection: selectedSection)
+            refreshSidebarBadges()
+            foregroundRefreshToken &+= 1
+            diagnosticsLogger.info("Detected \(changedPaths.count) Homebrew inventory path change(s).")
+            guard !isUITestMode else { return }
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                await self.quickLauncherController.refreshIndex(rescanApplications: true)
+                if !self.hasActiveWriteTask {
+                    _ = try? await self.brewService.refreshInstalledInventory()
+                }
+            }
+        case let .vfoxInventoryChanged(_, changedPaths, timestamp):
+            lastExternalChangeTimestamp = timestamp
+            workspaceStores.markInactiveStoresDirty(activeSection: selectedSection)
+            refreshSidebarBadges()
+            foregroundRefreshToken &+= 1
+            diagnosticsLogger.info("Detected \(changedPaths.count) vfox inventory path change(s).")
+        case let .configChanged(changedPaths, timestamp):
+            lastExternalChangeTimestamp = timestamp
+            workspaceStores.markInactiveStoresDirty(activeSection: selectedSection)
+            refreshSidebarBadges()
+            foregroundRefreshToken &+= 1
+            diagnosticsLogger.info("Detected \(changedPaths.count) external config path change(s).")
+        case let .wakeOrMountReconcile(reason, timestamp):
+            lastExternalChangeTimestamp = timestamp
+            workspaceStores.markInactiveStoresDirty(activeSection: selectedSection)
+            refreshSidebarBadges()
+            foregroundRefreshToken &+= 1
+            diagnosticsLogger.info("Reconciling state after \(reason).")
+            guard !isUITestMode else { return }
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                await self.quickLauncherController.refreshIndex(rescanApplications: true)
+            }
+        case let .volumeDisconnected(unmountedPaths, _):
+            diagnosticsLogger.info("Volume disconnected: \(unmountedPaths.joined(separator: ", ")).")
+            refreshSidebarBadges()
+            foregroundRefreshToken &+= 1
+        }
     }
 
     private func handleDomainEvent(_ event: RackDomainEvent) {
@@ -1198,102 +1258,6 @@ final class AppState {
         case .proxyConfigChanged:
             break
         }
-    }
-
-    // MARK: - Foreground mtime Snapshot Helpers
-
-    private func captureMonitoredModificationDates() -> [String: Date] {
-        let vfoxHomeCacheURL = paths.vfoxPluginsDirURL
-            .deletingLastPathComponent()
-            .appendingPathComponent("cache", isDirectory: true)
-        let vfoxDefaultCacheURL = paths.vfoxConfigRootDirURL.appendingPathComponent("cache", isDirectory: true)
-        let vfoxLegacyCacheURL = paths.vfoxLegacyPluginsDirURL
-            .deletingLastPathComponent()
-            .appendingPathComponent("cache", isDirectory: true)
-        let vfoxDefaultSDKsURL = paths.vfoxSDKsDirURL(configuredSDKPath: nil)
-
-        let monitoredURLs: [URL] = [
-            paths.homebrewCellarURL,
-            paths.homebrewCaskroomURL,
-            paths.authoritativeBrewEnvURL,
-            paths.vfoxConfigRootDirURL,
-            paths.vfoxConfigFileURL,
-            paths.vfoxConfigRootDirURL.appendingPathComponent(".tool-versions", isDirectory: false),
-            paths.homeDirectoryURL.appendingPathComponent(".tool-versions", isDirectory: false),
-            paths.vfoxPluginsDirURL,
-            paths.vfoxLegacyPluginsDirURL,
-            vfoxHomeCacheURL,
-            vfoxDefaultCacheURL,
-            vfoxLegacyCacheURL,
-            vfoxDefaultSDKsURL,
-            paths.targetZshrcURL,
-            paths.mcpLogFileURL,
-            paths.claudeDesktopConfigURL,
-            paths.defaultApplicationsDirectoryURL,
-            paths.homeDirectoryURL.appendingPathComponent("Applications", isDirectory: true),
-        ]
-
-        var result: [String: Date] = [:]
-        result.reserveCapacity(monitoredURLs.count + 96)
-        for url in monitoredURLs {
-            if let values = try? url.resourceValues(forKeys: [.contentModificationDateKey]),
-                let modified = values.contentModificationDate
-            {
-                result[url.path] = modified
-            }
-        }
-
-        // Also capture immediate subdirectories under Homebrew Cellar/Caskroom and vfox SDK/cache
-        // roots so external installs or upgrades of existing formulae/casks/SDK plugins (which
-        // mutate `<root>/<name>` without touching `<root>`) trigger an automatic refresh on activation.
-        var nestedRoots: [URL] = []
-        var seenNestedPaths: Set<String> = []
-        for candidate in [
-            paths.homebrewCellarURL,
-            paths.homebrewCaskroomURL,
-            vfoxHomeCacheURL,
-            vfoxDefaultCacheURL,
-            vfoxLegacyCacheURL,
-            vfoxDefaultSDKsURL,
-        ] {
-            let standardizedPath = candidate.standardizedFileURL.path
-            if seenNestedPaths.insert(standardizedPath).inserted {
-                nestedRoots.append(candidate)
-            }
-        }
-
-        for nestedRoot in nestedRoots {
-            guard
-                let children = try? FileManager.default.contentsOfDirectory(
-                    at: nestedRoot,
-                    includingPropertiesForKeys: [.contentModificationDateKey, .isDirectoryKey],
-                    options: [.skipsHiddenFiles]
-                )
-            else {
-                continue
-            }
-            for child in children.prefix(2_000) {
-                if let values = try? child.resourceValues(forKeys: [.contentModificationDateKey, .isDirectoryKey]),
-                    values.isDirectory == true,
-                    let modified = values.contentModificationDate
-                {
-                    result[child.path] = modified
-                }
-            }
-        }
-        return result
-    }
-
-    private static func changedMonitoredPaths(
-        previous: [String: Date],
-        current: [String: Date]
-    ) -> Set<String> {
-        var changed: Set<String> = []
-        let allKeys = Set(previous.keys).union(current.keys)
-        for key in allKeys where previous[key] != current[key] {
-            changed.insert(key)
-        }
-        return changed
     }
 
     // MARK: - Isolated UI Test & Preview Fixture Seeding

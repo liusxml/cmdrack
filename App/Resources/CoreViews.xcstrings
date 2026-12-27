@@ -4423,6 +4423,28 @@
         }
       }
     },
+    "overview.sync.source.advisories": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Homebrew Advisories"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Homebrew 安全公告"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Homebrew 安全公告"
+          }
+        }
+      }
+    },
     "overview.sync.source.cask": {
       "localizations": {
         "en": {
@@ -4485,6 +4507,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "Homebrew 已裝清單"
+          }
+        }
+      }
+    },
+    "overview.sync.source.packages": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Homebrew Packages"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Homebrew 软件包目录"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Homebrew 套件目錄"
           }
         }
       }
