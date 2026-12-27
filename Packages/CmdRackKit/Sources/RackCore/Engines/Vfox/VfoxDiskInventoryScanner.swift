@@ -7,6 +7,7 @@ public struct VfoxDiskInventorySnapshot: Sendable, Equatable {
     public let sdkRecords: [VfoxInstalledSDKRecord]
     public let projectBindings: [String: String]
     public let skippedTCCProjectPath: String?
+    public let isVolumeDisconnected: Bool
 
     public init(
         installedPlugins: [String],
@@ -14,7 +15,8 @@ public struct VfoxDiskInventorySnapshot: Sendable, Equatable {
         sdksRootURL: URL,
         sdkRecords: [VfoxInstalledSDKRecord],
         projectBindings: [String: String] = [:],
-        skippedTCCProjectPath: String? = nil
+        skippedTCCProjectPath: String? = nil,
+        isVolumeDisconnected: Bool = false
     ) {
         self.installedPlugins = installedPlugins
         self.cacheRootURL = cacheRootURL
@@ -22,6 +24,7 @@ public struct VfoxDiskInventorySnapshot: Sendable, Equatable {
         self.sdkRecords = sdkRecords
         self.projectBindings = projectBindings
         self.skippedTCCProjectPath = skippedTCCProjectPath
+        self.isVolumeDisconnected = isVolumeDisconnected
     }
 }
 
@@ -35,9 +38,14 @@ public struct VfoxDiskInventorySnapshot: Sendable, Equatable {
 ///   `~/Downloads`, and cloud-drive mounts).
 public struct VfoxDiskInventoryScanner: Sendable {
     public let paths: AppPaths
+    private let volumeOnlineChecker: @Sendable (String) -> Bool
 
-    public init(paths: AppPaths) {
+    public init(
+        paths: AppPaths,
+        volumeOnlineChecker: @escaping @Sendable (String) -> Bool = UnsafeDarwinBridge.isExternalStoragePathOnline(_:)
+    ) {
         self.paths = paths
+        self.volumeOnlineChecker = volumeOnlineChecker
     }
 
     @discardableResult
@@ -46,6 +54,8 @@ public struct VfoxDiskInventoryScanner: Sendable {
         projectDirectory: URL? = nil
     ) throws(RackError) -> VfoxDiskInventorySnapshot {
         let snapshot = scan(projectDirectory: projectDirectory)
+        // Freeze cached vfox_installed_sdks read-only when external SDK storage is disconnected.
+        guard !snapshot.isVolumeDisconnected else { return snapshot }
         try snapshotRepo.replaceInstalledSDKs(snapshot.sdkRecords)
         return snapshot
     }
@@ -62,6 +72,18 @@ public struct VfoxDiskInventoryScanner: Sendable {
                 vfoxHomeCache
             }
         let sdksRootURL = paths.vfoxConfigRootDirURL.appendingPathComponent("sdks", isDirectory: true)
+
+        if !volumeOnlineChecker(cacheRootURL.path) {
+            return VfoxDiskInventorySnapshot(
+                installedPlugins: scanPluginNames(),
+                cacheRootURL: cacheRootURL,
+                sdksRootURL: sdksRootURL,
+                sdkRecords: [],
+                projectBindings: [:],
+                skippedTCCProjectPath: nil,
+                isVolumeDisconnected: true
+            )
+        }
 
         var skippedTCCPath: String?
         var projectBindings: [String: String] = [:]

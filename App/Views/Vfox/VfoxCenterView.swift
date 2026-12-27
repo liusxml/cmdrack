@@ -15,9 +15,24 @@ struct VfoxCenterView: View {
     @FocusState private var isPluginSearchFocused: Bool
     @State private var isLegacyUninstallDialogPresented = false
     @State private var isLegacyRemovePluginDialogPresented = false
+    @State private var isAdvancedWorkflowsPresented = false
 
     var body: some View {
         VStack(spacing: 0) {
+            if let disconnectedPath = store.disconnectedSDKVolumePath {
+                RackInlineBanner(
+                    severity: .warning,
+                    style: .topStrip,
+                    message: String(
+                        localized: "vfox.volume_disconnected.banner",
+                        defaultValue:
+                            "External SDK volume offline (\(disconnectedPath)). Cached SDK entries are frozen read-only.",
+                        table: "VfoxWorkbench"
+                    ),
+                    symbolName: "externaldrive.trianglebadge.exclamationmark"
+                )
+            }
+
             if let statusMessage = store.statusMessage {
                 RackInlineBanner(
                     severity: .info,
@@ -83,6 +98,15 @@ struct VfoxCenterView: View {
         .sheet(isPresented: $store.isCustomPluginSheetPresented) {
             VfoxCustomPluginSheet(store: store)
         }
+        .sheet(isPresented: $isAdvancedWorkflowsPresented) {
+            if let pluginRow = store.selectedPluginRow {
+                VfoxAdvancedWorkflowsSheet(
+                    pluginName: pluginRow.name,
+                    recentProjects: store.recentProjects
+                )
+                .environment(appState)
+            }
+        }
         .modifier(
             VfoxUninstallVersionConfirmationModifier(
                 pendingUninstall: $store.pendingVersionUninstall,
@@ -127,6 +151,9 @@ struct VfoxCenterView: View {
                         },
                         onCopyPluginName: {
                             store.copyText(pluginRow.name)
+                        },
+                        onOpenAdvancedWorkflows: {
+                            isAdvancedWorkflowsPresented = true
                         }
                     )
 

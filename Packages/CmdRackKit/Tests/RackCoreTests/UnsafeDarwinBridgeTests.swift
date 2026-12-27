@@ -528,4 +528,21 @@ struct UnsafeDarwinBridgeTests {
         let base64 = der.base64EncodedString(options: [.lineLength64Characters, .endLineWithLineFeed])
         return Data("-----BEGIN \(label)-----\n\(base64)\n-----END \(label)-----\n".utf8)
     }
+
+    @Test("inspectMountedVolume and isExternalStoragePathOnline detect root and unmounted /Volumes paths")
+    func mountedVolumeInspection() throws {
+        let dir = try makeTempDir(prefix: "statfs")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let info = try #require(UnsafeDarwinBridge.inspectMountedVolume(atPath: dir.path))
+        #expect(!info.mountPoint.isEmpty)
+        #expect(info.availableBytes > 0)
+        #expect(UnsafeDarwinBridge.inspectMountedVolume(atPath: "") == nil)
+        #expect(UnsafeDarwinBridge.isExternalStoragePathOnline(dir.path) == true)
+        #expect(
+            UnsafeDarwinBridge.isExternalStoragePathOnline(
+                "/Volumes/CmdRackMissingVol-\(UUID().uuidString)/sdks"
+            ) == false
+        )
+    }
 }

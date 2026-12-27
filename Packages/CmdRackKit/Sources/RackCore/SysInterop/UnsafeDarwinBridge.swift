@@ -100,6 +100,18 @@ public enum UnsafeDarwinBridge: Sendable {
         }
     }
 
+    public struct MountedVolumeInfo: Sendable, Equatable {
+        public let mountPoint: String
+        public let isOnRootVolume: Bool
+        public let availableBytes: UInt64
+
+        public init(mountPoint: String, isOnRootVolume: Bool, availableBytes: UInt64) {
+            self.mountPoint = mountPoint
+            self.isOnRootVolume = isOnRootVolume
+            self.availableBytes = availableBytes
+        }
+    }
+
     public struct FSEventRecord: Sendable, Equatable {
         public let path: String
         public let flags: UInt32
@@ -787,6 +799,55 @@ public enum UnsafeDarwinBridge: Sendable {
         guard !path.isEmpty else { return false }
         return path.withCString { cPath in
             unsafe _dyld_shared_cache_contains_path(cPath)
+        }
+    }
+
+    /// Queries `fstatfs(2)` for `path`, returning pure-Swift volume mount & free-space info.
+    public static func inspectMountedVolume(atPath path: String) -> MountedVolumeInfo? {
+        guard !path.isEmpty else { return nil }
+        let fd = unsafe Darwin.open(path, Darwin.O_EVTONLY | Darwin.O_CLOEXEC)
+        guard fd >= 0 else { return nil }
+        defer { _ = Darwin.close(fd) }
+
+        var stats = Darwin.statfs()
+        guard unsafe Darwin.fstatfs(fd, &stats) == 0 else { return nil }
+        let mountPoint: String = withUnsafeBytes(of: stats.f_mntonname) { rawBuffer in
+            let bytes = unsafe rawBuffer.prefix { $0 != 0 }
+            return unsafe String(decoding: bytes, as: UTF8.self)
+        }
+        let availableBytes = UInt64(stats.f_bavail) &* UInt64(stats.f_bsize)
+        return MountedVolumeInfo(
+            mountPoint: mountPoint,
+            isOnRootVolume: mountPoint == "/",
+            availableBytes: availableBytes
+        )
+    }
+
+    /// Returns `false` when a path under `/Volumes/<vol>` is unmounted or fell back onto `/`.
+    public static func isExternalStoragePathOnline(_ path: String) -> Bool {
+        let standardized = URL(fileURLWithPath: path).standardizedFileURL.path
+        if standardized.hasPrefix("/Volumes/") {
+            let remainder = standardized.dropFirst("/Volumes/".count)
+            guard let volumeName = remainder.split(separator: "/", maxSplits: 1).first, !volumeName.isEmpty else {
+                return false
+            }
+            let volumeRoot = "/Volumes/\(volumeName)"
+            guard let info = inspectMountedVolume(atPath: volumeRoot), !info.isOnRootVolume else {
+                return false
+            }
+            return info.mountPoint == volumeRoot || info.mountPoint.hasPrefix("/Volumes/")
+        }
+
+        var cursor = URL(fileURLWithPath: standardized)
+        while true {
+            if inspectMountedVolume(atPath: cursor.path) != nil {
+                return true
+            }
+            let parent = cursor.deletingLastPathComponent()
+            if parent.path == cursor.path {
+                return false
+            }
+            cursor = parent
         }
     }
 

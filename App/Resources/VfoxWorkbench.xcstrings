@@ -3,184 +3,1300 @@
   "strings": {
     "vfox.tab.installed_aliases": {
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Installed & Aliases" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "已安装与别名" } },
-        "zh-Hant": { "stringUnit": { "state": "translated", "value": "已安裝與別名" } }
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Installed & Aliases"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已安装与别名"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已安裝與別名"
+          }
+        }
       }
     },
     "vfox.tab.available": {
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Available" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "可用版本" } },
-        "zh-Hant": { "stringUnit": { "state": "translated", "value": "可用版本" } }
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Available"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可用版本"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可用版本"
+          }
+        }
       }
     },
     "vfox.tab.env_inspector": {
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Env Inspector" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "环境检查器" } },
-        "zh-Hant": { "stringUnit": { "state": "translated", "value": "環境檢查器" } }
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Env Inspector"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "环境检查器"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "環境檢查器"
+          }
+        }
       }
     },
     "vfox.terminal.tab.close": {
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Close Tab" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "关闭标签页" } },
-        "zh-Hant": { "stringUnit": { "state": "translated", "value": "關閉分頁" } }
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Close Tab"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "关闭标签页"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "關閉分頁"
+          }
+        }
       }
     },
     "vfox.env.title": {
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Environment Inspector" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "环境检查器" } },
-        "zh-Hant": { "stringUnit": { "state": "translated", "value": "環境檢查器" } }
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Environment Inspector"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "环境检查器"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "環境檢查器"
+          }
+        }
       }
     },
     "vfox.env.subtitle": {
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Runs provenance-verified vfox env --json, include-path, and lib-path without modifying global state." } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "在不修改全局状态的情况下执行经过溯源校验的 vfox env --json、include-path 与 lib-path。" } },
-        "zh-Hant": { "stringUnit": { "state": "translated", "value": "在不修改全域狀態的情況下執行經過溯源驗證的 vfox env --json、include-path 與 lib-path。" } }
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Runs provenance-verified vfox env --json, include-path, and lib-path without modifying global state."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在不修改全局状态的情况下执行经过溯源校验的 vfox env --json、include-path 与 lib-path。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在不修改全域狀態的情況下執行經過溯源驗證的 vfox env --json、include-path 與 lib-path。"
+          }
+        }
       }
     },
     "vfox.env.version_picker": {
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Version" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "版本" } },
-        "zh-Hant": { "stringUnit": { "state": "translated", "value": "版本" } }
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Version"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "版本"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "版本"
+          }
+        }
       }
     },
     "vfox.env.version_active": {
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Active / Project" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "当前 / 项目" } },
-        "zh-Hant": { "stringUnit": { "state": "translated", "value": "目前 / 專案" } }
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Active / Project"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前 / 项目"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目前 / 專案"
+          }
+        }
       }
     },
     "vfox.env.full_toggle": {
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Include full env (--full)" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "包含完整环境 (--full)" } },
-        "zh-Hant": { "stringUnit": { "state": "translated", "value": "包含完整環境 (--full)" } }
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Include full env (--full)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "包含完整环境 (--full)"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "包含完整環境 (--full)"
+          }
+        }
       }
     },
     "vfox.env.refresh": {
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Refresh" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "刷新" } },
-        "zh-Hant": { "stringUnit": { "state": "translated", "value": "重新整理" } }
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Refresh"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "刷新"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重新整理"
+          }
+        }
       }
     },
     "vfox.env.open_shell": {
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Open Verified Shell Tab" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "打开隔离验证终端标签" } },
-        "zh-Hant": { "stringUnit": { "state": "translated", "value": "開啟隔離驗證終端機分頁" } }
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open Verified Shell Tab"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开隔离验证终端标签"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "開啟隔離驗證終端機分頁"
+          }
+        }
       }
     },
     "vfox.env.loading": {
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Inspecting vfox environment…" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "正在检查 vfox 环境…" } },
-        "zh-Hant": { "stringUnit": { "state": "translated", "value": "正在檢查 vfox 環境…" } }
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Inspecting vfox environment…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在检查 vfox 环境…"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在檢查 vfox 環境…"
+          }
+        }
       }
     },
     "vfox.env.empty.title": {
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "No Environment Snapshot Yet" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "尚无环境快照" } },
-        "zh-Hant": { "stringUnit": { "state": "translated", "value": "尚無環境快照" } }
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No Environment Snapshot Yet"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "尚无环境快照"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "尚無環境快照"
+          }
+        }
       }
     },
     "vfox.env.empty.body": {
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Select Refresh to evaluate provenance-verified PATH, environment keys, CPATH, and LIBRARY_PATH." } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "点击“刷新”以评估经过溯源校验的 PATH、环境变量、CPATH 与 LIBRARY_PATH。" } },
-        "zh-Hant": { "stringUnit": { "state": "translated", "value": "按一下「重新整理」以評估經過溯源驗證的 PATH、環境變數、CPATH 與 LIBRARY_PATH。" } }
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Select Refresh to evaluate provenance-verified PATH, environment keys, CPATH, and LIBRARY_PATH."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "点击“刷新”以评估经过溯源校验的 PATH、环境变量、CPATH 与 LIBRARY_PATH。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "按一下「重新整理」以評估經過溯源驗證的 PATH、環境變數、CPATH 與 LIBRARY_PATH。"
+          }
+        }
       }
     },
     "vfox.env.compiler_paths": {
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Compiler Include & Library Paths" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "编译器头文件与库路径" } },
-        "zh-Hant": { "stringUnit": { "state": "translated", "value": "編譯器標頭檔與函式庫路徑" } }
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Compiler Include & Library Paths"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "编译器头文件与库路径"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "編譯器標頭檔與函式庫路徑"
+          }
+        }
       }
     },
     "vfox.env.copy_export": {
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Copy export" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "复制 export" } },
-        "zh-Hant": { "stringUnit": { "state": "translated", "value": "複製 export" } }
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copy export"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "复制 export"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "複製 export"
+          }
+        }
       }
     },
     "vfox.env.copied_snippet": {
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Copied export snippet." } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "已复制 export 片段。" } },
-        "zh-Hant": { "stringUnit": { "state": "translated", "value": "已複製 export 片段。" } }
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copied export snippet."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已复制 export 片段。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已複製 export 片段。"
+          }
+        }
       }
     },
     "vfox.env.none_reported": {
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "None reported by plugin." } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "插件未返回路径。" } },
-        "zh-Hant": { "stringUnit": { "state": "translated", "value": "外掛未回傳路徑。" } }
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "None reported by plugin."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "插件未返回路径。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "外掛未回傳路徑。"
+          }
+        }
       }
     },
     "vfox.env.path_entries": {
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "PATH Entries" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "PATH 条目" } },
-        "zh-Hant": { "stringUnit": { "state": "translated", "value": "PATH 項目" } }
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PATH Entries"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PATH 条目"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PATH 項目"
+          }
+        }
       }
     },
     "vfox.env.no_path_entries": {
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "No extra PATH entries reported." } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "未返回额外 PATH 条目。" } },
-        "zh-Hant": { "stringUnit": { "state": "translated", "value": "未回傳額外 PATH 項目。" } }
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No extra PATH entries reported."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未返回额外 PATH 条目。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未回傳額外 PATH 項目。"
+          }
+        }
       }
     },
     "vfox.env.copy_path": {
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Copy PATH" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "复制 PATH" } },
-        "zh-Hant": { "stringUnit": { "state": "translated", "value": "複製 PATH" } }
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copy PATH"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "复制 PATH"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "複製 PATH"
+          }
+        }
       }
     },
     "vfox.env.variables": {
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Environment Variables" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "环境变量" } },
-        "zh-Hant": { "stringUnit": { "state": "translated", "value": "環境變數" } }
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Environment Variables"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "环境变量"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "環境變數"
+          }
+        }
       }
     },
     "vfox.env.no_variables": {
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "No extra environment variables reported." } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "未返回额外环境变量。" } },
-        "zh-Hant": { "stringUnit": { "state": "translated", "value": "未回傳額外環境變數。" } }
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No extra environment variables reported."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未返回额外环境变量。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未回傳額外環境變數。"
+          }
+        }
       }
     },
     "vfox.env.shell.opened": {
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Opened verified shell tab." } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "已打开隔离验证终端标签。" } },
-        "zh-Hant": { "stringUnit": { "state": "translated", "value": "已開啟隔離驗證終端機分頁。" } }
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Opened verified shell tab."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已打开隔离验证终端标签。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已開啟隔離驗證終端機分頁。"
+          }
+        }
       }
     },
     "vfox.env.shell.opened_fixture": {
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Verified shell tab preview ready." } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "隔离验证终端标签预览已就绪。" } },
-        "zh-Hant": { "stringUnit": { "state": "translated", "value": "隔離驗證終端機分頁預覽已就緒。" } }
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verified shell tab preview ready."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "隔离验证终端标签预览已就绪。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "隔離驗證終端機分頁預覽已就緒。"
+          }
+        }
       }
     },
     "vfox.env.shell.select_version": {
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Select an installed version or project folder before opening a verified shell tab." } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "请先选择已安装版本或项目目录，再打开隔离验证终端标签。" } },
-        "zh-Hant": { "stringUnit": { "state": "translated", "value": "請先選取已安裝版本或專案目錄，再開啟隔離驗證終端機分頁。" } }
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Select an installed version or project folder before opening a verified shell tab."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请先选择已安装版本或项目目录，再打开隔离验证终端标签。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "請先選取已安裝版本或專案目錄，再開啟隔離驗證終端機分頁。"
+          }
+        }
+      }
+    },
+    "vfox.adv.open_button": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Advanced Workflows…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "高级工作流…"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "進階工作流程…"
+          }
+        }
+      }
+    },
+    "vfox.adv.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Advanced Workflows · %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "高级工作流 · %@"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "進階工作流程 · %@"
+          }
+        }
+      }
+    },
+    "vfox.adv.tab.install": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Install"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "安装"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "安裝"
+          }
+        }
+      }
+    },
+    "vfox.adv.tab.link": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Link"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "链接"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "連結"
+          }
+        }
+      }
+    },
+    "vfox.adv.tab.aliases": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aliases"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "别名"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "別名"
+          }
+        }
+      }
+    },
+    "vfox.adv.tab.migrate": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Migrate"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "迁移"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "遷移"
+          }
+        }
+      }
+    },
+    "vfox.adv.tabs_a11y": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Advanced workflow sections"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "高级工作流分页"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "進階工作流程分頁"
+          }
+        }
+      }
+    },
+    "vfox.adv.cleanup.button": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Run env --cleanup"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "执行 env --cleanup"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "執行 env --cleanup"
+          }
+        }
+      }
+    },
+    "vfox.adv.cleanup.success": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cleaned stale vfox transient environment directories."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已清理过期的 vfox 临时环境目录。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已清理過期的 vfox 暫存環境目錄。"
+          }
+        }
+      }
+    },
+    "vfox.adv.install.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Install Version with Alias (--as)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "安装版本并设置别名 (--as)"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "安裝版本並設定別名 (--as)"
+          }
+        }
+      }
+    },
+    "vfox.adv.install.action": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Install with Alias"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "带别名安装"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "以別名安裝"
+          }
+        }
+      }
+    },
+    "vfox.adv.install.success": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Installed %@@%@ as '%@'."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已将 %@@%@ 安装为 '%@'。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已將 %@@%@ 安裝為 '%@'。"
+          }
+        }
+      }
+    },
+    "vfox.adv.field.version": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Version (e.g. 22.14.0)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "版本（例如 22.14.0）"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "版本（例如 22.14.0）"
+          }
+        }
+      }
+    },
+    "vfox.adv.field.alias": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Alias (e.g. lts)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "别名（例如 lts）"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "別名（例如 lts）"
+          }
+        }
+      }
+    },
+    "vfox.adv.link.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Link Local SDK"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "链接本地 SDK"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "連結本機 SDK"
+          }
+        }
+      }
+    },
+    "vfox.adv.link.detect_ready": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "hooks/detect.lua available"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已检测到 hooks/detect.lua"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已偵測到 hooks/detect.lua"
+          }
+        }
+      }
+    },
+    "vfox.adv.link.auto_action": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Run Auto-Detect Link"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自动检测并链接"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自動偵測並連結"
+          }
+        }
+      }
+    },
+    "vfox.adv.link.path_placeholder": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Local SDK folder path"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本地 SDK 目录路径"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本機 SDK 目錄路徑"
+          }
+        }
+      }
+    },
+    "vfox.adv.link.manual_action": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Link Selected Folder"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "链接所选目录"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "連結所選目錄"
+          }
+        }
+      }
+    },
+    "vfox.adv.link.success": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Linked local SDK for '%@'."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已为 '%@' 链接本地 SDK。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已為 '%@' 連結本機 SDK。"
+          }
+        }
+      }
+    },
+    "vfox.adv.choose_folder": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "选择…"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "選擇…"
+          }
+        }
+      }
+    },
+    "vfox.adv.aliases.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SDK Aliases"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SDK 别名"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SDK 別名"
+          }
+        }
+      }
+    },
+    "vfox.adv.aliases.set": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Set"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "设置"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "設定"
+          }
+        }
+      }
+    },
+    "vfox.adv.aliases.empty": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No aliases configured."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未配置别名。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未設定別名。"
+          }
+        }
+      }
+    },
+    "vfox.adv.aliases.unset": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remove"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移除"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移除"
+          }
+        }
+      }
+    },
+    "vfox.adv.migrate.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SDK Storage Migration Preflight (1.5× Space)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SDK 存储迁移预检（需 1.5× 空间）"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SDK 儲存遷移預檢（需 1.5× 空間）"
+          }
+        }
+      }
+    },
+    "vfox.adv.migrate.dest_placeholder": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Destination cache directory"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目标缓存目录"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目標快取目錄"
+          }
+        }
+      }
+    },
+    "vfox.adv.migrate.missing_dest": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose a destination directory before running migration preflight."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请先选择目标目录再执行迁移预检。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "請先選擇目標目錄再執行遷移預檢。"
+          }
+        }
+      }
+    },
+    "vfox.adv.migrate.check": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Run Space & Project Check"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "执行空间与项目预检"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "執行空間與專案預檢"
+          }
+        }
+      }
+    },
+    "vfox.adv.migrate.space_ok": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Space OK · Source %@, need %@, free %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "空间充足 · 源 %@，需 %@，可用 %@"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "空間充足 · 來源 %@，需 %@，可用 %@"
+          }
+        }
+      }
+    },
+    "vfox.adv.migrate.inspect_user_click": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Inspect Folder…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "查看目录…"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "檢視目錄…"
+          }
+        }
+      }
+    },
+    "vfox.adv.migrate.dangling": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Re-link Needed"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "需重新链接"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "需重新連結"
+          }
+        }
+      }
+    },
+    "vfox.volume_disconnected.banner": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "External SDK volume offline (%@). Cached SDK entries are frozen read-only."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "外部 SDK 卷已离线（%@），已缓存的 SDK 列表已冻结为只读。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "外部 SDK 磁碟區已離線（%@），已快取的 SDK 列表已凍結為唯讀。"
+          }
+        }
       }
     }
   },

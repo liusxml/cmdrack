@@ -27,6 +27,7 @@ public actor FileSystemWatcher {
     public let paths: AppPaths
     private let eventBus: RackEventBus
     private let eventStreamFactory: EventStreamFactory
+    private let volumeOnlineChecker: @Sendable (String) -> Bool
     private let nowProvider: @Sendable () -> Date
 
     private var stream1Task: Task<Void, Never>?
@@ -39,11 +40,13 @@ public actor FileSystemWatcher {
         paths: AppPaths,
         eventBus: RackEventBus,
         eventStreamFactory: EventStreamFactory? = nil,
+        volumeOnlineChecker: @escaping @Sendable (String) -> Bool = UnsafeDarwinBridge.isExternalStoragePathOnline(_:),
         nowProvider: @escaping @Sendable () -> Date = Date.init
     ) {
         self.paths = paths
         self.eventBus = eventBus
         self.eventStreamFactory = eventStreamFactory ?? UnsafeDarwinBridge.observeFileSystem
+        self.volumeOnlineChecker = volumeOnlineChecker
         self.nowProvider = nowProvider
     }
 
@@ -90,11 +93,22 @@ public actor FileSystemWatcher {
         selfWriteSuppressions[canonical] = clock.now + duration
     }
 
-    /// Forwards system wake, volume mount, or volume unmount notifications into `RackEventBus`.
+    /// Forwards system wake, volume mount, or volume unmount notifications into `RackEventBus`,
+    /// also checking configured external `vfox` `storage.sdkPath` availability.
     public func triggerWakeOrMountReconcile(reason: String, unmountedVolumePath: String? = nil) async {
         let now = nowProvider()
+        var disconnected: [String] = []
         if let unmountedVolumePath, !unmountedVolumePath.isEmpty {
-            await eventBus.publish(.volumeDisconnected(paths: [unmountedVolumePath], timestamp: now))
+            disconnected.append(unmountedVolumePath)
+        }
+        if let sdkPath = VfoxDiskInventoryScanner(paths: paths).readConfiguredSDKPath() {
+            let expanded = AppPaths.expandTilde(sdkPath, homeDirectoryURL: paths.homeDirectoryURL).path
+            if !volumeOnlineChecker(expanded), !disconnected.contains(expanded) {
+                disconnected.append(expanded)
+            }
+        }
+        if !disconnected.isEmpty {
+            await eventBus.publish(.volumeDisconnected(paths: disconnected, timestamp: now))
         }
         await eventBus.publish(.wakeOrMountReconcile(reason: reason, timestamp: now))
     }

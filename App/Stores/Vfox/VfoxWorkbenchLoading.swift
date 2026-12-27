@@ -98,6 +98,7 @@ extension VfoxStore {
         vfoxConfigLoadError = nil
         vfoxConfigStatusMessage = nil
         isCustomPluginSheetPresented = false
+        disconnectedSDKVolumePath = nil
         customPluginAlias = ""
         customPluginSourceURLText = ""
         subscribeToEventBus(appState: appState)
@@ -160,6 +161,13 @@ extension VfoxStore {
         guard let appState else { return }
         isLoading = true
         recoverableErrorMessage = nil
+
+        if let configuredSDK = VfoxDiskInventoryScanner(paths: appState.paths).readConfiguredSDKPath() {
+            let expanded = AppPaths.expandTilde(configuredSDK, homeDirectoryURL: appState.paths.homeDirectoryURL).path
+            disconnectedSDKVolumePath = UnsafeDarwinBridge.isExternalStoragePathOnline(expanded) ? nil : expanded
+        } else {
+            disconnectedSDKVolumePath = nil
+        }
 
         do {
             catalogPlugins = try appState.catalogStore.listVfoxPlugins()

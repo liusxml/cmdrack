@@ -225,6 +225,7 @@ final class VfoxStore {
     var isCustomPluginSheetPresented = false
     var customPluginAlias = ""
     var customPluginSourceURLText = ""
+    var disconnectedSDKVolumePath: String?
 
     let envInspectorStore = VfoxEnvInspectorStore()
 
