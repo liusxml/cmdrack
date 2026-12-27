@@ -105,10 +105,15 @@ public actor CommandExecutionRouter {
         }
     }
 
-    public static func descriptorFingerprint(for descriptor: TypedCommandDescriptor) -> String {
+    public static func descriptorFingerprint(
+        for descriptor: TypedCommandDescriptor,
+        extraEnvironment: [String: String] = [:]
+    ) -> String {
         let joinedArgs = descriptor.arguments.joined(separator: "\u{1F}")
+        let envPart = extraEnvironment.keys.sorted().map { "\($0)=\(extraEnvironment[$0] ?? "")" }
+            .joined(separator: "\u{1E}")
         return
-            "\(descriptor.engine.rawValue)|\(descriptor.intentKind.rawValue)|\(descriptor.executable)|\(joinedArgs)|\(descriptor.workingDirectory ?? "")"
+            "\(descriptor.engine.rawValue)|\(descriptor.intentKind.rawValue)|\(descriptor.executable)|\(joinedArgs)|\(descriptor.workingDirectory ?? "")|\(envPart)"
     }
 
     // MARK: - Lane Implementations
@@ -120,7 +125,7 @@ public actor CommandExecutionRouter {
         let warnings = try CommandEnvironmentBuilder.enforceBrewEnvAuditIfNeeded(
             paths: paths, processRole: processRole, engine: descriptor.engine
         )
-        let fingerprint = Self.descriptorFingerprint(for: descriptor)
+        let fingerprint = Self.descriptorFingerprint(for: descriptor, extraEnvironment: extraEnvironment)
         if let existing = inFlightReads[fingerprint] {
             do {
                 let output = try await existing.value

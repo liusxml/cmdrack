@@ -209,6 +209,11 @@ struct ExecutionRoutingAndCoordinatorTests {
         let retried = try await router.execute(descriptor)
         #expect(retried.pipeOutput?.stdoutString == "retried")
         #expect(!retried.deduplicatedSingleFlight)
+
+        // Distinct extraEnvironment values must produce distinct Single-Flight fingerprints.
+        let fpA = CommandExecutionRouter.descriptorFingerprint(for: descriptor, extraEnvironment: ["K": "1"])
+        let fpB = CommandExecutionRouter.descriptorFingerprint(for: descriptor, extraEnvironment: ["K": "2"])
+        #expect(fpA != fpB)
     }
 
     @Test("Bounded 16-slot FIFO write queue preserves order, rejects 17th waiter, and handles cancellation")

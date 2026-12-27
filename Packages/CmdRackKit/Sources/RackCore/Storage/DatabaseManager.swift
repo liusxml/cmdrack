@@ -117,6 +117,28 @@ public final class DatabaseManager: Sendable {
         }
     }
 
+    /// Runs `PRAGMA wal_checkpoint(TRUNCATE)` outside any transaction on both open read-write pools.
+    internal func checkpointWALTruncate() throws(RackError) {
+        guard !isReadOnly else {
+            throw .databaseError(detail: "Cannot checkpoint WAL on a read-only database manager.")
+        }
+        let current = pools.withLock { $0 }
+        do {
+            if let statePool = current.statePool {
+                try statePool.writeWithoutTransaction { db in
+                    try db.execute(sql: "PRAGMA wal_checkpoint(TRUNCATE)")
+                }
+            }
+            if let catalogPool = current.catalogPool {
+                try catalogPool.writeWithoutTransaction { db in
+                    try db.execute(sql: "PRAGMA wal_checkpoint(TRUNCATE)")
+                }
+            }
+        } catch {
+            throw .databaseError(detail: "Failed to truncate WAL checkpoint: \(error.localizedDescription)")
+        }
+    }
+
     /// Closes all active SQLite connection pools cleanly (idempotent and serialized across callers).
     /// Throws `RackError.databaseError` if called reentrantly from inside an active database callback.
     public func closeAll() throws(RackError) {
