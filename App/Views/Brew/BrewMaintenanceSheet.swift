@@ -238,7 +238,7 @@ struct BrewMaintenanceSheet: View {
 }
 
 #Preview("Brew Maintenance Sheet") {
-    let previewState = AppState.preview()
+    let previewState = AppShellState.preview()
     let store = previewState.workspaceStores.brew
     BrewMaintenanceSheet(store: store, isAppWriteTaskActive: false)
         .task {

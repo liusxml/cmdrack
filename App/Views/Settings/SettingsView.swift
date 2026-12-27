@@ -6,7 +6,7 @@ import SwiftUI
 /// Replaces soft-deprecated `.tabItem` modifiers and the fixed `600×500` frame with adaptive
 /// per-tab height (`minWidth: 540, idealWidth: 580`) and zero blocking modal file panels.
 struct SettingsView: View {
-    @Environment(AppState.self) private var appState
+    @Environment(AppShellState.self) private var appState
 
     var body: some View {
         TabView {
@@ -45,12 +45,12 @@ struct SettingsView: View {
 
 #Preview("Settings — Light") {
     SettingsView()
-        .environment(AppState.preview())
+        .environment(AppShellState.preview())
         .preferredColorScheme(.light)
 }
 
 #Preview("Settings — Dark") {
     SettingsView()
-        .environment(AppState.preview())
+        .environment(AppShellState.preview())
         .preferredColorScheme(.dark)
 }

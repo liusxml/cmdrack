@@ -2,7 +2,7 @@ import RackCore
 import SwiftUI
 
 struct MainShellView: View {
-    @Environment(AppState.self) private var appState
+    @Environment(AppShellState.self) private var appState
     @Environment(\.openSettings) private var openSettings
 
     @State private var detailContainerHeight: CGFloat = 0
@@ -50,7 +50,7 @@ struct MainShellView: View {
                 detailContainerHeight = newHeight
             }
             .navigationTitle(appState.selectedSection.title)
-            .navigationSubtitle(navigationSubtitle)
+            .modifier(MainShellSubtitleModifier(appState: appState))
             .toolbar {
                 shellToolbarItems
             }
@@ -111,91 +111,6 @@ struct MainShellView: View {
                     defaultValue:
                         "In-place upgrade of CmdRack is blocked to avoid terminating the running app. Quit CmdRack and run:\n\(state.pendingSelfUpgradeCommand)"
                 )
-            )
-        }
-    }
-
-    // MARK: - Window Navigation Subtitle
-
-    private var navigationSubtitle: String {
-        switch appState.selectedSection {
-        case .overview:
-            if let updatedAt = appState.workspaceStores.overview.lastUpdatedAt {
-                return String(
-                    localized: "overview.header.updated_at",
-                    defaultValue: "Last checked \(updatedAt.formatted(date: .omitted, time: .shortened))",
-                    table: "CoreViews"
-                )
-            }
-            return String(
-                localized: "overview.header.subtitle",
-                defaultValue: "Read-only status across Homebrew, vfox, security checks, and Zsh startup order.",
-                table: "CoreViews"
-            )
-        case .brew:
-            let brewStore = appState.workspaceStores.brew
-            if let duration = brewStore.lastSearchDurationMS, !brewStore.searchQuery.isEmpty {
-                return String(
-                    localized: "brew.meta.search_latency",
-                    defaultValue: "\(brewStore.results.count) results · \(duration) ms",
-                    table: "CoreViews"
-                )
-            }
-            return String(
-                localized: "brew.meta.counts",
-                defaultValue: "\(brewStore.installedCount) installed · \(brewStore.totalCatalogCount) indexed",
-                table: "CoreViews"
-            )
-        case .vfox:
-            let vfoxStore = appState.workspaceStores.vfox
-            return String(
-                localized: "vfox.meta.counts",
-                defaultValue: "\(vfoxStore.installedPluginCount) installed · \(vfoxStore.totalPluginCount) plugins",
-                table: "CoreViews"
-            )
-        case .quickLaunch:
-            let quickLaunchStore = appState.workspaceStores.quickLaunch
-            return String(
-                localized: "quicklaunch.meta.counts",
-                defaultValue:
-                    "\(quickLaunchStore.aliases.count) aliases · \(quickLaunchStore.syncedToTerminalCount) synced to Zsh",
-                table: "AuxViews"
-            )
-        case .terminal:
-            let terminalStore = appState.workspaceStores.terminal
-            if terminalStore.managedShellHasPendingChanges {
-                return String(
-                    localized: "terminal.meta.pending_sync",
-                    defaultValue: "Unsynced shell.zsh changes",
-                    table: "AuxViews"
-                )
-            }
-            if terminalStore.scanResult?.initOrderStatus == .optimal {
-                return String(
-                    localized: "terminal.meta.optimal",
-                    defaultValue: "Zsh startup order optimal",
-                    table: "AuxViews"
-                )
-            }
-            return String(
-                localized: "terminal.meta.managed",
-                defaultValue: "Managed Zsh & CLI presets",
-                table: "AuxViews"
-            )
-        case .aiMCP:
-            let aiMCPStore = appState.workspaceStores.aiMCP
-            if aiMCPStore.auditReport.entries.isEmpty && aiMCPStore.auditLogEntries.isEmpty {
-                return String(
-                    localized: "mcp.meta.dual_track",
-                    defaultValue: "Dual-track CLI & read-only MCP",
-                    table: "AuxViews"
-                )
-            }
-            return String(
-                localized: "mcp.meta.counts",
-                defaultValue:
-                    "\(aiMCPStore.auditReport.entries.count) clients audited · \(aiMCPStore.auditLogEntries.count) log entries",
-                table: "AuxViews"
             )
         }
     }
@@ -693,6 +608,27 @@ struct MainShellView: View {
     }
 }
 
+// MARK: - Isolated Leaf Navigation Subtitle Modifier
+
+/// Reads only settled summary strings from `AppShellState` (never high-frequency child
+/// queries like `brewStore.searchQuery`) so typing never invalidates `NavigationSplitView`.
+private struct MainShellSubtitleModifier: ViewModifier {
+    let appState: AppShellState
+
+    private var subtitle: String {
+        let section = appState.selectedSection
+        if let settled = appState.settledSectionSubtitles[section], !settled.isEmpty {
+            return settled
+        }
+        return section.subtitle
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .navigationSubtitle(subtitle)
+    }
+}
+
 // MARK: - Grouped Sidebar Subviews
 
 private struct MainShellSidebar: View {
@@ -885,21 +821,21 @@ private struct ShellPriorityToolbarItem<Content: View>: ToolbarContent {
 
 #Preview("Main Shell — Light (1160×760)") {
     MainShellView()
-        .environment(AppState.preview())
+        .environment(AppShellState.preview())
         .frame(width: 1160, height: 760)
         .preferredColorScheme(.light)
 }
 
 #Preview("Main Shell — Dark (1160×760)") {
     MainShellView()
-        .environment(AppState.preview())
+        .environment(AppShellState.preview())
         .frame(width: 1160, height: 760)
         .preferredColorScheme(.dark)
 }
 
 #Preview("Main Shell — Narrow (920×620)") {
     MainShellView()
-        .environment(AppState.preview())
+        .environment(AppShellState.preview())
         .frame(width: 920, height: 620)
         .preferredColorScheme(.light)
 }

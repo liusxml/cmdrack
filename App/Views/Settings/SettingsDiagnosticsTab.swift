@@ -17,7 +17,7 @@ struct SanitizedDiagnosticArchiveFile: Transferable, Sendable {
 
 /// Settings Tab 4: Sanitized diagnostic archive export (`.fileExporter`) and managed data cleanup.
 struct SettingsDiagnosticsTab: View {
-    @Environment(AppState.self) private var appState
+    @Environment(AppShellState.self) private var appState
 
     @State private var isExportingDiagnostics = false
     @State private var isArchiveExporterPresented = false

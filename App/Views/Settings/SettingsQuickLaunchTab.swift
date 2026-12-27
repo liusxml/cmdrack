@@ -3,7 +3,7 @@ import SwiftUI
 
 /// Settings Tab 3: Global floating Quick Launcher shortcut configuration.
 struct SettingsQuickLaunchTab: View {
-    @Environment(AppState.self) private var appState
+    @Environment(AppShellState.self) private var appState
 
     var body: some View {
         Form {

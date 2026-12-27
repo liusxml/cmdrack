@@ -4,7 +4,7 @@ import SwiftTerm
 import SwiftUI
 
 struct TerminalDrawerView: View {
-    @Environment(AppState.self) private var appState
+    @Environment(AppShellState.self) private var appState
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     let availableDetailHeight: CGFloat
@@ -19,14 +19,14 @@ struct TerminalDrawerView: View {
 
     private var effectiveMaxHeight: Double {
         guard availableDetailHeight > 0 else {
-            return AppState.maxTerminalDrawerHeight
+            return AppShellState.maxTerminalDrawerHeight
         }
         let proportionalCap = Double(availableDetailHeight) * 0.48
-        return max(AppState.minTerminalDrawerHeight, min(AppState.maxTerminalDrawerHeight, proportionalCap))
+        return max(AppShellState.minTerminalDrawerHeight, min(AppShellState.maxTerminalDrawerHeight, proportionalCap))
     }
 
     private var clampedDrawerHeight: CGFloat {
-        let bounded = min(max(appState.terminalDrawerHeight, AppState.minTerminalDrawerHeight), effectiveMaxHeight)
+        let bounded = min(max(appState.terminalDrawerHeight, AppShellState.minTerminalDrawerHeight), effectiveMaxHeight)
         return CGFloat(bounded)
     }
 
@@ -43,7 +43,7 @@ struct TerminalDrawerView: View {
                         let base = dragStartHeight ?? Double(clampedDrawerHeight)
                         let proposed = base - Double(deltaY)
                         appState.terminalDrawerHeight = min(
-                            max(proposed, AppState.minTerminalDrawerHeight),
+                            max(proposed, AppShellState.minTerminalDrawerHeight),
                             effectiveMaxHeight
                         )
                     },
@@ -51,7 +51,7 @@ struct TerminalDrawerView: View {
                         dragStartHeight = nil
                     },
                     onResetHeight: {
-                        let target = min(AppState.defaultTerminalDrawerHeight, effectiveMaxHeight)
+                        let target = min(AppShellState.defaultTerminalDrawerHeight, effectiveMaxHeight)
                         if reduceMotion {
                             appState.terminalDrawerHeight = target
                         } else {
@@ -397,12 +397,12 @@ private struct TerminalHostRepresentable: NSViewRepresentable {
 
 #Preview("Terminal Drawer — Collapsed") {
     TerminalDrawerView(availableDetailHeight: 700)
-        .environment(AppState.preview())
+        .environment(AppShellState.preview())
         .frame(width: 780)
 }
 
 #Preview("Terminal Drawer — Expanded") {
-    let state = AppState.preview()
+    let state = AppShellState.preview()
     state.isTerminalDrawerExpanded = true
     return TerminalDrawerView(availableDetailHeight: 700)
         .environment(state)

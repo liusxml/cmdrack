@@ -7,7 +7,7 @@ import SwiftUI
 /// buttons `.bordered` (leaving `Export SKILL.md…` as the single primary CTA), and avoids nested
 /// vertical `ScrollView`s inside `AIMCPView`.
 struct MCPDesktopClientsCard: View {
-    @Environment(AppState.self) private var appState
+    @Environment(AppShellState.self) private var appState
     @Bindable var store: AIMCPStore
     @State private var isCompactClaudeRow = false
     @State private var isCompactSnippetHeader = false

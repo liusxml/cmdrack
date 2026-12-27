@@ -2,7 +2,7 @@ import RackCore
 import SwiftUI
 
 struct OverviewView: View {
-    @Environment(AppState.self) private var appState
+    @Environment(AppShellState.self) private var appState
     @Environment(\.openSettings) private var openSettings
 
     let store: OverviewStore
@@ -135,7 +135,7 @@ struct OverviewView: View {
 }
 
 #Preview("Overview — Light") {
-    let previewState = AppState.preview()
+    let previewState = AppShellState.preview()
     OverviewView(store: previewState.workspaceStores.overview)
         .environment(previewState)
         .frame(width: 920, height: 700)
@@ -143,7 +143,7 @@ struct OverviewView: View {
 }
 
 #Preview("Overview — Dark") {
-    let previewState = AppState.preview()
+    let previewState = AppShellState.preview()
     OverviewView(store: previewState.workspaceStores.overview)
         .environment(previewState)
         .frame(width: 920, height: 700)

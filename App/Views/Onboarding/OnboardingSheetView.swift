@@ -2,7 +2,7 @@ import RackCore
 import SwiftUI
 
 struct OnboardingSheetView: View {
-    @Environment(AppState.self) private var appState
+    @Environment(AppShellState.self) private var appState
 
     var body: some View {
         let coordinator = appState.onboardingCoordinator
@@ -817,5 +817,5 @@ private struct OnboardingSheetContent: View {
 
 #Preview("Onboarding Setup") {
     OnboardingSheetView()
-        .environment(AppState.preview())
+        .environment(AppShellState.preview())
 }

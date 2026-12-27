@@ -39,7 +39,7 @@ final class SwiftTermProcessRunner: InteractiveCommandRunning {
     private(set) var lastWasCancelled = false
     private(set) var activePID: Int32?
 
-    /// Hook invoked by `AppState` to expand and focus the bottom terminal drawer automatically.
+    /// Hook invoked by `AppShellState` to expand and focus the bottom terminal drawer automatically.
     @ObservationIgnored var onRequestDrawerExpandAndFocus: (@MainActor () -> Void)?
 
     /// Reusable AppKit `TerminalView` hosted inside `TerminalDrawerView`.

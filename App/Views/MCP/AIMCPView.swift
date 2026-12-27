@@ -7,7 +7,7 @@ import UniformTypeIdentifiers
 /// The single primary CTA (`Export SKILL.md…`) lives in `MainShellView`'s Window Toolbar; export
 /// uses non-blocking SwiftUI `.fileExporter` (`Transferable`) with zero `NSSavePanel.runModal()`.
 struct AIMCPView: View {
-    @Environment(AppState.self) private var appState
+    @Environment(AppShellState.self) private var appState
 
     @Bindable var store: AIMCPStore
 
@@ -176,7 +176,7 @@ private extension BrewMCPOverlapFinding {
 }
 
 #Preview("AI · MCP — Light (1160×760)") {
-    let previewState = AppState.preview()
+    let previewState = AppShellState.preview()
     previewState.selectedSection = .aiMCP
     return MainShellView()
         .environment(previewState)
@@ -185,7 +185,7 @@ private extension BrewMCPOverlapFinding {
 }
 
 #Preview("AI · MCP — Dark (1160×760)") {
-    let previewState = AppState.preview()
+    let previewState = AppShellState.preview()
     previewState.selectedSection = .aiMCP
     return MainShellView()
         .environment(previewState)
@@ -194,7 +194,7 @@ private extension BrewMCPOverlapFinding {
 }
 
 #Preview("AI · MCP — Narrow (920×620)") {
-    let previewState = AppState.preview()
+    let previewState = AppShellState.preview()
     previewState.selectedSection = .aiMCP
     return MainShellView()
         .environment(previewState)

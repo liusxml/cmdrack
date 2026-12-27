@@ -156,7 +156,7 @@ final class CmdRackAppDelegate: NSObject, NSApplicationDelegate {
 struct CmdRackApp: App {
     @NSApplicationDelegateAdaptor(CmdRackAppDelegate.self) private var appDelegate
     @Environment(\.openWindow) private var openWindow
-    @State private var appState = AppState()
+    @State private var appState = AppShellState()
 
     var body: some Scene {
         Window("CmdRack", id: "main") {

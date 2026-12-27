@@ -7,7 +7,7 @@ import SwiftUI
 /// package catalog, and a collapsible `.inspector(isPresented:)` mounted above `TerminalDrawerView`
 /// so the terminal keeps full detail width even on `920×620` windows.
 struct BrewCenterView: View {
-    @Environment(AppState.self) private var appState
+    @Environment(AppShellState.self) private var appState
     @Environment(\.openSettings) private var openSettings
 
     @Bindable var store: BrewStore
@@ -165,24 +165,17 @@ struct BrewCenterView: View {
             emptyResultsState
         } else {
             List(selection: $store.selectedResultID) {
-                ForEach(store.results) { item in
-                    let detailHomepage = store.selectedResultID == item.id ? store.selectedDetail?.homepage : nil
-                    let homepageURL =
-                        RackURLValidator.validatedHTTPURL(from: detailHomepage ?? "")
-                        ?? RackURLValidator.brewCatalogPageURL(for: item.record)
+                ForEach(store.rowSnapshots) { snapshot in
                     BrewPackageRow(
-                        item: item,
-                        sanitizedDescription: store.sanitizedDescription(for: item),
-                        resolvedHomepageURL: homepageURL,
-                        isSelected: store.selectedResultID == item.id,
+                        snapshot: snapshot,
                         isBusy: isBusy,
                         isPinning: store.isPinningPackage,
                         onPlanMutation: { action in
                             Task {
                                 await store.preparePlan(
                                     action: action,
-                                    kind: item.record.kind,
-                                    target: item.record.token,
+                                    kind: snapshot.kind,
+                                    target: snapshot.token,
                                     bypassRuntimeGuardrail: false
                                 )
                             }
@@ -190,17 +183,29 @@ struct BrewCenterView: View {
                         onTogglePin: {
                             Task {
                                 await store.togglePin(
-                                    kind: item.record.kind,
-                                    target: item.record.token,
-                                    currentlyPinned: item.pinned
+                                    kind: snapshot.kind,
+                                    target: snapshot.token,
+                                    currentlyPinned: snapshot.pinned
                                 )
                             }
                         },
-                        onCopyPrimaryCLI: { store.copyPrimaryCLICommand(for: item) },
-                        onCopyUninstallCLI: { store.copyCLICommand(for: item, action: .uninstall) },
-                        onCopyPackageName: { store.copyPackageName(item) }
+                        onCopyPrimaryCLI: {
+                            if let item = store.resultsByID[snapshot.id] {
+                                store.copyPrimaryCLICommand(for: item)
+                            }
+                        },
+                        onCopyUninstallCLI: {
+                            if let item = store.resultsByID[snapshot.id] {
+                                store.copyCLICommand(for: item, action: .uninstall)
+                            }
+                        },
+                        onCopyPackageName: {
+                            if let item = store.resultsByID[snapshot.id] {
+                                store.copyPackageName(item)
+                            }
+                        }
                     )
-                    .tag(item.id)
+                    .tag(snapshot.id)
                 }
             }
             .listStyle(.inset)
@@ -302,7 +307,7 @@ struct BrewCenterView: View {
 }
 
 #Preview("Apps · brew — Light (1160×760)") {
-    let previewState = AppState.preview()
+    let previewState = AppShellState.preview()
     previewState.selectedSection = .brew
     return MainShellView()
         .environment(previewState)
@@ -311,7 +316,7 @@ struct BrewCenterView: View {
 }
 
 #Preview("Apps · brew — Dark (1160×760)") {
-    let previewState = AppState.preview()
+    let previewState = AppShellState.preview()
     previewState.selectedSection = .brew
     return MainShellView()
         .environment(previewState)
@@ -320,7 +325,7 @@ struct BrewCenterView: View {
 }
 
 #Preview("Apps · brew — Narrow (920×620)") {
-    let previewState = AppState.preview()
+    let previewState = AppShellState.preview()
     previewState.selectedSection = .brew
     return MainShellView()
         .environment(previewState)

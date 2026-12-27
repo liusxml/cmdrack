@@ -17,7 +17,7 @@ private struct ReviewedOperationItem: Identifiable {
 }
 
 struct PlanReviewSheet: View {
-    @Environment(AppState.self) private var appState
+    @Environment(AppShellState.self) private var appState
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @Environment(\.accessibilityDifferentiateWithoutColor) private var differentiateWithoutColor
@@ -656,5 +656,5 @@ struct PlanReviewSheet: View {
         ]
     )
     PlanReviewSheet(presentedPlan: PresentedActionPlan(plan: plan))
-        .environment(AppState.preview())
+        .environment(AppShellState.preview())
 }

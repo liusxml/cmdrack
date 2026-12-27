@@ -8,7 +8,7 @@ import UniformTypeIdentifiers
 /// `minWidth: 440 pt` single-scroll workbench) so installed matrices, `.vfox.toml` scope binding,
 /// and cached remote versions share one scroll axis with zero nested vertical `ScrollView`s.
 struct VfoxCenterView: View {
-    @Environment(AppState.self) private var appState
+    @Environment(AppShellState.self) private var appState
     @Environment(\.openSettings) private var openSettings
 
     @Bindable var store: VfoxStore
@@ -493,7 +493,7 @@ private struct VfoxRemovePluginConfirmationModifier: ViewModifier {
 }
 
 #Preview("SDKs · vfox — Light (1160×760)") {
-    let previewState = AppState.preview()
+    let previewState = AppShellState.preview()
     previewState.selectedSection = .vfox
     return MainShellView()
         .environment(previewState)
@@ -502,7 +502,7 @@ private struct VfoxRemovePluginConfirmationModifier: ViewModifier {
 }
 
 #Preview("SDKs · vfox — Dark (1160×760)") {
-    let previewState = AppState.preview()
+    let previewState = AppShellState.preview()
     previewState.selectedSection = .vfox
     return MainShellView()
         .environment(previewState)
@@ -511,7 +511,7 @@ private struct VfoxRemovePluginConfirmationModifier: ViewModifier {
 }
 
 #Preview("SDKs · vfox — Narrow (920×620)") {
-    let previewState = AppState.preview()
+    let previewState = AppShellState.preview()
     previewState.selectedSection = .vfox
     return MainShellView()
         .environment(previewState)

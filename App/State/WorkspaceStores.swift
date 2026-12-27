@@ -10,7 +10,7 @@ enum TerminalFocusSection: String, Sendable, Equatable {
     case presets
 }
 
-/// Typed cross-module navigation intent routed through `AppState.navigate(to:)`.
+/// Typed cross-module navigation intent routed through `AppShellState.navigate(to:)`.
 ///
 /// Replaces ad-hoc `selectedSection = ...` assignments and static global handoffs
 /// (such as the legacy `VfoxStore.pendingPluginSelection`) so filter/search/selection
@@ -59,7 +59,7 @@ struct SidebarBadgesSnapshot: Sendable, Equatable {
 @Observable
 @MainActor
 final class WorkspaceStores {
-    @ObservationIgnored private weak var appState: AppState?
+    @ObservationIgnored private weak var appState: AppShellState?
     @ObservationIgnored private var overviewStore: OverviewStore?
     @ObservationIgnored private var brewStore: BrewStore?
     @ObservationIgnored private var vfoxStore: VfoxStore?
@@ -69,7 +69,7 @@ final class WorkspaceStores {
 
     init() {}
 
-    func attach(to appState: AppState) {
+    func attach(to appState: AppShellState) {
         self.appState = appState
     }
 
@@ -197,11 +197,11 @@ final class WorkspaceStores {
     }
 
     /// Resets cached state and rebinds every instantiated store to a freshly rebuilt
-    /// `AppState` service container (for example, after `Clean Managed Data`).
+    /// `AppShellState` service container (for example, after `Clean Managed Data`).
     ///
     /// Only the currently active section reloads immediately; inactive stores are cleared,
     /// rebound to the new `RackEventBus`, and marked dirty until next visited.
-    func resetAndRebind(to appState: AppState) async {
+    func resetAndRebind(to appState: AppShellState) async {
         self.appState = appState
         let activeSection = appState.selectedSection
 

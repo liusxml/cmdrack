@@ -11,7 +11,7 @@ enum TerminalEditorFocusField: Hashable {
 /// Header actions (`Sync shell.zsh` and `.zshrc Fence`) live in `MainShellView`'s single-layer
 /// Window Toolbar; the detail canvas stays single-scroll with zero nested vertical `ScrollView`s.
 struct TerminalToolsView: View {
-    @Environment(AppState.self) private var appState
+    @Environment(AppShellState.self) private var appState
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @Bindable var store: TerminalStore
@@ -214,7 +214,7 @@ struct TerminalToolsView: View {
 }
 
 #Preview("Terminal Tools — Light (1160×760)") {
-    let previewState = AppState.preview()
+    let previewState = AppShellState.preview()
     previewState.selectedSection = .terminal
     return MainShellView()
         .environment(previewState)
@@ -223,7 +223,7 @@ struct TerminalToolsView: View {
 }
 
 #Preview("Terminal Tools — Dark (1160×760)") {
-    let previewState = AppState.preview()
+    let previewState = AppShellState.preview()
     previewState.selectedSection = .terminal
     return MainShellView()
         .environment(previewState)
@@ -232,7 +232,7 @@ struct TerminalToolsView: View {
 }
 
 #Preview("Terminal Tools — Narrow (920×620)") {
-    let previewState = AppState.preview()
+    let previewState = AppShellState.preview()
     previewState.selectedSection = .terminal
     return MainShellView()
         .environment(previewState)
