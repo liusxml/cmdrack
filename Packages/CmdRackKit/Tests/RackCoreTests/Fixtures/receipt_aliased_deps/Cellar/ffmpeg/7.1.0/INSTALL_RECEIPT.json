@@ -1,0 +1,10 @@
+{
+  "time": 1797000100,
+  "installed_on_request": false,
+  "aliases": [],
+  "runtime_dependencies": [],
+  "source": {
+    "tap": "homebrew/core",
+    "versions": {"stable": "7.1.0", "version_scheme": 0}
+  }
+}

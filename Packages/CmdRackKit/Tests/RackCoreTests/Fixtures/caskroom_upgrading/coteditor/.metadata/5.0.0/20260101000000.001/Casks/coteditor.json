@@ -1,0 +1,6 @@
+{
+  "version": "1.0.0",
+  "tap": "homebrew/cask",
+  "auto_updates": true,
+  "artifacts": [{"app": ["OldEditor.app"]}]
+}

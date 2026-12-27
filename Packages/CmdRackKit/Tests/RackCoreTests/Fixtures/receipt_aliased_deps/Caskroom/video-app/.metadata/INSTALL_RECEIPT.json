@@ -1,0 +1,10 @@
+{
+  "installed_on_request": true,
+  "source": {"tap": "homebrew/cask", "version": "3.0.0"},
+  "runtime_dependencies": {
+    "formula": [{"full_name": "ffmpeg"}]
+  },
+  "uninstall_artifacts": [
+    {"app": ["VideoApp.app"]}
+  ]
+}
