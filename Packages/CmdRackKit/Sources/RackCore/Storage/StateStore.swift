@@ -520,7 +520,7 @@ public struct PlanStore: Sendable {
         let lockURL = plansDirURL.appendingPathComponent(".plans.lock", isDirectory: false)
         let fileURL = planFileURL(for: plan.planID)
 
-        try DatabaseManager.withExclusiveFileLock(at: lockURL) { () throws(RackError) in
+        try AdvisoryFileLock.withExclusiveLock(at: lockURL) { () throws(RackError) in
             let targetStatus = UnsafeDarwinBridge.inspectPath(fileURL.path)
             if targetStatus.exists && targetStatus.isSymlink {
                 let destination = (try? UnsafeDarwinBridge.readSymlinkDestination(atPath: fileURL.path)) ?? ""
