@@ -138,15 +138,8 @@ public struct BrewTapAndTrustManager: Sendable {
             let target = (try? UnsafeDarwinBridge.readSymlinkDestination(atPath: url.path)) ?? ""
             throw .configSymlinkDetected(path: url.path, target: target)
         }
-        guard status.exists else {
+        guard status.exists, let data = try BrewSecureFileReader.readDataNoFollow(at: url) else {
             return BrewTrustManifest()
-        }
-
-        let data: Data
-        do {
-            data = try Data(contentsOf: url)
-        } catch {
-            throw .ioError(path: url.path, detail: error.localizedDescription)
         }
         guard !data.isEmpty else { return BrewTrustManifest() }
         do {
@@ -193,13 +186,30 @@ public struct BrewTapAndTrustManager: Sendable {
                 guard !repo.isEmpty else { continue }
 
                 let tapName = "\(user)/\(repo)".lowercased()
-                let isOfficial = user.lowercased() == "homebrew"
-                let gitMeta = readGitConfigMetadata(at: repoURL)
-                let prefix = "\(tapName)/"
-                let matchingFormulae = effectiveManifest.trustedFormulae.filter { $0.hasPrefix(prefix) }.sorted()
-                let matchingCasks = effectiveManifest.trustedCasks.filter { $0.hasPrefix(prefix) }.sorted()
-                let isTrusted = isOfficial || effectiveManifest.trustedTaps.contains(tapName)
-                let isPartiallyTrusted = !isTrusted && (!matchingFormulae.isEmpty || !matchingCasks.isEmpty)
+                let gitMeta = readGitConfigDetails(at: repoURL)
+                let isOfficial =
+                    user.lowercased() == "homebrew"
+                    && Self.isCanonicalHomebrewOrigin(gitMeta.originURL, repo: repo)
+                var candidateTapNames: Set<String> = [tapName]
+                if let rawRef = gitMeta.tapReference?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+                    !rawRef.isEmpty, !rawRef.contains("..")
+                {
+                    candidateTapNames.insert(rawRef)
+                }
+                let prefixes = candidateTapNames.map { "\($0)/" }
+                let matchingFormulae = effectiveManifest.trustedFormulae.filter { item in
+                    prefixes.contains(where: item.hasPrefix)
+                }.sorted()
+                let matchingCasks = effectiveManifest.trustedCasks.filter { item in
+                    prefixes.contains(where: item.hasPrefix)
+                }.sorted()
+                let matchingCommands = effectiveManifest.trustedCommands.filter { item in
+                    prefixes.contains(where: item.hasPrefix)
+                }.sorted()
+                let isTrusted =
+                    isOfficial || candidateTapNames.contains(where: effectiveManifest.trustedTaps.contains)
+                let isPartiallyTrusted =
+                    !isTrusted && (!matchingFormulae.isEmpty || !matchingCasks.isEmpty || !matchingCommands.isEmpty)
 
                 records.append(
                     BrewTapRecord(
@@ -212,7 +222,7 @@ public struct BrewTapAndTrustManager: Sendable {
                         isPartiallyTrusted: isPartiallyTrusted,
                         trustedFormulaeCount: matchingFormulae.count,
                         trustedCasksCount: matchingCasks.count,
-                        trustedItems: matchingFormulae + matchingCasks
+                        trustedItems: matchingFormulae + matchingCasks + matchingCommands
                     )
                 )
             }
@@ -236,11 +246,13 @@ public struct BrewTapAndTrustManager: Sendable {
             if !trimmedURL.isEmpty {
                 guard let parsed = URL(string: trimmedURL),
                     let scheme = parsed.scheme?.lowercased(),
-                    scheme == "https" || scheme == "http" || scheme == "ssh" || scheme == "git"
+                    scheme == "https" || scheme == "http" || scheme == "ssh" || scheme == "git",
+                    let host = parsed.host, !host.isEmpty
                 else {
                     throw .commandFailed(
                         command: "brew tap \(trimmedTap)", exitCode: 2,
-                        stderrSummary: "Invalid tap remote URL '\(trimmedURL)'."
+                        stderrSummary:
+                            "Invalid tap remote URL '\(CredentialRedactor.sanitizeAndRedact(trimmedURL, maxLength: 200))'."
                     )
                 }
                 args.append(trimmedURL)
@@ -326,45 +338,17 @@ public struct BrewTapAndTrustManager: Sendable {
 
     // MARK: - Pure-Swift `.git/config` Parsing
 
-    static func parseGitConfigMetadata(_ text: String) -> (remoteURL: String?, tapReference: String?) {
-        var currentSection = ""
-        var originURL: String?
-        var firstRemoteURL: String?
-        var tapReference: String?
-
-        for rawLine in text.split(whereSeparator: \.isNewline) {
-            let line = rawLine.trimmingCharacters(in: .whitespaces)
-            guard !line.isEmpty, !line.hasPrefix("#"), !line.hasPrefix(";") else { continue }
-            if line.hasPrefix("["), line.hasSuffix("]") {
-                currentSection = String(line.dropFirst().dropLast()).trimmingCharacters(in: .whitespaces)
-                    .lowercased()
-                continue
-            }
-            let parts = line.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
-            guard parts.count == 2 else { continue }
-            let key = String(parts[0]).trimmingCharacters(in: .whitespaces).lowercased()
-            let value = String(parts[1]).trimmingCharacters(in: .whitespaces)
-            guard !value.isEmpty else { continue }
-
-            if currentSection == #"remote "origin""# && key == "url" {
-                originURL = value
-            } else if currentSection.hasPrefix("remote ") && key == "url" && firstRemoteURL == nil {
-                firstRemoteURL = value
-            } else if currentSection == "tap" && key == "reference" {
-                tapReference = value
-            }
-        }
-        return (originURL ?? firstRemoteURL, tapReference)
-    }
-
-    private func readGitConfigMetadata(at tapURL: URL) -> (remoteURL: String?, tapReference: String?) {
-        let gitConfigURL = tapURL.appendingPathComponent(".git/config", isDirectory: false)
-        let status = UnsafeDarwinBridge.inspectPath(gitConfigURL.path)
-        guard status.exists, !status.isSymlink,
-            let data = try? Data(contentsOf: gitConfigURL),
+    private func readGitConfigDetails(
+        at tapURL: URL
+    ) -> (originURL: String?, remoteURL: String?, tapReference: String?) {
+        let gitDirURL = tapURL.appendingPathComponent(".git", isDirectory: true)
+        let gitDirStatus = UnsafeDarwinBridge.inspectPath(gitDirURL.path)
+        guard gitDirStatus.exists, !gitDirStatus.isSymlink else { return (nil, nil, nil) }
+        let gitConfigURL = gitDirURL.appendingPathComponent("config", isDirectory: false)
+        guard let data = try? BrewSecureFileReader.readDataNoFollow(at: gitConfigURL),
             let text = String(data: data, encoding: .utf8)
-        else { return (nil, nil) }
-        return Self.parseGitConfigMetadata(text)
+        else { return (nil, nil, nil) }
+        return Self.parseGitConfigDetails(text)
     }
 
     private static func isValidTapName(_ tap: String) -> Bool {

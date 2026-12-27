@@ -6,16 +6,53 @@ extension BrewService {
 
     public static let selfUpgradeCaskToken = "cmdrack"
     public static let selfUpgradeTerminalCommand = "brew upgrade --cask cmdrack && open -a CmdRack"
+    internal static let uninstallCommandAliases: Set<String> = ["uninstall", "remove", "rm"]
 
     public static func isSelfUpgradeTarget(
         action: BrewMutationAction,
         kind: PackageKind,
-        target: String
+        target: String,
+        adoptExistingApp: Bool = false,
+        isAlreadyInstalled: Bool = false
     ) -> Bool {
-        guard kind == .cask, action == .upgrade || action == .reinstall else {
+        guard kind == .cask, isCmdRackCaskIdentifier(target) else {
             return false
         }
-        return isCmdRackCaskIdentifier(target)
+        switch action {
+        case .upgrade, .reinstall:
+            return true
+        case .install:
+            return adoptExistingApp || isAlreadyInstalled
+        case .uninstall, .upgradeAll, .upgradeVulnerable:
+            return false
+        }
+    }
+
+    internal static func isBareUpgradeArguments(_ arguments: [String]) -> Bool {
+        guard arguments.first == "upgrade" else { return false }
+        let rest = arguments.dropFirst()
+        if rest.contains("--vulnerable") || rest.contains("--formula") {
+            return false
+        }
+        return rest.allSatisfy { $0.hasPrefix("-") }
+    }
+
+    internal func isCmdRackCaskInstalled() -> Bool {
+        if (try? catalogStore.installedRecord(kind: .cask, token: Self.selfUpgradeCaskToken)) != nil {
+            return true
+        }
+        let allCasks = (try? catalogStore.listInstalledInventory(kind: .cask)) ?? []
+        return allCasks.contains { Self.isCmdRackCaskIdentifier($0.token) }
+    }
+
+    internal func isCmdRackCaskOutdated() -> Bool {
+        if let record = try? catalogStore.installedRecord(kind: .cask, token: Self.selfUpgradeCaskToken),
+            record.outdated
+        {
+            return true
+        }
+        let allCasks = (try? catalogStore.listInstalledInventory(kind: .cask)) ?? []
+        return allCasks.contains { Self.isCmdRackCaskIdentifier($0.token) && $0.outdated }
     }
 
     public static func isSelfUpgradeBlockedError(_ error: RackError) -> Bool {
@@ -47,7 +84,9 @@ extension BrewService {
         base: [String: String]
     ) -> [String: String] {
         var env = base
-        if arguments.first == "uninstall" || arguments.first == "cleanup" {
+        if let first = arguments.first,
+            uninstallCommandAliases.contains(first) || first == "cleanup"
+        {
             env["HOMEBREW_NO_AUTOREMOVE"] = "1"
         }
         return env
@@ -69,6 +108,8 @@ extension BrewService {
             if action == .install && adoptExistingApp {
                 args.append("--adopt")
             }
+        } else if action == .upgrade || action == .reinstall {
+            args.append("--formula")
         }
         args.append(target)
         return args

@@ -53,10 +53,14 @@ struct SnapshotQueryService: Sendable {
             }
             let stale =
                 !effectiveCatalogReady
+                || syncSummaries.isEmpty
                 || syncSummaries.contains { $0.isStale || $0.lastError != nil || $0.schemaFallbackUsed }
             let degraded = !effectiveCatalogReady || !brewInstalled || !vfoxInstalled
             let proxyMode = stateReady ? ((try? stateStore.proxyMode()) ?? .disabled) : .disabled
-            let brewEnvExists = UnsafeDarwinBridge.inspectPath(paths.authoritativeBrewEnvURL.path).exists
+            let brewEnvConfig = try? BrewEnvPatcher.readProxyConfig(from: paths.authoritativeBrewEnvURL)
+            let brewEnvConfigured = brewEnvConfig?.mode == .manual
+            let (overrideWarningCount, systemEnvTakesPriority) = Self.readSystemBrewEnvOverrides(paths: paths)
+            let vfoxProxyEnabled = Self.readVfoxProxyEnabled(paths: paths)
             let diagnostics = ReadOnlyOperations.buildDiagnosticsSummary(
                 catalogStore: catalogStore, includeVulns: includeVulns
             )
@@ -81,8 +85,8 @@ struct SnapshotQueryService: Sendable {
                     developerDirectory: cltInstalled ? "/Library/Developer/CommandLineTools" : nil
                 ),
                 proxy: ProxyStatusSummary(
-                    mode: proxyMode, brewEnvConfigured: brewEnvExists, vfoxProxyEnabled: false,
-                    systemOverrideWarningCount: 0, systemEnvTakesPriority: false
+                    mode: proxyMode, brewEnvConfigured: brewEnvConfigured, vfoxProxyEnabled: vfoxProxyEnabled,
+                    systemOverrideWarningCount: overrideWarningCount, systemEnvTakesPriority: systemEnvTakesPriority
                 ),
                 zsh: zshSummary,
                 catalog: CatalogStatusSummary(
@@ -224,10 +228,12 @@ struct SnapshotQueryService: Sendable {
         }
         let syncs = (try? catalogStore.listSyncStates()) ?? []
         let cooldown = (try? stateStore.brewCatalogCooldownSeconds()) ?? StateStore.defaultBrewCatalogCooldownSeconds
-        let stale = syncs.contains {
-            guard $0.lastError == nil, !$0.schemaFallbackUsed, let lastOK = $0.lastOKAt else { return true }
-            return now.timeIntervalSince(lastOK) > TimeInterval(cooldown)
-        }
+        let stale =
+            syncs.isEmpty
+            || syncs.contains {
+                guard $0.lastError == nil, !$0.schemaFallbackUsed, let lastOK = $0.lastOKAt else { return true }
+                return now.timeIntervalSince(lastOK) > TimeInterval(cooldown)
+            }
         let brewMatches = try catalogStore.search(query: query, limit: probeLimit)
         let foldedQuery = query.lowercased()
         let vfoxMatches = allPlugins.filter {
@@ -248,14 +254,19 @@ struct SnapshotQueryService: Sendable {
         let existingKeys = Set(items.map { "\($0.kind):\($0.token.lowercased())" })
         for plugin in uniqueVfox where items.count < effectiveLimit {
             guard !existingKeys.contains("vfox_plugin:\(plugin.name.lowercased())") else { continue }
-            let pluginDir = paths.vfoxPluginsDirURL.appendingPathComponent(plugin.name, isDirectory: true)
+            guard Self.isSafePluginName(plugin.name) else { continue }
+            let primaryDir = paths.vfoxPluginsDirURL.appendingPathComponent(plugin.name, isDirectory: true)
+            let legacyDir = paths.vfoxLegacyPluginsDirURL.appendingPathComponent(plugin.name, isDirectory: true)
+            let isInstalled =
+                UnsafeDarwinBridge.inspectPath(primaryDir.path).exists
+                || UnsafeDarwinBridge.inspectPath(legacyDir.path).exists
             items.append(
                 SearchItemPayload(
                     kind: "vfox_plugin", token: plugin.name, displayName: plugin.name,
                     desc: CLIOutputWriter.sanitizeAndRedact(
                         plugin.description, maxLength: ReadOnlyOperations.maxUntrustedDescLength
                     ),
-                    version: "", tap: nil, installed: UnsafeDarwinBridge.inspectPath(pluginDir.path).exists,
+                    version: "", tap: nil, installed: isInstalled,
                     installedVersion: nil, outdated: false, hasPkgArtifact: false, owner: .vfox,
                     vfoxPlugin: plugin.name, guardrailReason: .managedLanguageRuntime,
                     redirectGuidance: "Manage '\(plugin.name)' runtime versions via vfox."
@@ -263,5 +274,77 @@ struct SnapshotQueryService: Sendable {
             )
         }
         return (items, brewMatches.count + uniqueVfox.count, stale)
+    }
+
+    private static func isSafePluginName(_ name: String) -> Bool {
+        guard !name.isEmpty, name != ".", name != "..",
+            !name.contains("/"), !name.contains("\\"), !name.contains(".."), !name.contains("\0")
+        else {
+            return false
+        }
+        return true
+    }
+
+    private static func readSystemBrewEnvOverrides(paths: AppPaths)
+        -> (warningCount: Int, systemEnvTakesPriority: Bool)
+    {
+        let envPriority = paths.environment["HOMEBREW_SYSTEM_ENV_TAKES_PRIORITY"] == "1"
+        var warningCount = 0
+        var filePriority = false
+        let overrideKeys = Set(BrewEnvPatcher.proxyKeys).union(["ftp_proxy"])
+        for url in paths.systemBrewEnvURLs {
+            guard let entries = try? BrewEnvPatcher.readEntries(from: url), !entries.isEmpty else { continue }
+            if entries["HOMEBREW_SYSTEM_ENV_TAKES_PRIORITY"] == "1" {
+                filePriority = true
+            }
+            let hasProxyKey = entries.keys.contains {
+                overrideKeys.contains($0) && !(entries[$0] ?? "").isEmpty
+            }
+            if hasProxyKey {
+                warningCount += 1
+            }
+        }
+        return (warningCount, envPriority || filePriority)
+    }
+
+    private static func readVfoxProxyEnabled(paths: AppPaths) -> Bool {
+        let configURL = paths.vfoxConfigFileURL
+        let status = UnsafeDarwinBridge.inspectPath(configURL.path)
+        guard status.exists, !status.isSymlink,
+            let text = try? String(contentsOf: configURL, encoding: .utf8)
+        else {
+            return false
+        }
+        var inProxy = false
+        var proxyIndent = -1
+        for rawLine in text.split(whereSeparator: \.isNewline) {
+            let lineStr = String(rawLine)
+            let stripped =
+                lineStr.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false).first
+                .map(String.init) ?? ""
+            let trimmed = stripped.trimmingCharacters(in: .whitespaces)
+            if trimmed.isEmpty { continue }
+            let indent = lineStr.prefix(while: { $0 == " " || $0 == "\t" }).count
+            if !inProxy {
+                if trimmed == "proxy:" {
+                    inProxy = true
+                    proxyIndent = indent
+                }
+                continue
+            }
+            if indent <= proxyIndent {
+                inProxy = trimmed == "proxy:"
+                proxyIndent = inProxy ? indent : -1
+                continue
+            }
+            if trimmed.hasPrefix("enable:") {
+                let value = String(trimmed.dropFirst("enable:".count))
+                    .trimmingCharacters(in: .whitespaces)
+                    .trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
+                    .lowercased()
+                return value == "true" || value == "1" || value == "yes"
+            }
+        }
+        return false
     }
 }

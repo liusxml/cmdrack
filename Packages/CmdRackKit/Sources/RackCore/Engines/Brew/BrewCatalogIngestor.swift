@@ -266,94 +266,13 @@ public struct BrewCatalogIngestor: Sendable {
     }
 
     private func ingestVerifiedPayload(_ payloadData: Data) throws(RackError) -> (Int, Int, Int) {
-        let ranges = try BrewJSONByteScanner.topLevelObjectRanges(in: payloadData, source: "packages.jws.json")
-        guard let formulaeRange = ranges["formulae"], let casksRange = ranges["casks"] else {
-            throw .jsonDecodeFailed(
-                source: "packages.jws.json", detail: "Missing 'formulae' or 'casks' object in verified payload."
-            )
-        }
-        let context = BrewPackagesPayloadDecoder.DecodeContext(
-            metadata: try BrewPackagesPayloadDecoder.decodeMetadata(from: payloadData, ranges: ranges),
-            expander: BrewPackagesPayloadDecoder.PlaceholderContext(paths: paths),
-            todayUTC: BrewPackagesPayloadDecoder.utcDateString(for: nowProvider())
+        try BrewCatalogIngestTransaction.ingest(
+            payloadData: payloadData,
+            paths: paths,
+            catalogStore: catalogStore,
+            batchSize: batchSize,
+            now: nowProvider()
         )
-        let fCount = try replaceKind(.formula, in: payloadData, range: formulaeRange, context: context)
-        let cCount = try replaceKind(.cask, in: payloadData, range: casksRange, context: context)
-        let execs = try upsertDetails(.formula, in: payloadData, range: formulaeRange, context: context)
-        try catalogStore.brewCatalog.replaceExecutables(execs)
-        _ = try upsertDetails(.cask, in: payloadData, range: casksRange, context: context)
-        return (fCount, cCount, execs.count)
-    }
-
-    private func decodeEntry(
-        _ kind: PackageKind, token: String, payloadData: Data, valueRange: Range<Int>,
-        context: BrewPackagesPayloadDecoder.DecodeContext
-    ) throws(RackError) -> BrewPackagesPayloadDecoder.DecodedEntry {
-        let valueData = BrewJSONByteScanner.slice(payloadData, range: valueRange)
-        return kind == .formula
-            ? try BrewPackagesPayloadDecoder.decodeFormulaEntry(token: token, valueData: valueData, context: context)
-            : try BrewPackagesPayloadDecoder.decodeCaskEntry(token: token, valueData: valueData, context: context)
-    }
-
-    private func replaceKind(
-        _ kind: PackageKind, in payloadData: Data, range: Range<Int>,
-        context: BrewPackagesPayloadDecoder.DecodeContext
-    ) throws(RackError) -> Int {
-        let size = batchSize
-        return try catalogStore.brewCatalog.replaceInBatches(kind: kind, batchSize: size) { consume in
-            var batch: [BrewCatalogRecord] = []
-            batch.reserveCapacity(size)
-            try BrewJSONByteScanner.forEachObjectEntry(
-                in: payloadData, objectRange: range, source: "packages.jws.json"
-            ) { token, valueRange in
-                let rec = try autoreleasepool { () throws(RackError) -> BrewCatalogRecord in
-                    try decodeEntry(
-                        kind, token: token, payloadData: payloadData, valueRange: valueRange, context: context
-                    )
-                    .catalog
-                }
-                batch.append(rec)
-                if batch.count >= size {
-                    try consume(batch)
-                    batch.removeAll(keepingCapacity: true)
-                }
-            }
-            if !batch.isEmpty { try consume(batch) }
-        }
-    }
-
-    private func upsertDetails(
-        _ kind: PackageKind, in payloadData: Data, range: Range<Int>,
-        context: BrewPackagesPayloadDecoder.DecodeContext
-    ) throws(RackError) -> [BrewExecutableRecord] {
-        var batch: [BrewCatalogDetailRecord] = []
-        batch.reserveCapacity(batchSize)
-        var executables: [BrewExecutableRecord] = []
-        do {
-            try BrewJSONByteScanner.forEachObjectEntry(
-                in: payloadData, objectRange: range, source: "packages.jws.json"
-            ) { token, valueRange in
-                let decoded = try autoreleasepool {
-                    () throws(RackError) -> (BrewCatalogDetailRecord, [BrewExecutableRecord]) in
-                    let entry = try decodeEntry(
-                        kind, token: token, payloadData: payloadData, valueRange: valueRange, context: context
-                    )
-                    return (entry.detail, entry.executables)
-                }
-                batch.append(decoded.0)
-                if !decoded.1.isEmpty { executables.append(contentsOf: decoded.1) }
-                if batch.count >= batchSize {
-                    try catalogStore.brewCatalog.upsertDetails(batch)
-                    batch.removeAll(keepingCapacity: true)
-                }
-            }
-        } catch let error as RackError {
-            throw error
-        } catch {
-            throw .jsonDecodeFailed(source: "packages.jws.json", detail: error.localizedDescription)
-        }
-        if !batch.isEmpty { try catalogStore.brewCatalog.upsertDetails(batch) }
-        return executables
     }
 
     private func recordSync(

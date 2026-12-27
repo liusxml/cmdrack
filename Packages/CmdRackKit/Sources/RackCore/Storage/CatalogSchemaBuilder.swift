@@ -7,21 +7,25 @@ enum CatalogSchemaBuilder {
     static let currentSchemaVersion: Int32 = 3
 
     static func openAndPrepareCatalogPool(at url: URL) throws(RackError) -> DatabasePool {
-        do {
-            return try openCatalogPoolOnce(at: url)
-        } catch let error as DatabaseError where isCorruptionError(error) {
-            removeDatabaseFilesForCorruptionRecovery(at: url)
+        let lockURL = url.deletingLastPathComponent()
+            .appendingPathComponent("catalog.db.init.lock", isDirectory: false)
+        return try AdvisoryFileLock.withExclusiveLock(at: lockURL) { () throws(RackError) in
             do {
                 return try openCatalogPoolOnce(at: url)
+            } catch let error as DatabaseError where isCorruptionError(error) {
+                removeDatabaseFilesForCorruptionRecovery(at: url)
+                do {
+                    return try openCatalogPoolOnce(at: url)
+                } catch {
+                    throw .databaseError(
+                        detail: "Failed to recover corrupted catalog.db: \(error.localizedDescription)"
+                    )
+                }
+            } catch let rackError as RackError {
+                throw rackError
             } catch {
-                throw .databaseError(
-                    detail: "Failed to recover corrupted catalog.db: \(error.localizedDescription)"
-                )
+                throw .databaseError(detail: "Failed to open catalog.db: \(error.localizedDescription)")
             }
-        } catch let rackError as RackError {
-            throw rackError
-        } catch {
-            throw .databaseError(detail: "Failed to open catalog.db: \(error.localizedDescription)")
         }
     }
 

@@ -28,12 +28,22 @@ extension BrewService {
             break
         }
         try Self.validatePackageTarget(target, action: action.rawValue)
-        if Self.isSelfUpgradeTarget(action: action, kind: kind, target: target) {
+        let effectiveAdopt = adoptExistingApp && action == .install && kind == .cask
+        let cmdrackCaskInstalled =
+            (kind == .cask && action == .install && Self.isCmdRackCaskIdentifier(target))
+            ? isCmdRackCaskInstalled()
+            : false
+        if Self.isSelfUpgradeTarget(
+            action: action,
+            kind: kind,
+            target: target,
+            adoptExistingApp: effectiveAdopt,
+            isAlreadyInstalled: cmdrackCaskInstalled
+        ) {
             throw Self.makeSelfUpgradeBlockedError(action: action, target: target)
         }
 
         let now = nowProvider()
-        let effectiveAdopt = adoptExistingApp && action == .install && kind == .cask
         let baseArguments = Self.mutationArguments(
             action: action, kind: kind, target: target, dryRun: false, adoptExistingApp: effectiveAdopt
         )
@@ -134,8 +144,22 @@ extension BrewService {
         interactiveRunner: (any InteractiveCommandRunning)? = nil,
         onInteractiveEvent: (@Sendable (InteractiveCommandEvent) async -> Void)? = nil
     ) async throws(RackError) -> BrewMutationExecutionResult {
-        if Self.isSelfUpgradeTarget(action: plan.action, kind: plan.kind, target: plan.target) {
+        let hasAdoptArg = plan.adoptExistingApp || plan.arguments.contains("--adopt")
+        let cmdrackCaskInstalled =
+            (plan.kind == .cask && plan.action == .install && Self.isCmdRackCaskIdentifier(plan.target))
+            ? isCmdRackCaskInstalled()
+            : false
+        if Self.isSelfUpgradeTarget(
+            action: plan.action,
+            kind: plan.kind,
+            target: plan.target,
+            adoptExistingApp: hasAdoptArg,
+            isAlreadyInstalled: cmdrackCaskInstalled
+        ) {
             throw Self.makeSelfUpgradeBlockedError(action: plan.action, target: plan.target)
+        }
+        if Self.isBareUpgradeArguments(plan.arguments) && isCmdRackCaskOutdated() {
+            throw Self.makeSelfUpgradeBlockedError(action: .upgrade, target: Self.selfUpgradeCaskToken)
         }
         if plan.action == .upgradeAll,
             plan.arguments.dropFirst().contains(where: { Self.isCmdRackCaskIdentifier($0) }),
@@ -143,7 +167,10 @@ extension BrewService {
         {
             throw Self.makeSelfUpgradeBlockedError(action: .upgrade, target: Self.selfUpgradeCaskToken)
         }
-        if plan.action == .uninstall,
+        let isUninstallCommand =
+            plan.action == .uninstall
+            || (plan.arguments.first.map { Self.uninstallCommandAliases.contains($0) } ?? false)
+        if isUninstallCommand,
             plan.arguments.contains("--yes") || plan.arguments.contains("-y")
         {
             throw .commandFailed(
@@ -215,14 +242,10 @@ extension BrewService {
 
             if let interactiveRunner {
                 usedInteractiveRunner = true
-                let spec = InteractiveCommandSpec(
-                    engine: .brew,
+                let spec = try self.makeInteractiveBrewCommandSpec(
                     taskTitle: taskTitle,
-                    executablePath: self.paths.homebrewExecutableURL.path,
                     arguments: plan.arguments,
-                    environmentAdditions: env,
-                    environmentRemovals: self.proxyEnvironmentRemovals,
-                    workingDirectory: self.paths.homeDirectoryURL.path,
+                    baseEnvironment: env,
                     requiresElevationHint: plan.requiresElevation
                 )
                 let result = try await interactiveRunner.run(spec, onEvent: onInteractiveEvent)

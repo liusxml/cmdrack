@@ -193,4 +193,49 @@ struct BrewRubySourceLoaderTests {
         try FileManager.default.createSymbolicLink(at: tapFile, withDestinationURL: symlinkTarget)
         #expect(loader.localCheckoutURL(kind: .formula, token: "jq", tap: "homebrew/core") == nil)
     }
+
+    @Test("Computes Casks/font/font-<c> shard path, rejects ancestor symlinks, and fails closed on malformed SHA-256")
+    func fontShardAncestorSymlinkAndMalformedDigest() async throws {
+        let (root, paths) = try makeWorkspace("hardening")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        #expect(
+            BrewRubySourceLoader.relativeSourcePath(kind: .cask, token: "font-jetbrains-mono")
+                == "Casks/font/font-j/font-jetbrains-mono.rb"
+        )
+        let fontURL = BrewRubySourceLoader.remoteRawURL(
+            kind: .cask, token: "font-jetbrains-mono", tap: "homebrew/cask", tapGitHead: nil
+        )
+        #expect(
+            fontURL?.absoluteString
+                == "https://raw.githubusercontent.com/Homebrew/homebrew-cask/HEAD/Casks/font/font-j/font-jetbrains-mono.rb"
+        )
+
+        // Ancestor symlink inside tap checkout MUST be rejected.
+        let realShard = root.appendingPathComponent("real-shard", isDirectory: true)
+        try FileManager.default.createDirectory(at: realShard, withIntermediateDirectories: true)
+        try Data("class Jq < Formula; end\n".utf8).write(to: realShard.appendingPathComponent("jq.rb"))
+        let formulaRoot = paths.homebrewPrefixURL.appendingPathComponent("Library/Taps/homebrew/homebrew-core/Formula")
+        try FileManager.default.createDirectory(at: formulaRoot, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(
+            atPath: formulaRoot.appendingPathComponent("j").path,
+            withDestinationPath: realShard.path
+        )
+        let loader = BrewRubySourceLoader(
+            paths: paths, httpFetcher: StubFetcher(statusCode: 200, body: Data("ok".utf8))
+        )
+        #expect(loader.localCheckoutURL(kind: .formula, token: "jq", tap: "homebrew/core") == nil)
+
+        // Non-empty malformed ruby_source_sha256 MUST fail closed with pkgSignatureInvalid.
+        let id = BrewPackageID.canonical(kind: .cask, token: "font-jetbrains-mono", tap: "homebrew/cask")
+        for badDigest in ["not-a-sha", "abcd", "   "] {
+            let detail = BrewCatalogDetailRecord(id: id, rubySourceSHA256: badDigest)
+            do {
+                _ = try await loader.loadSource(kind: .cask, token: "font-jetbrains-mono", detailOverride: detail)
+                Issue.record("Expected pkgSignatureInvalid for malformed digest '\(badDigest)'.")
+            } catch .pkgSignatureInvalid {
+                // Expected.
+            }
+        }
+    }
 }

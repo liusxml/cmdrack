@@ -491,6 +491,14 @@ private enum CLITestHarness {
         try "http_proxy=http://user:secretpass@127.0.0.1:7890\nhttps_proxy=http://user:secretpass@127.0.0.1:7890\n"
             .write(to: paths.authoritativeBrewEnvURL, atomically: true, encoding: .utf8)
 
+        // Write fixed `~/.vfox/config.yaml` with `proxy.enable: true` for pure-Swift disk read.
+        try FileManager.default.createDirectory(
+            at: paths.vfoxConfigFileURL.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        try "proxy:\n  enable: true\n  url: http://127.0.0.1:7890\n"
+            .write(to: paths.vfoxConfigFileURL, atomically: true, encoding: .utf8)
+
         // Write Zsh startup files with optimal order (brew shellenv before vfox activate zsh).
         let zshrcContent = """
             eval "$(/opt/homebrew/bin/brew shellenv)"
@@ -954,11 +962,11 @@ struct CmdRackCLICommandTests {
         let data = try #require(json["data"] as? [String: Any])
         let homebrew = try #require(data["homebrew"] as? [String: Any])
         #expect(homebrew["status"] as? String == HomebrewProbeStatus.ready.rawValue)
-        #expect(homebrew["version"] as? String == "7.0.21")
+        #expect(homebrew["version"] == nil)
 
         let vfox = try #require(data["vfox"] as? [String: Any])
         #expect(vfox["installed"] as? Bool == true)
-        #expect(vfox["version"] as? String == "1.1.1")
+        #expect(vfox["version"] == nil)
 
         let proxy = try #require(data["proxy"] as? [String: Any])
         #expect(proxy["mode"] as? String == ProxyMode.manual.rawValue)
@@ -1076,18 +1084,19 @@ struct CmdRackCLICommandTests {
         #expect(coldJSON["catalog_ready"] as? Bool == false)
         #expect(coldJSON["degraded"] as? Bool == true)
 
-        // Now install only fake `brew` (still no catalog.db) to exercise fallback brew search.
+        // Now install only fake `brew` (still no catalog.db) and verify zero-subprocess degradation.
         let paths = AppPaths.isolated(root: root)
         try CLITestHarness.installFakeEngineBinaries(paths: paths)
         let fallbackResult = try CLITestHarness.runCLI(arguments: ["search", "jq", "--json"], root: root)
         #expect(fallbackResult.exitCode == CLIExitCode.success.rawValue)
         let fbJSON = try CLITestHarness.parseJSONObject(fallbackResult.stdout)
+        #expect(fbJSON["ok"] as? Bool == true)
         #expect(fbJSON["catalog_ready"] as? Bool == false)
         #expect(fbJSON["degraded"] as? Bool == true)
+        #expect(fbJSON["stale"] as? Bool == true)
         let fbData = try #require(fbJSON["data"] as? [String: Any])
         let fbItems = try #require(fbData["items"] as? [[String: Any]])
-        #expect(fbItems.contains { ($0["token"] as? String) == "jq" })
-        #expect(fbItems.contains { ($0["token"] as? String) == "node" && ($0["owner"] as? String) == "vfox" })
+        #expect(fbItems.isEmpty)
     }
 
     @Test("plan creates pure-intent 0600 file with deep link and enforces exit code 2 on invalid targets")
@@ -1435,17 +1444,19 @@ struct CmdRackCLICommandTests {
         let fallbackDiagStatus = try CLITestHarness.runCLI(arguments: ["status", "--json"], root: root)
         #expect(fallbackDiagStatus.exitCode == CLIExitCode.success.rawValue)
 
-        // Corrupt catalog.db bytes to verify RackError.databaseError handling across CLI subcommands.
+        // Corrupt catalog.db bytes -> graceful degradation (catalog_ready=false, degraded=true, stale=true).
         try Data("not-a-sqlite-database".utf8).write(to: paths.catalogDBURL)
         for cmd in [
             ["status", "--json"], ["search", "jq", "--json"],
             ["plan", "--action", "install", "--target", "jq", "--json"],
         ] {
             let corruptRes = try CLITestHarness.runCLI(arguments: cmd, root: root)
-            #expect(corruptRes.exitCode == CLIExitCode.generalError.rawValue)
-            let errJSON = try CLITestHarness.parseJSONObject(corruptRes.stdout)
-            #expect(errJSON["ok"] as? Bool == false)
-            #expect((errJSON["error"] as? [String: Any])?["code"] as? String == "database_error")
+            #expect(corruptRes.exitCode == CLIExitCode.success.rawValue)
+            let okJSON = try CLITestHarness.parseJSONObject(corruptRes.stdout)
+            #expect(okJSON["ok"] as? Bool == true)
+            #expect(okJSON["catalog_ready"] as? Bool == false)
+            #expect(okJSON["degraded"] as? Bool == true)
+            #expect(okJSON["stale"] as? Bool == true)
         }
     }
 }
@@ -1862,16 +1873,18 @@ struct MCPProtocolTests {
             #expect(errEnvelope["ok"] as? Bool == false)
         }
 
-        // Corrupt catalog.db mid-session -> RackError.databaseError caught cleanly as isError: true.
+        // Corrupt catalog.db mid-session -> graceful degradation with catalog_ready=false, degraded=true, stale=true.
         try Data("corrupted-sqlite-bytes".utf8).write(to: paths.catalogDBURL)
         let (_, corruptResp) = try session.sendRequest(
             id: 53,
             method: "tools/call",
             params: ["name": "rack_inspect_env", "arguments": [:]]
         )
-        let corruptEnvelope = try extractToolEnvelope(from: corruptResp, expectError: true)
-        #expect(corruptEnvelope["ok"] as? Bool == false)
-        #expect((corruptEnvelope["error"] as? [String: Any])?["code"] as? String == "database_error")
+        let corruptEnvelope = try extractToolEnvelope(from: corruptResp, expectError: false)
+        #expect(corruptEnvelope["ok"] as? Bool == true)
+        #expect(corruptEnvelope["catalog_ready"] as? Bool == false)
+        #expect(corruptEnvelope["degraded"] as? Bool == true)
+        #expect(corruptEnvelope["stale"] as? Bool == true)
 
         let outcome = try session.closeAndWait()
         #expect(outcome.exitCode == 0)
@@ -1924,7 +1937,7 @@ struct MCPProtocolTests {
         let inRootData = try #require(inRootJSON["data"] as? [String: Any])
         let inRootBrew = try #require(inRootData["homebrew"] as? [String: Any])
         #expect(inRootBrew["status"] as? String == HomebrewProbeStatus.ready.rawValue)
-        #expect(inRootBrew["version"] as? String == "7.0.21")
+        #expect(inRootBrew["version"] == nil)
     }
 
     @Test(
@@ -2015,10 +2028,19 @@ struct MCPProtocolTests {
         #expect(echoedQuery.contains("[REDACTED]"))
         #expect(echoedQuery.contains("***:***@"))
 
-        // 3. Cold-start fallback brew search with --limit 1 against 3 returned items reports truncated == true.
+        // 3. Cold-start zero-subprocess BrewReceiptScanner fallback with --limit 1 reports truncated == true.
         let coldRoot = try CLITestHarness.makeIsolatedRoot(prefix: "cli-search-cold-limit")
         defer { try? FileManager.default.removeItem(at: coldRoot) }
-        try CLITestHarness.installFakeEngineBinaries(paths: AppPaths.isolated(root: coldRoot))
+        let coldPaths = AppPaths.isolated(root: coldRoot)
+        try CLITestHarness.installFakeEngineBinaries(paths: coldPaths)
+        for pkg in ["jq", "jq-extra", "jq-util"] {
+            let keg = coldPaths.homebrewCellarURL
+                .appendingPathComponent(pkg, isDirectory: true)
+                .appendingPathComponent("1.0.0", isDirectory: true)
+            try FileManager.default.createDirectory(at: keg, withIntermediateDirectories: true)
+            try Data(#"{"source":{"tap":"homebrew/core"},"installed_on_request":true}"#.utf8)
+                .write(to: keg.appendingPathComponent("INSTALL_RECEIPT.json"))
+        }
         let coldLimited = try CLITestHarness.runCLI(
             arguments: ["search", "jq", "--limit", "1", "--json"],
             root: coldRoot
@@ -2026,6 +2048,9 @@ struct MCPProtocolTests {
         #expect(coldLimited.exitCode == CLIExitCode.success.rawValue)
         let coldJSON = try CLITestHarness.parseJSONObject(coldLimited.stdout)
         #expect(coldJSON["truncated"] as? Bool == true)
+        #expect(coldJSON["catalog_ready"] as? Bool == false)
+        #expect(coldJSON["degraded"] as? Bool == true)
+        #expect(coldJSON["stale"] as? Bool == true)
         let coldData = try #require(coldJSON["data"] as? [String: Any])
         #expect((coldData["items"] as? [[String: Any]])?.count == 1)
         #expect(coldData["total_matched"] as? Int == 3)
@@ -2379,23 +2404,27 @@ struct MCPProtocolTests {
             at: slowPaths.homebrewPrefixURL.appendingPathComponent("bin", isDirectory: true),
             withIntermediateDirectories: true
         )
+        let brewMarker = slowRoot.appendingPathComponent("brew-invoked", isDirectory: false)
         let slowBrew = """
             #!/bin/sh
+            echo invoked > "\(brewMarker.path)"
             sleep 3
             echo "Homebrew 7.0.21"
             """
         try slowBrew.write(to: slowPaths.homebrewExecutableURL, atomically: true, encoding: .utf8)
         try UnsafeDarwinBridge.setPermissionsOrThrow(0o755, atPath: slowPaths.homebrewExecutableURL.path)
 
-        #expect(throws: RackError.self) {
-            _ = try CLITestHarness.runCLI(
-                arguments: ["status", "--json"],
-                root: slowRoot,
-                timeoutSeconds: 0.3
-            )
-        }
+        // Both `status --json` and `rack_inspect_env` are zero-subprocess in v2 so neither invokes `slowBrew`.
+        let fastStatus = try CLITestHarness.runCLI(
+            arguments: ["status", "--json"],
+            root: slowRoot,
+            timeoutSeconds: 10.0
+        )
+        #expect(fastStatus.exitCode == CLIExitCode.success.rawValue)
+        let fastStatusJSON = try CLITestHarness.parseJSONObject(fastStatus.stdout)
+        #expect(fastStatusJSON["ok"] as? Bool == true)
+        #expect(!FileManager.default.fileExists(atPath: brewMarker.path))
 
-        // `rack_inspect_env` is zero-subprocess in v2 so it must NOT block on `slowBrew`.
         let slowSession = try MCPStdioSession(root: slowRoot)
         _ = try slowSession.initializeHandshake()
         let (_, fastInspectResp) = try slowSession.sendRequest(
@@ -2405,6 +2434,7 @@ struct MCPProtocolTests {
             timeoutSeconds: 0.3
         )
         _ = try extractToolEnvelope(from: fastInspectResp, expectError: false)
+        #expect(!FileManager.default.fileExists(atPath: brewMarker.path))
         _ = try slowSession.closeAndWait()
 
         // Verify `MCPStdioSession` enforces bounded request deadlines against a stalled MCP server.

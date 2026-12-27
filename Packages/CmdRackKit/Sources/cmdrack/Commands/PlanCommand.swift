@@ -15,6 +15,34 @@ extension ReadOnlyOperations {
         source: PlanSource,
         now: Date = Date()
     ) throws -> (payload: PlanPayload, envelope: EncodedEnvelopeResult) {
+        try createActionPlan(
+            catalogStore: context.catalogStore,
+            planStore: context.planStore,
+            runtimeGuardrail: context.runtimeGuardrail,
+            catalogReady: context.databaseManager.isCatalogReady,
+            correlationID: context.correlationID,
+            actionRaw: actionRaw,
+            targets: targets,
+            version: version,
+            projectPath: projectPath,
+            source: source,
+            now: now
+        )
+    }
+
+    static func createActionPlan(
+        catalogStore: CatalogStore,
+        planStore: PlanStore,
+        runtimeGuardrail: RuntimeGuardrail,
+        catalogReady: Bool,
+        correlationID: UUID,
+        actionRaw: String,
+        targets: [String],
+        version: String?,
+        projectPath: String?,
+        source: PlanSource,
+        now: Date = Date()
+    ) throws -> (payload: PlanPayload, envelope: EncodedEnvelopeResult) {
         let action = try parseActionKind(actionRaw)
         guard !targets.isEmpty else {
             throw CLIValidationFailure(
@@ -79,7 +107,7 @@ extension ReadOnlyOperations {
         var redirects: [GuardrailRedirectSummary] = []
 
         for rawTarget in targets {
-            let classification = try context.runtimeGuardrail.classify(
+            let classification = try runtimeGuardrail.classify(
                 formulaToken: rawTarget,
                 isDirectUserRequest: true
             )
@@ -140,7 +168,7 @@ extension ReadOnlyOperations {
                 let resolvedPackageKind = resolveBrewPackageKind(
                     for: rawTarget,
                     action: action,
-                    catalogStore: context.catalogStore
+                    catalogStore: catalogStore
                 )
                 let operation = PlanOperation(
                     engine: .brew,
@@ -162,9 +190,8 @@ extension ReadOnlyOperations {
             source: source,
             operations: operations
         )
-        try context.planStore.save(plan, now: now)
+        try planStore.save(plan, now: now)
 
-        let catalogReady = context.databaseManager.isCatalogReady
         let payload = PlanPayload(
             planID: plan.planID.uuidString.lowercased(),
             deepLink: plan.deepLinkString,
@@ -178,7 +205,7 @@ extension ReadOnlyOperations {
 
         let (encoded, truncated) = try encodePlanWithinBudget(
             payload: payload,
-            correlationID: context.correlationID,
+            correlationID: correlationID,
             catalogReady: catalogReady
         )
 

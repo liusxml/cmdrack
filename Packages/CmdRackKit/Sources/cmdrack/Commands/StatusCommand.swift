@@ -193,12 +193,14 @@ struct StatusCommand: AsyncParsableCommand {
     func run() async throws {
         let correlationID = UUID()
         do {
-            let context = try ReadOnlyRuntimeContext(processRole: .cli, correlationID: correlationID)
-            defer { context.close() }
+            let (paths, _) = ReadOnlyRuntimeContext.sanitizedEnvironment(for: ProcessInfo.processInfo.environment)
+            let poolManager = ReadOnlyPoolManager(paths: paths)
+            defer { poolManager.closeAll() }
+            let snapshotService = SnapshotQueryService(paths: paths, poolManager: poolManager)
 
-            let (payload, envelope) = try await ReadOnlyOperations.inspectEnvironment(
-                context: context,
-                includeVulns: true
+            let (payload, envelope) = try snapshotService.inspectEnvironment(
+                includeVulns: true,
+                correlationID: correlationID
             )
             if json {
                 var data = envelope.data

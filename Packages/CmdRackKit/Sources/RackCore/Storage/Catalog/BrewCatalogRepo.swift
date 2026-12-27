@@ -4,7 +4,7 @@ import GRDB
 public struct BrewCatalogRepo: Sendable {
     public static let defaultBatchSize = 200
 
-    private let databaseManager: DatabaseManager
+    internal let databaseManager: DatabaseManager
 
     public init(databaseManager: DatabaseManager) {
         self.databaseManager = databaseManager
@@ -70,7 +70,6 @@ public struct BrewCatalogRepo: Sendable {
                     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """
             )
-            var count = 0
             try produce { chunk in
                 var i = 0
                 while i < chunk.count {
@@ -89,11 +88,11 @@ public struct BrewCatalogRepo: Sendable {
                             record.hasPkgArtifact ? 1 : 0, record.hasService ? 1 : 0, record.kegOnly ? 1 : 0,
                             record.autoUpdates ? 1 : 0, record.deprecated ? 1 : 0, record.disabled ? 1 : 0,
                         ])
-                        count += 1
                     }
                     i = end
                 }
             }
+            let count = try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM temp.brew_catalog_staging") ?? 0
             try db.execute(sql: "DELETE FROM brew_catalog WHERE kind = ?", arguments: [kind.rawValue])
             try db.execute(
                 sql: """
@@ -238,12 +237,10 @@ public struct BrewCatalogRepo: Sendable {
                 )
             }
 
-            if statusFilter != .all {
-                try BrewCatalogSearchSupport.mergeInventoryOnlyMatches(
-                    in: db, foldedQuery: folded, kind: kind, outdatedOnly: statusFilter == .outdatedOnly,
-                    limit: fetchCap, into: &bestByID
-                )
-            }
+            try BrewCatalogSearchSupport.mergeInventoryOnlyMatches(
+                in: db, foldedQuery: folded, kind: kind, outdatedOnly: statusFilter == .outdatedOnly,
+                limit: fetchCap, into: &bestByID
+            )
             return Array(bestByID.values.sorted(by: BrewCatalogSearchSupport.isHigherRanked).prefix(limit))
         } ?? []
     }
@@ -279,16 +276,30 @@ public struct BrewCatalogRepo: Sendable {
             else {
                 return nil
             }
-            return BrewCatalogDetailRecord(
-                id: row["id"], homepage: row["homepage"], license: row["license"], caveats: row["caveats"],
-                kegOnlyReasonJSON: row["keg_only_reason_json"], dependenciesJSON: row["dependencies_json"],
-                buildDependenciesJSON: row["build_dependencies_json"], conflictsJSON: row["conflicts_json"],
-                urlsJSON: row["urls_json"], patchesResolvesJSON: row["patches_resolves_json"],
-                tapGitHead: row["tap_git_head"], rubySourcePath: row["ruby_source_path"],
-                rubySourceSHA256: row["ruby_source_sha256"], serviceMetaJSON: row["service_meta_json"],
-                caskArtifactsJSON: row["cask_artifacts_json"]
-            )
+            return Self.decodeDetail(from: row)
         } ?? nil
+    }
+
+    public func detailsWithServiceMeta() throws(RackError) -> [BrewCatalogDetailRecord] {
+        try databaseManager.readCatalog { db in
+            let rows = try Row.fetchAll(
+                db,
+                sql: "SELECT * FROM brew_catalog_detail WHERE service_meta_json IS NOT NULL AND service_meta_json != ''"
+            )
+            return rows.map(Self.decodeDetail(from:))
+        } ?? []
+    }
+
+    private static func decodeDetail(from row: Row) -> BrewCatalogDetailRecord {
+        BrewCatalogDetailRecord(
+            id: row["id"], homepage: row["homepage"], license: row["license"], caveats: row["caveats"],
+            kegOnlyReasonJSON: row["keg_only_reason_json"], dependenciesJSON: row["dependencies_json"],
+            buildDependenciesJSON: row["build_dependencies_json"], conflictsJSON: row["conflicts_json"],
+            urlsJSON: row["urls_json"], patchesResolvesJSON: row["patches_resolves_json"],
+            tapGitHead: row["tap_git_head"], rubySourcePath: row["ruby_source_path"],
+            rubySourceSHA256: row["ruby_source_sha256"], serviceMetaJSON: row["service_meta_json"],
+            caskArtifactsJSON: row["cask_artifacts_json"]
+        )
     }
 
     public func replaceExecutables(_ records: [BrewExecutableRecord]) throws(RackError) {

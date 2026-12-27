@@ -189,4 +189,42 @@ struct ReadOnlyPoolManagerTests {
         let limitMS = isSanitized ? 20.0 : 5.0
         #expect(p95 < limitMS)
     }
+
+    @Test("Corrupt and non-WAL catalog.db degrade gracefully in ReadOnlyPoolManager and DatabaseManager")
+    func corruptAndNonWALCatalogDegradeGracefully() throws {
+        let (root, paths) = try makePoolTestEnv()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        try FileManager.default.createDirectory(at: paths.cachesDirURL, withIntermediateDirectories: true)
+
+        // 1. Corrupt catalog.db bytes.
+        try Data("not-a-sqlite-database".utf8).write(to: paths.catalogDBURL)
+        let poolMgr = ReadOnlyPoolManager(paths: paths)
+        defer { poolMgr.closeAll() }
+        #expect(!poolMgr.isCatalogReady)
+        try poolMgr.withStores { _, _, catReady, _ in
+            #expect(!catReady)
+        }
+        let roDB = try DatabaseManager(paths: paths, readonly: true)
+        #expect(!roDB.isCatalogReady)
+        try roDB.closeAll()
+
+        // 2. Valid SQLite database in rollback (DELETE) journal mode instead of WAL.
+        try FileManager.default.removeItem(at: paths.catalogDBURL)
+        let queue = try DatabaseQueue(path: paths.catalogDBURL.path)
+        try queue.write { db in
+            try db.execute(sql: "PRAGMA journal_mode = DELETE")
+            try db.execute(sql: "PRAGMA user_version = \(DatabaseManager.currentCatalogSchemaVersion)")
+            try db.execute(sql: "CREATE TABLE t (id INTEGER PRIMARY KEY)")
+        }
+        try queue.close()
+
+        #expect(!poolMgr.isCatalogReady)
+        try poolMgr.withStores { _, _, catReady, _ in
+            #expect(!catReady)
+        }
+        let roNonWAL = try DatabaseManager(paths: paths, readonly: true)
+        #expect(!roNonWAL.isCatalogReady)
+        try roNonWAL.closeAll()
+    }
 }

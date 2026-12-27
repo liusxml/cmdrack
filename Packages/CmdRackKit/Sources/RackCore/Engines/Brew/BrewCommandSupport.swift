@@ -4,6 +4,34 @@ extension BrewService {
 
     // MARK: - Private Command & Parsing Helpers
 
+    internal static func preflightAuditBrewEnv(paths: AppPaths) throws(RackError) {
+        let findings = CommandEnvironmentBuilder.auditBrewEnvOverrides(paths: paths)
+        if let first = findings.first {
+            throw .forbiddenEnvVarOverwrite(name: first.key)
+        }
+    }
+
+    internal func makeInteractiveBrewCommandSpec(
+        taskTitle: String,
+        arguments: [String],
+        baseEnvironment: [String: String],
+        requiresElevationHint: Bool
+    ) throws(RackError) -> InteractiveCommandSpec {
+        try Self.preflightAuditBrewEnv(paths: paths)
+        var env = Self.enforcedEnvironmentAdditions(for: arguments, base: baseEnvironment)
+        env["HOMEBREW_NO_AUTO_UPDATE"] = "1"
+        return InteractiveCommandSpec(
+            engine: .brew,
+            taskTitle: taskTitle,
+            executablePath: paths.homebrewExecutableURL.path,
+            arguments: arguments,
+            environmentAdditions: env,
+            environmentRemovals: proxyEnvironmentRemovals,
+            workingDirectory: paths.homeDirectoryURL.path,
+            requiresElevationHint: requiresElevationHint
+        )
+    }
+
     internal func runBrewCommand(
         arguments: [String],
         extraEnvironment: [String: String] = [:],
@@ -11,6 +39,7 @@ extension BrewService {
         timeout: Duration = BrewService.standardCommandTimeout,
         outputByteLimit: Int = CommandSpec.defaultOutputByteLimit
     ) async throws(RackError) -> CommandOutput {
+        try Self.preflightAuditBrewEnv(paths: paths)
         var env = try runtimeProxyEnvironment()
         for (key, value) in extraEnvironment {
             env[key] = value

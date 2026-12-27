@@ -245,4 +245,52 @@ struct Slice32PartBEnhancementsTests {
         #expect(brew3.version == "7.0.3")
         #expect(runner.invocations == 3)
     }
+
+    @Test("ConfigSnapshotStore supports BrewEnvPatcher timestamps, rejects symlinks, enforces 0600 on .env")
+    func configSnapshotStoreBatchBHardening() async throws {
+        let (root, paths) = try makeIsolatedWorkspace(prefix: "snap-hardening")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        // 1. Both ISO compact and BrewEnvPatcher millisecond timestamp folders are listed chronologically.
+        let isoDir = paths.backupsDirURL.appendingPathComponent("20261227T100000Z", isDirectory: true)
+        let brewEnvDir = paths.backupsDirURL.appendingPathComponent("20261227-100000-500Z-a1b2c3d4", isDirectory: true)
+        try FileManager.default.createDirectory(at: isoDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: brewEnvDir, withIntermediateDirectories: true)
+        try Data("old=1\n".utf8).write(to: isoDir.appendingPathComponent("brew.env"))
+        try Data("new=2\n".utf8).write(to: brewEnvDir.appendingPathComponent("brew.env"))
+
+        let snapshots = ConfigSnapshotStore.listSnapshots(inBackupsDir: paths.backupsDirURL)
+        #expect(snapshots.count == 2)
+        #expect(snapshots.first?.timestamp == "20261227-100000-500Z-a1b2c3d4")
+        #expect(snapshots.last?.timestamp == "20261227T100000Z")
+
+        // 2. saveSnapshot(of:) rejects symlink source files.
+        let secret = root.appendingPathComponent("secret.txt")
+        let link = root.appendingPathComponent("link.env")
+        try Data("TOP_SECRET".utf8).write(to: secret)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: secret)
+        do {
+            _ = try ConfigSnapshotStore.saveSnapshot(
+                of: link, filename: "brew.env", inBackupsDir: paths.backupsDirURL
+            )
+            Issue.record("Expected configSymlinkDetected for symlink source file.")
+        } catch .configSymlinkDetected {
+            // Expected.
+        }
+
+        // 3. Restoring a .env file enforces 0o600 permissions even if existing file had looser mode.
+        let liveEnv = root.appendingPathComponent(".env")
+        try Data("old=1\n".utf8).write(to: liveEnv)
+        try UnsafeDarwinBridge.setPermissionsOrThrow(0o644, atPath: liveEnv.path)
+        struct UnusedRunner: CommandRunning {
+            func run(_ spec: CommandSpec) async throws(RackError) -> CommandOutput {
+                CommandOutput(exitCode: 0, stdout: Data(), stderr: Data(), durationMS: 0)
+            }
+        }
+        let newest = try #require(snapshots.first)
+        _ = try await ConfigSnapshotStore.restoreSnapshot(
+            newest, to: liveEnv, paths: paths, commandRunner: UnusedRunner()
+        )
+        #expect(UnsafeDarwinBridge.inspectPath(liveEnv.path).permissions == 0o600)
+    }
 }

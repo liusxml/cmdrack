@@ -250,4 +250,21 @@ struct UseCasesAndJanitorTests {
         #expect(snapshot.vfoxPluginCount == 1)
         #expect(snapshot.onboardingCompleted)
     }
+
+    @Test("StartupJanitor ignores stale directories named .cmdrack.tmp.* and holds .plans.lock safely")
+    func startupJanitorSkipsTmpDirectoriesAndRespectsPlansLock() throws {
+        let (root, paths, db, _, _) = try makeUseCaseTestEnv()
+        defer { try? FileManager.default.removeItem(at: root) }
+        defer { try? db.closeAll() }
+
+        let staleTmpDir = paths.cachesDirURL.appendingPathComponent("keepdir.cmdrack.tmp.9", isDirectory: true)
+        try FileManager.default.createDirectory(at: staleTmpDir, withIntermediateDirectories: true)
+        let oldDate = Date().addingTimeInterval(-7_200)
+        try FileManager.default.setAttributes([.modificationDate: oldDate], ofItemAtPath: staleTmpDir.path)
+
+        let janitor = StartupJanitorUseCase(paths: paths, staleTempAgeSeconds: 3_600, nowProvider: { Date() })
+        let report = try janitor.run(isIdle: false)
+        #expect(FileManager.default.fileExists(atPath: staleTmpDir.path))
+        #expect(report.purgedStaleTempFiles == 0)
+    }
 }

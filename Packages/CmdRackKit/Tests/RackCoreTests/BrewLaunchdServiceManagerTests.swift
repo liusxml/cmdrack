@@ -193,4 +193,76 @@ struct BrewLaunchdServiceManagerTests {
             #expect(desc.reconcileTargets == [.brewServices])
         }
     }
+
+    @Test("Prefers service_name_args macos label, guards Cellar symlinks/kindRank, rejects bad env keys")
+    func serviceNameArgsCellarGuardsAndEnvKeys() throws {
+        let (root, paths) = try makeServiceTestRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let agentsDir = paths.homeDirectoryURL.appendingPathComponent("Library/LaunchAgents", isDirectory: true)
+        try FileManager.default.createDirectory(at: agentsDir, withIntermediateDirectories: true)
+        try Data("<plist/>".utf8).write(to: agentsDir.appendingPathComponent("com.example.mac.plist"))
+        try Data("<plist/>".utf8).write(to: agentsDir.appendingPathComponent("com.example.sym.plist"))
+        try Data("<plist/>".utf8).write(to: agentsDir.appendingPathComponent("com.example.fallback.plist"))
+
+        // Cellar: both modern and legacy exist -> modern must win regardless of directory iteration order; symlink skipped.
+        let dualVer = paths.homebrewCellarURL.appendingPathComponent("dual/1.0.0", isDirectory: true)
+        try FileManager.default.createDirectory(at: dualVer, withIntermediateDirectories: true)
+        try Data("<plist/>".utf8).write(to: dualVer.appendingPathComponent("sh.brew.dual.plist"))
+        try Data("<plist/>".utf8).write(to: dualVer.appendingPathComponent("homebrew.mxcl.dual.plist"))
+        let outsidePlist = root.appendingPathComponent("outside-cellar.plist")
+        try Data("<plist/>".utf8).write(to: outsidePlist)
+        try FileManager.default.createSymbolicLink(
+            atPath: dualVer.appendingPathComponent("sh.brew.sneaky.plist").path,
+            withDestinationPath: outsidePlist.path
+        )
+        let outsideDir = root.appendingPathComponent("outside-formula", isDirectory: true)
+        try FileManager.default.createDirectory(at: outsideDir, withIntermediateDirectories: true)
+        try Data("<plist/>".utf8).write(to: outsideDir.appendingPathComponent("sh.brew.linkedformula.plist"))
+        try FileManager.default.createSymbolicLink(
+            atPath: paths.homebrewCellarURL.appendingPathComponent("linkedformula").path,
+            withDestinationPath: outsideDir.path
+        )
+
+        let details = [
+            BrewCatalogDetailRecord(
+                id: "formula:homebrew/core/macsvc",
+                serviceMetaJSON:
+                    #"{"service_name_args":{"macos":"com.example.mac.plist"},"plist_name":"ignored.plist"}"#
+            ),
+            BrewCatalogDetailRecord(
+                id: "formula:homebrew/core/symsvc",
+                serviceMetaJSON: #"{"service_name_args":[{":macos":"com.example.sym"}],"plist_name":"ignored.plist"}"#
+            ),
+            BrewCatalogDetailRecord(
+                id: "formula:homebrew/core/fbsvc",
+                serviceMetaJSON:
+                    #"{"service_name_args":{"linux":"org.linux.only"},"plist_name":"com.example.fallback"}"#
+            ),
+        ]
+        let runner = StubLaunchctlRunner { _ in
+            CommandOutput(exitCode: 0, stdout: Data(), stderr: Data(), durationMS: 1)
+        }
+        let manager = BrewLaunchdServiceManager(paths: paths, commandRunner: runner)
+        let discovered = manager.discoverServices(catalogDetails: details)
+        let byFormula = Dictionary(uniqueKeysWithValues: discovered.map { ($0.formula, $0) })
+
+        #expect(byFormula["macsvc"]?.label == "com.example.mac")
+        #expect(byFormula["symsvc"]?.label == "com.example.sym")
+        #expect(byFormula["fbsvc"]?.label == "com.example.fallback")
+        #expect(byFormula["dual"]?.plistKind == .modern)
+        #expect(byFormula["sneaky"] == nil)
+        #expect(byFormula["linkedformula"] == nil)
+
+        #expect(throws: RackError.self) {
+            try manager.writeServiceEnv(for: "dual", entries: [BrewServiceEnvEntry(key: "#COMMENT", value: "1")])
+        }
+        #expect(throws: RackError.self) {
+            try manager.writeServiceEnv(for: "dual", entries: [BrewServiceEnvEntry(key: "BAD KEY", value: "1")])
+        }
+        let parsed = BrewLaunchdServiceManager.parseRawEnvLines("GOOD=1\nBAD KEY=2\n#HIDDEN=3\n\tFOO=bar\n")
+        #expect(
+            parsed == [BrewServiceEnvEntry(key: "GOOD", value: "1"), BrewServiceEnvEntry(key: "FOO", value: "bar")]
+        )
+    }
 }

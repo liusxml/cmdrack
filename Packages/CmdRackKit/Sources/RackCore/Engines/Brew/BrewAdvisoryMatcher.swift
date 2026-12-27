@@ -17,10 +17,12 @@ public struct BrewAdvisoryMatch: Sendable, Equatable {
     public let severity: String?
     public let fixKind: String?
     public let identifiers: [String]
+    public let identityIdentifiers: [String]
 
     public init(
         formulaName: String, vulnID: String, verdict: BrewAdvisoryVerdict, fixedIn: String? = nil,
-        summary: String? = nil, severity: String? = nil, fixKind: String? = nil, identifiers: [String]
+        summary: String? = nil, severity: String? = nil, fixKind: String? = nil, identifiers: [String],
+        identityIdentifiers: [String]? = nil
     ) {
         self.formulaName = formulaName
         self.vulnID = vulnID
@@ -30,6 +32,7 @@ public struct BrewAdvisoryMatch: Sendable, Equatable {
         self.severity = severity
         self.fixKind = fixKind
         self.identifiers = identifiers
+        self.identityIdentifiers = identityIdentifiers ?? identifiers
     }
 }
 
@@ -68,7 +71,8 @@ public struct BrewAdvisoryMatcher: Sendable {
                 object, ecosystem: "Homebrew", packageName: formulaName, installedVersion: installedVersion
             )
             let vulnID = (object["id"] as? String) ?? record.vulnID
-            let ids = Self.collectIdentifiers(from: object, fallbackID: vulnID)
+            let identityIDs = Self.collectIdentifiers(from: object, fallbackID: vulnID, includeUpstream: false)
+            let dedupIDs = Self.collectIdentifiers(from: object, fallbackID: vulnID, includeUpstream: true)
             results.append(
                 BrewAdvisoryMatch(
                     formulaName: formulaName,
@@ -78,7 +82,8 @@ public struct BrewAdvisoryMatcher: Sendable {
                     summary: object["summary"] as? String,
                     severity: Self.extractSeverity(from: object),
                     fixKind: evaluation.fixKind,
-                    identifiers: ids
+                    identifiers: dedupIDs,
+                    identityIdentifiers: identityIDs
                 )
             )
         }
@@ -107,6 +112,12 @@ public struct BrewAdvisoryMatcher: Sendable {
 
         for entry in affectedEntries {
             for range in entry["ranges"] as? [[String: Any]] ?? [] {
+                if let repo = range["repo"] as? String, !repo.isEmpty,
+                    let packageName, ecosystem?.caseInsensitiveCompare("GIT") == .orderedSame,
+                    normalizeRepoURL(repo) != normalizeRepoURL(packageName)
+                {
+                    continue
+                }
                 let rangeType = (range["type"] as? String)?.uppercased() ?? ""
                 if rangeType == "GIT" {
                     sawGitOnly = true
@@ -144,7 +155,9 @@ public struct BrewAdvisoryMatcher: Sendable {
                 return (lhs.fix == nil ? 1 : 0) < (rhs.fix == nil ? 1 : 0)
             })
         else {
-            return EvaluationResult(verdict: .notApplicable, fixedIn: nil, fixKind: fixKind)
+            return EvaluationResult(
+                verdict: sawGitOnly ? .unverifiedCommitRange : .notApplicable, fixedIn: nil, fixKind: fixKind
+            )
         }
         let shadowed = pastTerminals.contains {
             $0.fix == nil && compareVersions(latest.upper, $0.upper) == .orderedSame
@@ -152,7 +165,9 @@ public struct BrewAdvisoryMatcher: Sendable {
         return EvaluationResult(verdict: .fixed, fixedIn: shadowed ? nil : latest.fix, fixKind: fixKind)
     }
 
-    static func collectIdentifiers(from object: [String: Any], fallbackID: String) -> [String] {
+    static func collectIdentifiers(
+        from object: [String: Any], fallbackID: String, includeUpstream: Bool = true
+    ) -> [String] {
         var seen: Set<String> = []
         var result: [String] = []
         func append(_ raw: String?) {
@@ -162,7 +177,9 @@ public struct BrewAdvisoryMatcher: Sendable {
         }
         append((object["id"] as? String) ?? fallbackID)
         for alias in (object["aliases"] as? [String]) ?? [] { append(alias) }
-        for upstream in (object["upstream"] as? [String]) ?? [] { append(upstream) }
+        if includeUpstream {
+            for upstream in (object["upstream"] as? [String]) ?? [] { append(upstream) }
+        }
         return result
     }
 
@@ -201,47 +218,73 @@ public struct BrewAdvisoryMatcher: Sendable {
         return String(trimmed.dropFirst())
     }
 
+    private static func normalizeRepoURL(_ raw: String) -> String {
+        var normalized = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        while normalized.hasSuffix("/") { normalized.removeLast() }
+        if normalized.hasSuffix(".git") { normalized = String(normalized.dropLast(4)) }
+        while normalized.hasSuffix("/") { normalized.removeLast() }
+        return normalized
+    }
+
     private static func matchingAffectedEntries(
         in entries: [[String: Any]], ecosystem: String?, packageName: String?
     ) -> [[String: Any]] {
         guard let ecosystem else { return entries }
-        let matched = entries.filter { entry in
-            guard let pkg = entry["package"] as? [String: Any] else { return true }
-            let entryEco = (pkg["ecosystem"] as? String) ?? ""
-            guard entryEco.caseInsensitiveCompare(ecosystem) == .orderedSame else { return false }
-            guard let packageName, let entryName = pkg["name"] as? String else { return true }
-            return entryName.caseInsensitiveCompare(packageName) == .orderedSame
+        let isGit = ecosystem.caseInsensitiveCompare("GIT") == .orderedSame
+        return entries.filter { entry in
+            if let pkg = entry["package"] as? [String: Any] {
+                let entryEco = (pkg["ecosystem"] as? String) ?? ""
+                guard entryEco.caseInsensitiveCompare(ecosystem) == .orderedSame else { return false }
+                guard let packageName, let entryName = pkg["name"] as? String else { return true }
+                if isGit {
+                    return normalizeRepoURL(entryName) == normalizeRepoURL(packageName)
+                }
+                return entryName.caseInsensitiveCompare(packageName) == .orderedSame
+            }
+            // When `package` is absent, match `ranges[].repo` strictly.
+            guard let packageName, isGit else { return false }
+            let normalizedTarget = normalizeRepoURL(packageName)
+            let ranges = entry["ranges"] as? [[String: Any]] ?? []
+            return ranges.contains { range in
+                guard let repo = range["repo"] as? String, !repo.isEmpty else { return false }
+                return normalizeRepoURL(repo) == normalizedTarget
+            }
         }
-        return matched
     }
 
     private static func buildIntervals(from events: [[String: Any]]) -> [Interval] {
+        guard !events.isEmpty else { return [] }
         var intervals: [Interval] = []
         var lower: String?
+        var hasOpenLower = false
         for event in events {
             if let intro = event["introduced"] {
-                if let currentLower = lower {
-                    intervals.append(Interval(lower: currentLower, upper: nil, upperInclusive: false, fix: nil))
+                if hasOpenLower {
+                    intervals.append(Interval(lower: lower, upper: nil, upperInclusive: false, fix: nil))
                 }
                 let normalized = normalizeVersion("\(intro)")
                 lower = normalized == "0" ? nil : normalized
+                hasOpenLower = true
             } else if let fixed = event["fixed"] {
                 let normalized = normalizeVersion("\(fixed)")
                 intervals.append(Interval(lower: lower, upper: normalized, upperInclusive: false, fix: normalized))
                 lower = nil
+                hasOpenLower = false
             } else if let last = event["last_affected"] {
                 intervals.append(
                     Interval(lower: lower, upper: normalizeVersion("\(last)"), upperInclusive: true, fix: nil)
                 )
                 lower = nil
+                hasOpenLower = false
             } else if let limit = event["limit"] {
                 let raw = "\(limit)"
                 let upper = raw == "*" ? nil : normalizeVersion(raw)
                 intervals.append(Interval(lower: lower, upper: upper, upperInclusive: false, fix: nil))
                 lower = nil
+                hasOpenLower = false
             }
         }
-        if lower != nil || intervals.isEmpty {
+        if hasOpenLower {
             intervals.append(Interval(lower: lower, upper: nil, upperInclusive: false, fix: nil))
         }
         return intervals

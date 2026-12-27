@@ -334,9 +334,13 @@ struct BrewCatalogIngestorTests {
         let cases: [Data] = [
             try JSONSerialization.data(withJSONObject: badPayload),
             try JSONSerialization.data(withJSONObject: badSig),
-            try withProtected(["alg": "RS256", "b64": false]),
-            try withProtected(["alg": "PS512", "b64": true]),
-            try withProtected(["alg": "PS512"]),
+            try withProtected(["alg": "RS256", "b64": false, "crit": ["b64"]]),
+            try withProtected(["alg": "PS512", "b64": true, "crit": ["b64"]]),
+            try withProtected(["alg": "PS512", "crit": ["b64"]]),
+            try withProtected(["alg": "PS512", "b64": false]),
+            try withProtected(["alg": "PS512", "b64": false, "crit": []]),
+            try withProtected(["alg": "PS512", "b64": false, "crit": ["exp"]]),
+            try withProtected(["alg": "PS512", "b64": false, "crit": ["b64", "unknown"]]),
             try JSONSerialization.data(withJSONObject: wrongKid),
             Data("{\"payload\":\"{}\"}".utf8),
             Data("{\"payload\":123,\"signatures\":[]}".utf8),
@@ -496,6 +500,77 @@ struct BrewCatalogIngestorTests {
         #expect(result.executableCount == 450)
         #expect(try store.brewCatalog.count(kind: .formula) == 450)
         #expect(try store.brewCatalog.formulaeProviding(executable: "bin-449") == ["pkg-449"])
+
+        // P2-2: Re-ingest with a smaller valid payload prunes stale brew_catalog_detail rows transactionally.
+        let smallPayloadObj: [String: Any] = [
+            "formulae": ["kept": ["desc": "Only kept formula", "stable_version": "2.0.0"]],
+            "casks": [String: Any](),
+        ]
+        let smallPayloadBytes = try JSONSerialization.data(withJSONObject: smallPayloadObj, options: [.sortedKeys])
+        let smallPayloadString = try #require(String(data: smallPayloadBytes, encoding: .utf8))
+        var smallSigningInput = Data(protectedB64.utf8)
+        smallSigningInput.append(0x2E)
+        smallSigningInput.append(smallPayloadBytes)
+        let smallSigRaw =
+            SecKeyCreateSignature(
+                privateKey, .rsaSignatureMessagePSSSHA512, smallSigningInput as CFData, nil
+            ) as Data?
+        let smallSig = try #require(smallSigRaw)
+        let smallEnvelope: [String: Any] = [
+            "payload": smallPayloadString,
+            "signatures": [
+                ["protected": protectedB64, "header": ["kid": "homebrew-1"], "signature": makeBase64URL(smallSig)]
+            ],
+        ]
+        let smallJWS = try JSONSerialization.data(withJSONObject: smallEnvelope)
+        let staleDetailID = BrewPackageID.canonical(kind: .formula, token: "pkg-449")
+        #expect(try store.brewCatalog.detail(forID: staleDetailID) != nil)
+        let pruneFetcher = IngestorStubHTTPFetcher(steps: [
+            endpoint: [StubDownloadStep(payload: smallJWS, statusCode: 200, etag: "\"small\"", error: nil)]
+        ])
+        let pruneIngestor = BrewCatalogIngestor(
+            paths: paths, httpFetcher: pruneFetcher, catalogStore: store, publicKeyPEM: syntheticPEM,
+            bottleTags: ["arm64_tahoe"], batchSize: 10, nowProvider: fixedReferenceDate
+        )
+        let prunedResult = try await pruneIngestor.syncPackages(force: true, allowLocalColdStart: false)
+        #expect(prunedResult.formulaCount == 1)
+        #expect(try store.brewCatalog.detail(forID: staleDetailID) == nil)
+        #expect(try store.brewCatalog.detail(forID: BrewPackageID.canonical(kind: .formula, token: "kept")) != nil)
+
+        // Signed payload that fails mid-decode MUST roll back cleanly without wiping committed rows.
+        let badMidPayloadObj: [String: Any] = [
+            "formulae": ["good": ["desc": "ok"], "broken": "not-an-object"] as [String: Any],
+            "casks": [String: Any](),
+        ]
+        let badMidPayloadBytes = try JSONSerialization.data(withJSONObject: badMidPayloadObj, options: [.sortedKeys])
+        let badMidPayloadString = try #require(String(data: badMidPayloadBytes, encoding: .utf8))
+        var badMidInput = Data(protectedB64.utf8)
+        badMidInput.append(0x2E)
+        badMidInput.append(badMidPayloadBytes)
+        let badMidSigRaw =
+            SecKeyCreateSignature(
+                privateKey, .rsaSignatureMessagePSSSHA512, badMidInput as CFData, nil
+            ) as Data?
+        let badMidSig = try #require(badMidSigRaw)
+        let badMidEnvelope: [String: Any] = [
+            "payload": badMidPayloadString,
+            "signatures": [
+                ["protected": protectedB64, "header": ["kid": "homebrew-1"], "signature": makeBase64URL(badMidSig)]
+            ],
+        ]
+        let badMidJWS = try JSONSerialization.data(withJSONObject: badMidEnvelope)
+        let rollbackFetcher = IngestorStubHTTPFetcher(steps: [
+            endpoint: [StubDownloadStep(payload: badMidJWS, statusCode: 200, etag: "\"bad-mid\"", error: nil)]
+        ])
+        let rollbackIngestor = BrewCatalogIngestor(
+            paths: paths, httpFetcher: rollbackFetcher, catalogStore: store, publicKeyPEM: syntheticPEM,
+            bottleTags: ["arm64_tahoe"], batchSize: 1, nowProvider: fixedReferenceDate
+        )
+        await #expect(throws: RackError.self) {
+            try await rollbackIngestor.syncPackages(force: true, allowLocalColdStart: false)
+        }
+        #expect(try store.brewCatalog.count(kind: .formula) == 1)
+        #expect(try store.brewCatalog.detail(forID: BrewPackageID.canonical(kind: .formula, token: "kept")) != nil)
     }
 
     @Test("Bottle tags, symbol normalization, and JSON scanner edge cases")

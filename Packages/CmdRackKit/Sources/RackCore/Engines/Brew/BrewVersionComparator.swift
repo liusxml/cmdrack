@@ -91,7 +91,20 @@ public enum BrewVersionComparator: Sendable {
             for rawPath in appPaths {
                 if let bundleVersion = appVersionReader(URL(fileURLWithPath: rawPath, isDirectory: true)) {
                     let parsedBundle = parse(bundleVersion)
-                    return compareBaseVersions(parsedBundle.base, catalog.base) == .orderedAscending
+                    let targetBase: String
+                    if !parsedBundle.base.contains(","), let comma = catalog.base.firstIndex(of: ",") {
+                        targetBase = String(catalog.base[..<comma])
+                    } else {
+                        targetBase = catalog.base
+                    }
+                    switch compareBaseVersions(parsedBundle.base, targetBase) {
+                    case .orderedAscending:
+                        return true
+                    case .orderedDescending:
+                        return false
+                    case .orderedSame:
+                        return effectiveCatalogRevision > parsedBundle.revision
+                    }
                 }
             }
         }
@@ -121,7 +134,9 @@ public enum BrewVersionComparator: Sendable {
             .appendingPathComponent("Contents", isDirectory: true)
             .appendingPathComponent("Info.plist", isDirectory: false)
         let status = UnsafeDarwinBridge.inspectPath(plistURL.path)
-        guard status.exists, !status.isSymlink, let data = try? Data(contentsOf: plistURL) else {
+        guard status.exists, !status.isSymlink,
+            let data = try? BrewSecureFileReader.readDataNoFollow(at: plistURL)
+        else {
             return nil
         }
         guard let decoded = try? PropertyListDecoder().decode(CaskInfoPlistDTO.self, from: data) else {
@@ -177,12 +192,12 @@ public enum BrewVersionComparator: Sendable {
 
         for idx in 0..<count {
             if idx >= lTokens.count {
-                return rTokens[idx].categoryRank < 0
-                    ? .orderedDescending : (isZeroToken(rTokens[idx]) ? .orderedSame : .orderedAscending)
+                if isZeroToken(rTokens[idx]) { continue }
+                return rTokens[idx].categoryRank < 0 ? .orderedDescending : .orderedAscending
             }
             if idx >= rTokens.count {
-                return lTokens[idx].categoryRank < 0
-                    ? .orderedAscending : (isZeroToken(lTokens[idx]) ? .orderedSame : .orderedDescending)
+                if isZeroToken(lTokens[idx]) { continue }
+                return lTokens[idx].categoryRank < 0 ? .orderedAscending : .orderedDescending
             }
             let cmp = compareTokens(lTokens[idx], rTokens[idx])
             if cmp != .orderedSame {
@@ -227,18 +242,19 @@ public enum BrewVersionComparator: Sendable {
             }
             if isDigit(s) {
                 var value = 0
+                var overflowed = false
                 var raw = ""
                 while i < scalars.count && isDigit(scalars[i]) {
                     let digit = Int(scalars[i].value - 0x30)
                     raw.append(Character(scalars[i]))
-                    if value <= (Int.max - digit) / 10 {
+                    if !overflowed && value <= (Int.max - digit) / 10 {
                         value = value * 10 + digit
                     } else {
-                        return [.word(raw)]
+                        overflowed = true
                     }
                     i += 1
                 }
-                tokens.append(.numeric(value))
+                tokens.append(overflowed ? .word(raw) : .numeric(value))
                 continue
             }
             var word = ""
@@ -261,6 +277,8 @@ public enum BrewVersionComparator: Sendable {
                     let digit = Int(scalars[i].value - 0x30)
                     if patchNumber <= (Int.max - digit) / 10 {
                         patchNumber = patchNumber * 10 + digit
+                    } else {
+                        patchNumber = Int.max
                     }
                     i += 1
                 }

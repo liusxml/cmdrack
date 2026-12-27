@@ -311,14 +311,16 @@ struct SearchCommand: AsyncParsableCommand {
     func run() async throws {
         let correlationID = UUID()
         do {
-            let context = try ReadOnlyRuntimeContext(processRole: .cli, correlationID: correlationID)
-            defer { context.close() }
+            let (paths, _) = ReadOnlyRuntimeContext.sanitizedEnvironment(for: ProcessInfo.processInfo.environment)
+            let poolManager = ReadOnlyPoolManager(paths: paths)
+            defer { poolManager.closeAll() }
+            let snapshotService = SnapshotQueryService(paths: paths, poolManager: poolManager)
 
-            let (payload, envelope) = try await ReadOnlyOperations.searchAndClassify(
-                context: context,
+            let (payload, envelope) = try snapshotService.searchAndClassify(
                 rawQuery: query,
                 limit: limit,
-                maxAllowedLimit: 50
+                maxAllowedLimit: 50,
+                correlationID: correlationID
             )
             if json {
                 var data = envelope.data

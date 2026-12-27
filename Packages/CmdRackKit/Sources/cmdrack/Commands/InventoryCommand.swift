@@ -113,7 +113,7 @@ extension ReadOnlyOperations {
                             engine: "vfox",
                             kind: "sdk",
                             name: sdkName,
-                            version: activeRecord?.version,
+                            version: activeRecord.map { CLIOutputWriter.sanitizeAndRedact($0.version, maxLength: 40) },
                             installedVersions: cappedVersions,
                             installedVersionsTruncated: versionsTruncated ? true : nil,
                             installedVersionsTotalCount: versionsTruncated ? sanitizedVersions.count : nil,
@@ -157,10 +157,11 @@ extension ReadOnlyOperations {
         }
 
         if scope == .services {
+            let details = catalogReady ? ((try? catalogStore.brewCatalog.detailsWithServiceMeta()) ?? []) : []
             let mgr = BrewLaunchdServiceManager(
                 paths: paths, commandRunner: StructuredPipeRunner(processRole: .cli, paths: paths)
             )
-            for svc in mgr.discoverServices() {
+            for svc in mgr.discoverServices(catalogDetails: details) {
                 combined.append(
                     InventoryCandidate(
                         item: InventoryItemPayload(
@@ -177,19 +178,32 @@ extension ReadOnlyOperations {
             }
         }
 
+        var tapsScanFailed = false
         if scope == .taps {
-            let taps = (try? BrewTapAndTrustManager(paths: paths).scanInstalledTaps()) ?? []
+            let taps: [BrewTapRecord]
+            do {
+                taps = try BrewTapAndTrustManager(paths: paths).scanInstalledTaps()
+            } catch {
+                taps = []
+                tapsScanFailed = true
+            }
             for tap in taps {
                 let kind = tap.isOfficial ? "official_tap" : (tap.isPartiallyTrusted ? "partially_trusted_tap" : "tap")
                 let trustLabel = tap.isTrusted ? "trusted" : (tap.isPartiallyTrusted ? "partial" : "untrusted")
                 let remote = tap.remoteURL.map {
                     CLIOutputWriter.sanitizeAndRedact($0, maxLength: maxUntrustedDescLength)
                 }
+                let sanitizedItems = tap.trustedItems.map { CLIOutputWriter.sanitizeAndRedact($0, maxLength: 80) }
+                let itemsTruncated = sanitizedItems.count > maxInstalledVersionsPerSDK
+                let cappedItems =
+                    itemsTruncated ? Array(sanitizedItems.prefix(maxInstalledVersionsPerSDK)) : sanitizedItems
                 combined.append(
                     InventoryCandidate(
                         item: InventoryItemPayload(
                             engine: "brew", kind: kind, name: tap.name, version: nil,
-                            installedVersions: tap.trustedItems.isEmpty ? nil : tap.trustedItems,
+                            installedVersions: cappedItems.isEmpty ? nil : cappedItems,
+                            installedVersionsTruncated: itemsTruncated ? true : nil,
+                            installedVersionsTotalCount: itemsTruncated ? sanitizedItems.count : nil,
                             outdated: nil, tap: tap.tapReference, scope: trustLabel,
                             targetPath: remote, caskToken: nil, enabled: tap.isTrusted
                         ),
@@ -240,8 +254,10 @@ extension ReadOnlyOperations {
             degraded = !catalogReady || !stateReady
         case .brew:
             degraded = !catalogReady
-        case .vfox, .services, .taps:
+        case .vfox, .services:
             degraded = false
+        case .taps:
+            degraded = tapsScanFailed
         case .aliases:
             degraded = !stateReady
         }

@@ -156,4 +156,121 @@ struct BrewTapAndTrustManagerTests {
         }
         #expect(throws: RackError.self) { _ = try manager.trustDescriptor(target: "--evil", kind: .tap) }
     }
+
+    @Test("Verifies canonical origin, tap.reference across 4 trust keys, .git symlink, and URL redaction")
+    func canonicalOriginReferenceTrustAndURLRedaction() throws {
+        let (root, paths) = try makeTapTestRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        // Spoofed homebrew/* origin must NOT be treated as official or auto-trusted.
+        _ = try createFakeTap(
+            paths: paths, user: "homebrew", repo: "spoof",
+            gitConfig: """
+                [remote "origin"]
+                    url = https://evil.example.com/Homebrew/homebrew-spoof.git
+                """
+        )
+        // Missing origin (only upstream) must NOT be treated as official.
+        _ = try createFakeTap(
+            paths: paths, user: "homebrew", repo: "upstreamonly",
+            gitConfig: """
+                [remote "upstream"]
+                    url = https://github.com/Homebrew/homebrew-upstreamonly.git
+                """
+        )
+        // Canonical SSH origin IS official.
+        _ = try createFakeTap(
+            paths: paths, user: "homebrew", repo: "cask",
+            gitConfig: """
+                [remote "origin"]
+                    url = git@github.com:Homebrew/homebrew-cask.git
+                """
+        )
+        // Symlinked .git directory must return nil metadata and never be official.
+        let symTap = paths.homebrewPrefixURL.appendingPathComponent("Library/Taps/homebrew/homebrew-symgit")
+        try FileManager.default.createDirectory(at: symTap, withIntermediateDirectories: true)
+        let fakeGit = root.appendingPathComponent("fake-git", isDirectory: true)
+        try FileManager.default.createDirectory(at: fakeGit, withIntermediateDirectories: true)
+        try Data("[remote \"origin\"]\n  url = https://github.com/Homebrew/homebrew-symgit.git\n".utf8)
+            .write(to: fakeGit.appendingPathComponent("config"))
+        try FileManager.default.createSymbolicLink(
+            atPath: symTap.appendingPathComponent(".git").path, withDestinationPath: fakeGit.path
+        )
+        // Third-party tap trusted via tap.reference across trustedTaps and trustedCommands.
+        _ = try createFakeTap(
+            paths: paths, user: "dave", repo: "mirror",
+            gitConfig: """
+                [remote "origin"]
+                    url = https://git.example.com/dave/homebrew-mirror.git
+                [tap]
+                    reference = dave/canonical
+                """
+        )
+        _ = try createFakeTap(
+            paths: paths, user: "eve", repo: "cmds",
+            gitConfig: """
+                [remote "origin"]
+                    url = https://git.example.com/eve/homebrew-cmds.git
+                [tap]
+                    reference = eve/alt
+                """
+        )
+
+        let manifest = BrewTrustManifest(
+            trustedTaps: ["dave/canonical"],
+            trustedCommands: ["eve/alt/brew-hello"]
+        )
+        let manager = BrewTapAndTrustManager(paths: paths)
+        let byName = Dictionary(
+            uniqueKeysWithValues: try manager.scanInstalledTaps(manifest: manifest).map { ($0.name, $0) }
+        )
+
+        #expect(byName["homebrew/spoof"]?.isOfficial == false)
+        #expect(byName["homebrew/spoof"]?.isTrusted == false)
+        #expect(byName["homebrew/upstreamonly"]?.isOfficial == false)
+        #expect(byName["homebrew/cask"]?.isOfficial == true)
+        #expect(byName["homebrew/cask"]?.isTrusted == true)
+        #expect(byName["homebrew/symgit"]?.isOfficial == false)
+        #expect(byName["homebrew/symgit"]?.remoteURL == nil)
+        #expect(byName["dave/mirror"]?.isTrusted == true)
+        #expect(byName["eve/cmds"]?.isTrusted == false)
+        #expect(byName["eve/cmds"]?.isPartiallyTrusted == true)
+        #expect(byName["eve/cmds"]?.trustedItems == ["eve/alt/brew-hello"])
+
+        #expect(
+            BrewTapAndTrustManager.isCanonicalHomebrewOrigin(
+                "ssh://git@github.com/Homebrew/homebrew-core.git", repo: "core"
+            )
+        )
+        #expect(
+            BrewTapAndTrustManager.isCanonicalHomebrewOrigin(
+                "git://github.com/Homebrew/homebrew-core.git", repo: "core"
+            )
+        )
+        #expect(
+            !BrewTapAndTrustManager.isCanonicalHomebrewOrigin(
+                "http://github.com/Homebrew/homebrew-core.git", repo: "core"
+            )
+        )
+        #expect(
+            !BrewTapAndTrustManager.isCanonicalHomebrewOrigin(
+                "https://github.com/Homebrew/homebrew-other.git", repo: "core"
+            )
+        )
+        #expect(
+            !BrewTapAndTrustManager.isCanonicalHomebrewOrigin(
+                "https://user:pass@github.com/Homebrew/homebrew-core.git", repo: "core"
+            )
+        )
+
+        // Hostless URLs rejected and embedded credentials redacted in error messages.
+        #expect(throws: RackError.self) { _ = try manager.tapDescriptor(tap: "acme/tools", remoteURL: "https:///path") }
+        do {
+            _ = try manager.tapDescriptor(tap: "acme/tools", remoteURL: "file://alice:supersecret@/etc/passwd")
+            Issue.record("Expected commandFailed for invalid tap URL.")
+        } catch let error {
+            let desc = String(describing: error)
+            #expect(!desc.contains("supersecret"))
+        }
+    }
 }

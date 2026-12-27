@@ -1,4 +1,5 @@
 public import Foundation
+import System
 
 public struct ConfigSnapshotFile: Sendable, Equatable, Identifiable {
     public var id: String { fileURL.path }
@@ -25,13 +26,9 @@ public enum ConfigSnapshotStore: Sendable {
             let dirs = try? FileManager.default.contentsOfDirectory(atPath: backupsDirURL.path)
         else { return [] }
 
-        let validDirs = dirs.filter { name in
-            guard name.wholeMatch(of: #/^[0-9]{8}T[0-9]{6}Z$/#) != nil else { return false }
-            let url = backupsDirURL.appendingPathComponent(name, isDirectory: true)
-            let st = UnsafeDarwinBridge.inspectPath(url.path)
-            guard st.exists, !st.isSymlink else { return false }
-            return (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true
-        }.sorted(by: >).prefix(max(1, maxSnapshots))
+        let validDirs = dirs.filter { isValidSnapshotDirectoryName($0, in: backupsDirURL) }
+            .sorted { snapshotSortKey($0) > snapshotSortKey($1) }
+            .prefix(max(1, maxSnapshots))
 
         var results: [ConfigSnapshotFile] = []
         for stamp in validDirs {
@@ -52,10 +49,7 @@ public enum ConfigSnapshotStore: Sendable {
 
     public static func previewDiff(snapshotFileURL: URL, liveURL: URL) throws(RackError) -> TextChangePreview {
         try ensureNotSymlinkFile(snapshotFileURL)
-        let snapshotData: Data
-        do { snapshotData = try Data(contentsOf: snapshotFileURL) } catch {
-            throw .ioError(path: snapshotFileURL.path, detail: error.localizedDescription)
-        }
+        let snapshotData = try readFileNoFollow(at: snapshotFileURL)
         guard let proposed = String(data: snapshotData, encoding: .utf8) else {
             throw .ioError(path: snapshotFileURL.path, detail: "Snapshot is not valid UTF-8.")
         }
@@ -66,10 +60,7 @@ public enum ConfigSnapshotStore: Sendable {
         }
         let current: String
         if liveStatus.exists {
-            let data: Data
-            do { data = try Data(contentsOf: liveURL) } catch {
-                throw .ioError(path: liveURL.path, detail: error.localizedDescription)
-            }
+            let data = try readFileNoFollow(at: liveURL)
             guard let text = String(data: data, encoding: .utf8) else {
                 throw .ioError(path: liveURL.path, detail: "Live configuration file is not valid UTF-8.")
             }
@@ -86,8 +77,9 @@ public enum ConfigSnapshotStore: Sendable {
         )
     }
 
-    /// Atomically restores a snapshot file with strict `O_NOFOLLOW` symlink checks, `/bin/zsh -n`
-    /// syntax validation (for Zsh files), pre-rollback backup of the live file, and atomic rename.
+    /// Atomically restores a snapshot file with per-path serialization, strict `O_NOFOLLOW` symlink checks,
+    /// `/bin/zsh -n` syntax validation (for Zsh files), post-validation fingerprint check, pre-rollback backup,
+    /// and atomic rename (`0o600` enforced for `brew.env`/`.env`).
     public static func restoreSnapshot(
         _ snapshot: ConfigSnapshotFile,
         to liveURL: URL,
@@ -96,34 +88,70 @@ public enum ConfigSnapshotStore: Sendable {
         eventBus: RackEventBus? = nil,
         now: Date = Date()
     ) async throws(RackError) -> URL? {
-        try ensureNotSymlinkFile(snapshot.fileURL)
-        try ensureNotSymlinkFile(liveURL)
-        let preview = try previewDiff(snapshotFileURL: snapshot.fileURL, liveURL: liveURL)
-        guard preview.hasChanges else { return nil }
+        try await ShellConfigStore.pathSerializers.serializer(for: liveURL).withLock { () async throws(RackError) in
+            try ensureNotSymlinkFile(snapshot.fileURL)
+            try ensureNotSymlinkFile(liveURL)
+            let preStatus = try UnsafeDarwinBridge.inspectPathStrict(liveURL.path)
+            let preFingerprint = preStatus.exists ? UnsafeDarwinBridge.fileFingerprint(liveURL.path) : nil
+            let preview = try previewDiff(snapshotFileURL: snapshot.fileURL, liveURL: liveURL)
+            guard preview.hasChanges else { return nil }
 
-        let parentDir = liveURL.deletingLastPathComponent()
-        try ensureNonSymlinkDirectory(at: parentDir)
-        if liveURL.lastPathComponent.hasSuffix(".zsh") || liveURL.lastPathComponent == ".zshrc"
-            || liveURL.lastPathComponent == ".zshenv" || liveURL.lastPathComponent == ".zprofile"
-        {
-            let validator = ShellConfigStore(paths: paths, commandRunner: commandRunner, eventBus: eventBus)
-            try await validator.validateZshSyntax(of: preview.proposedContent, inDirectory: parentDir)
-        }
-
-        let liveStatus = try UnsafeDarwinBridge.inspectPathStrict(liveURL.path)
-        let backupURL: URL? =
-            if liveStatus.exists {
-                try saveSnapshot(
-                    of: liveURL, filename: liveURL.lastPathComponent, inBackupsDir: paths.backupsDirURL, now: now)
-            } else {
-                nil
+            let parentDir = liveURL.deletingLastPathComponent()
+            try ensureNonSymlinkDirectory(at: parentDir)
+            if liveURL.lastPathComponent.hasSuffix(".zsh") || liveURL.lastPathComponent == ".zshrc"
+                || liveURL.lastPathComponent == ".zshenv" || liveURL.lastPathComponent == ".zprofile"
+            {
+                let validator = ShellConfigStore(paths: paths, commandRunner: commandRunner, eventBus: eventBus)
+                try await validator.validateZshSyntax(of: preview.proposedContent, inDirectory: parentDir)
             }
-        let permissions: UInt16 = liveStatus.permissions ?? (liveURL.lastPathComponent == "brew.env" ? 0o600 : 0o644)
-        try UnsafeDarwinBridge.createSecureFileAtomically(
-            atPath: liveURL.path, permissions: permissions, contents: Data(preview.proposedContent.utf8)
-        )
-        await eventBus?.publish(.shellConfigChanged(timestamp: now))
-        return backupURL
+
+            let liveStatus = try UnsafeDarwinBridge.inspectPathStrict(liveURL.path)
+            if liveStatus.isSymlink {
+                let target = (try? UnsafeDarwinBridge.readSymlinkDestination(atPath: liveURL.path)) ?? ""
+                throw .configSymlinkDetected(path: liveURL.path, target: target)
+            }
+            let postFingerprint = liveStatus.exists ? UnsafeDarwinBridge.fileFingerprint(liveURL.path) : nil
+            guard liveStatus.exists == preStatus.exists, postFingerprint == preFingerprint else {
+                throw .ioError(
+                    path: liveURL.path,
+                    detail: "Live configuration file changed concurrently during restore validation."
+                )
+            }
+            let backupURL: URL? =
+                if liveStatus.exists {
+                    try saveSnapshot(
+                        of: liveURL, filename: liveURL.lastPathComponent, inBackupsDir: paths.backupsDirURL, now: now)
+                } else {
+                    nil
+                }
+            let isSensitiveEnv = liveURL.lastPathComponent == "brew.env" || liveURL.lastPathComponent == ".env"
+            let permissions: UInt16 = isSensitiveEnv ? 0o600 : (liveStatus.permissions ?? 0o644)
+            try UnsafeDarwinBridge.createSecureFileAtomically(
+                atPath: liveURL.path, permissions: permissions, contents: Data(preview.proposedContent.utf8)
+            )
+            await eventBus?.publish(.shellConfigChanged(timestamp: now))
+            return backupURL
+        }
+    }
+
+    private static func readFileNoFollow(at url: URL) throws(RackError) -> Data {
+        let fd: FileDescriptor
+        do {
+            fd = try FileDescriptor.open(
+                FilePath(url.path), .readOnly, options: [.noFollow, .closeOnExec], retryOnInterrupt: true
+            )
+        } catch let errno as Errno where errno == .tooManySymbolicLinkLevels {
+            let target = (try? UnsafeDarwinBridge.readSymlinkDestination(atPath: url.path)) ?? ""
+            throw .configSymlinkDetected(path: url.path, target: target)
+        } catch {
+            throw .ioError(path: url.path, detail: error.localizedDescription)
+        }
+        defer { try? fd.close() }
+        do {
+            return try FileHandle(fileDescriptor: fd.rawValue, closeOnDealloc: false).readToEnd() ?? Data()
+        } catch {
+            throw .ioError(path: url.path, detail: error.localizedDescription)
+        }
     }
 
     private static func ensureNotSymlinkFile(_ url: URL) throws(RackError) {
@@ -141,12 +169,8 @@ public enum ConfigSnapshotStore: Sendable {
         now: Date = Date(),
         maxSnapshots: Int = ConfigSnapshotStore.maxSnapshots
     ) throws(RackError) -> URL {
-        let data: Data
-        do {
-            data = try Data(contentsOf: sourceURL)
-        } catch {
-            throw .ioError(path: sourceURL.path, detail: error.localizedDescription)
-        }
+        try ensureNotSymlinkFile(sourceURL)
+        let data = try readFileNoFollow(at: sourceURL)
         return try saveSnapshot(
             contents: data,
             filename: filename,
@@ -188,20 +212,35 @@ public enum ConfigSnapshotStore: Sendable {
             let names = try? FileManager.default.contentsOfDirectory(atPath: backupsDirURL.path)
         else { return }
 
-        let snapshotDirs = names.filter { name in
-            guard name.wholeMatch(of: #/^[0-9]{8}T[0-9]{6}Z$/#) != nil else { return false }
-            let url = backupsDirURL.appendingPathComponent(name, isDirectory: true)
-            let status = UnsafeDarwinBridge.inspectPath(url.path)
-            guard status.exists, !status.isSymlink else { return false }
-            let values = try? url.resourceValues(forKeys: [.isDirectoryKey])
-            return values?.isDirectory == true
-        }.sorted()
+        let snapshotDirs = names.filter { isValidSnapshotDirectoryName($0, in: backupsDirURL) }
+            .sorted { snapshotSortKey($0) < snapshotSortKey($1) }
 
         guard snapshotDirs.count > keep else { return }
         for staleName in snapshotDirs.prefix(snapshotDirs.count - keep) {
             let staleURL = backupsDirURL.appendingPathComponent(staleName, isDirectory: true)
             try? FileManager.default.removeItem(at: staleURL)
         }
+    }
+
+    private static func isValidSnapshotDirectoryName(_ name: String, in backupsDirURL: URL) -> Bool {
+        let isISOCompact = name.wholeMatch(of: #/^[0-9]{8}T[0-9]{6}Z$/#) != nil
+        let isBrewEnvFormat = name.wholeMatch(of: #/^[0-9]{8}-[0-9]{6}-[0-9]{3}Z(?:-[0-9a-f]{8})?$/#) != nil
+        guard isISOCompact || isBrewEnvFormat else { return false }
+        let url = backupsDirURL.appendingPathComponent(name, isDirectory: true)
+        let status = UnsafeDarwinBridge.inspectPath(url.path)
+        guard status.exists, !status.isSymlink else { return false }
+        return (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true
+    }
+
+    private static func snapshotSortKey(_ name: String) -> String {
+        if let match = name.wholeMatch(of: #/^([0-9]{8})T([0-9]{6})Z$/#) {
+            return "\(match.1)\(match.2)000"
+        }
+        if let match = name.wholeMatch(of: #/^([0-9]{8})-([0-9]{6})-([0-9]{3})Z(?:-([0-9a-f]{8}))?$/#) {
+            let suffix = match.4.map(String.init) ?? ""
+            return "\(match.1)\(match.2)\(match.3)\(suffix)"
+        }
+        return name
     }
 
     public static func makeBackupTimestamp(from date: Date) -> String {
@@ -231,8 +270,9 @@ public enum ConfigSnapshotStore: Sendable {
             let target = (try? UnsafeDarwinBridge.readSymlinkDestination(atPath: url.path)) ?? "<unknown>"
             throw .configSymlinkDetected(path: url.path, target: target)
         }
+        let attributes: [FileAttributeKey: Any]? = permissions.map { [.posixPermissions: NSNumber(value: $0)] }
         do {
-            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true, attributes: attributes)
         } catch {
             throw .ioError(path: url.path, detail: error.localizedDescription)
         }

@@ -47,6 +47,7 @@ public final class ReadOnlyPoolManager: Sendable {
         var state: PoolEntry?
         var catalog: PoolEntry?
         var reopenCount = 0
+        var closeGeneration: UInt64 = 0
     }
 
     private let box = Mutex(Box())
@@ -75,7 +76,7 @@ public final class ReadOnlyPoolManager: Sendable {
     }
 
     public var isCatalogReady: Bool {
-        (try? resolveCatalogPool()) != nil
+        resolveCatalogPool() != nil
     }
 
     public var isStateReady: Bool {
@@ -97,7 +98,7 @@ public final class ReadOnlyPoolManager: Sendable {
             throws(RackError) -> T
     ) throws(RackError) -> T {
         let statePool = try resolveStatePool()
-        let catalogPool = try resolveCatalogPool()
+        let catalogPool = resolveCatalogPool()
         let dbManager = DatabaseManager(
             paths: paths,
             readonlyStatePool: statePool,
@@ -111,6 +112,7 @@ public final class ReadOnlyPoolManager: Sendable {
     /// Explicitly refreshes and closes any cached read-only pools.
     public func closeAll() {
         let drained = box.withLock { state -> (DatabasePool?, DatabasePool?) in
+            state.closeGeneration &+= 1
             let pair = (state.state?.pool, state.catalog?.pool)
             state.state = nil
             state.catalog = nil
@@ -128,48 +130,118 @@ public final class ReadOnlyPoolManager: Sendable {
             box.withLock { $0.state = nil }
             return nil
         }
-        if let existing = box.withLock({ $0.state }), existing.fingerprint == fingerprint {
+        let snapshot = box.withLock { ($0.state, $0.closeGeneration) }
+        if let existing = snapshot.0, existing.fingerprint == fingerprint {
             return existing.pool
         }
         let opened = try Self.openReadOnlyPool(at: targetURL, label: "CmdRack.StateDB.RO.PoolMgr")
-        box.withLock { state in
+        let afterFingerprint = Self.jointFingerprint(for: targetURL)
+        guard afterFingerprint == fingerprint else {
+            try? opened.close()
+            if let latest = afterFingerprint,
+                let retryOpened = try? Self.openReadOnlyPool(at: targetURL, label: "CmdRack.StateDB.RO.PoolMgr"),
+                Self.jointFingerprint(for: targetURL) == latest
+            {
+                let accepted = box.withLock { state -> Bool in
+                    guard state.closeGeneration == snapshot.1 else { return false }
+                    state.state = PoolEntry(fingerprint: latest, pool: retryOpened)
+                    state.reopenCount += 1
+                    return true
+                }
+                if !accepted {
+                    try? retryOpened.close()
+                    return nil
+                }
+                return retryOpened
+            }
+            return nil
+        }
+        let accepted = box.withLock { state -> Bool in
+            guard state.closeGeneration == snapshot.1 else { return false }
             state.state = PoolEntry(fingerprint: fingerprint, pool: opened)
             state.reopenCount += 1
+            return true
+        }
+        if !accepted {
+            try? opened.close()
+            return nil
         }
         return opened
     }
 
-    private func resolveCatalogPool() throws(RackError) -> DatabasePool? {
+    private func resolveCatalogPool() -> DatabasePool? {
         let targetURL = paths.catalogDBURL
         guard let fingerprint = Self.jointFingerprint(for: targetURL) else {
             box.withLock { $0.catalog = nil }
             return nil
         }
-        if let existing = box.withLock({ $0.catalog }), existing.fingerprint == fingerprint {
+        let snapshot = box.withLock { ($0.catalog, $0.closeGeneration) }
+        if let existing = snapshot.0, existing.fingerprint == fingerprint {
             return existing.pool
         }
-        let opened = try Self.openReadOnlyPool(at: targetURL, label: "CmdRack.CatalogDB.RO.PoolMgr")
-        let userVersion: Int32
-        do {
-            userVersion = try opened.read { db in
-                try Int32.fetchOne(db, sql: "PRAGMA user_version") ?? 0
+        guard let opened = Self.openValidatedCatalogPool(at: targetURL) else {
+            box.withLock { state in
+                if state.closeGeneration == snapshot.1 {
+                    state.catalog = nil
+                }
             }
-        } catch {
-            try? opened.close()
-            throw .databaseError(
-                detail: "Failed to verify read-only catalog.db schema: \(error.localizedDescription)"
-            )
-        }
-        guard userVersion == DatabaseManager.currentCatalogSchemaVersion else {
-            try? opened.close()
-            box.withLock { $0.catalog = nil }
             return nil
         }
-        box.withLock { state in
+        let afterFingerprint = Self.jointFingerprint(for: targetURL)
+        guard afterFingerprint == fingerprint else {
+            try? opened.close()
+            guard let latest = afterFingerprint,
+                let retryOpened = Self.openValidatedCatalogPool(at: targetURL),
+                Self.jointFingerprint(for: targetURL) == latest
+            else {
+                return nil
+            }
+            let accepted = box.withLock { state -> Bool in
+                guard state.closeGeneration == snapshot.1 else { return false }
+                state.catalog = PoolEntry(fingerprint: latest, pool: retryOpened)
+                state.reopenCount += 1
+                return true
+            }
+            if !accepted {
+                try? retryOpened.close()
+                return nil
+            }
+            return retryOpened
+        }
+        let accepted = box.withLock { state -> Bool in
+            guard state.closeGeneration == snapshot.1 else { return false }
             state.catalog = PoolEntry(fingerprint: fingerprint, pool: opened)
             state.reopenCount += 1
+            return true
+        }
+        if !accepted {
+            try? opened.close()
+            return nil
         }
         return opened
+    }
+
+    private static func openValidatedCatalogPool(at targetURL: URL) -> DatabasePool? {
+        guard let opened = try? openReadOnlyPool(at: targetURL, label: "CmdRack.CatalogDB.RO.PoolMgr") else {
+            return nil
+        }
+        do {
+            let (journalMode, userVersion) = try opened.read { db -> (String, Int32) in
+                let mode = try String.fetchOne(db, sql: "PRAGMA journal_mode") ?? ""
+                let version = try Int32.fetchOne(db, sql: "PRAGMA user_version") ?? 0
+                return (mode, version)
+            }
+            guard journalMode.lowercased() == "wal",
+                userVersion == DatabaseManager.currentCatalogSchemaVersion
+            else {
+                try? opened.close()
+                return nil
+            }
+            return opened
+        } catch {
+            try? opened.close()
+            return nil
+        }
     }
 
     private static func openReadOnlyPool(at url: URL, label: String) throws(RackError) -> DatabasePool {

@@ -275,4 +275,51 @@ struct CatalogV3ReposTests {
         #expect(try catalog.syncState(for: .brewPackages) == pkgSync)
         #expect(try catalog.syncState(for: .brewAdvisories) == advSync)
     }
+
+    @Test("Batch B: .all search includes 3P tap, staging count dedups, and graph edges are tap-qualified")
+    func batchBCatalogAndGraphFixes() throws {
+        let (root, paths) = try makeIsolatedPaths(prefix: "batchb")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let manager = try DatabaseManager(paths: paths, readonly: false)
+        defer { try? manager.closeAll() }
+        let catalog = CatalogStore(databaseManager: manager)
+        let now = Date(timeIntervalSince1970: 1_797_100_000)
+
+        // 1. replaceInBatches returns staging COUNT(*) after INSERT OR REPLACE deduplication.
+        let r1 = BrewCatalogRecord(kind: .formula, token: "dup-pkg", version: "1.0.0", tap: "homebrew/core")
+        let r2 = BrewCatalogRecord(kind: .formula, token: "dup-pkg", version: "1.1.0", tap: "homebrew/core")
+        let stagedCount = try catalog.brewCatalog.replaceInBatches(kind: .formula) { consume in
+            try consume([r1, r2])
+        }
+        #expect(stagedCount == 1)
+        #expect(try catalog.brewCatalog.count(kind: .formula) == 1)
+
+        // 2. Installed third-party tap missing from brew_catalog still appears in statusFilter == .all search.
+        let thirdParty = InstalledInventoryRecord(
+            kind: .formula, token: "customtool", tap: "acme/tools", installedVersion: "0.9.0", updatedAt: now
+        )
+        let coreApp = InstalledInventoryRecord(
+            kind: .formula, token: "app", tap: "homebrew/core", installedVersion: "1.0.0", updatedAt: now
+        )
+        try catalog.installedGraph.replaceInventoryAndEdges(
+            [thirdParty, coreApp],
+            edges: [
+                InstalledDepEdge(parentID: coreApp.id, depToken: "acme/tools/customtool", depKind: .formula),
+                InstalledDepEdge(
+                    parentID: "formula:homebrew/core/ghost",
+                    depToken: "acme/tools/customtool",
+                    depKind: .formula
+                ),
+            ]
+        )
+        let allMatches = try catalog.brewCatalog.search(query: "customtool", statusFilter: .all)
+        #expect(allMatches.contains { $0.record.token == "customtool" && $0.record.tap == "acme/tools" })
+
+        // 3. reverseDependents ignores uninstalled orphan parent edges and distinguishes taps.
+        let acmeDeps = try catalog.installedGraph.reverseDependents(of: "customtool", tap: "acme/tools")
+        #expect(acmeDeps == [coreApp.id])
+        let otherTapDeps = try catalog.installedGraph.reverseDependents(of: "customtool", tap: "other/tap")
+        #expect(otherTapDeps.isEmpty)
+    }
 }

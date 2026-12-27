@@ -114,9 +114,9 @@ public struct StartupJanitorUseCase: Sendable {
                 }
                 continue
             }
-            switch probeExclusiveNonBlockingLock(at: lockURL) {
-            case .acquiredOrUnlocked:
-                if (try? FileManager.default.removeItem(at: entry)) != nil { purged += 1 }
+            switch probeExclusiveNonBlockingLockAndPurge(at: lockURL, entryURL: entry) {
+            case .purged:
+                purged += 1
             case .heldByLiveProcess:
                 skippedLive += 1
             }
@@ -125,54 +125,57 @@ public struct StartupJanitorUseCase: Sendable {
     }
 
     private enum LockProbeResult {
-        case acquiredOrUnlocked
+        case purged
         case heldByLiveProcess
     }
 
-    private func probeExclusiveNonBlockingLock(at lockURL: URL) -> LockProbeResult {
+    private func probeExclusiveNonBlockingLockAndPurge(at lockURL: URL, entryURL: URL) -> LockProbeResult {
         let options: FileDescriptor.OpenOptions = [
             .nonBlocking,
             .noFollow,
             .closeOnExec,
             FileDescriptor.OpenOptions(rawValue: Darwin.O_EXLOCK),
         ]
+        let fd: FileDescriptor
         do {
-            let fd = try FileDescriptor.open(
+            fd = try FileDescriptor.open(
                 FilePath(lockURL.path), .readWrite, options: options, retryOnInterrupt: true)
-            try? fd.close()
-            return .acquiredOrUnlocked
-        } catch let errno as Errno {
-            if errno.rawValue == Darwin.EWOULDBLOCK || errno.rawValue == Darwin.EAGAIN {
-                return .heldByLiveProcess
-            }
-            return .heldByLiveProcess
         } catch {
             return .heldByLiveProcess
         }
+        defer { try? fd.close() }
+        if (try? FileManager.default.removeItem(at: entryURL)) != nil {
+            return .purged
+        }
+        return .heldByLiveProcess
     }
 
     private func cleanExpiredPlans(now: Date) -> Int {
         let root = paths.plansDirURL
         let rootStatus = UnsafeDarwinBridge.inspectPath(root.path)
-        guard rootStatus.exists, !rootStatus.isSymlink,
-            let entries = try? FileManager.default.contentsOfDirectory(
-                at: root, includingPropertiesForKeys: nil, options: []
-            )
-        else { return 0 }
-
-        let decoder = ActionPlan.makeJSONDecoder()
-        var purged = 0
-        for entry in entries where entry.pathExtension.lowercased() == "json" {
-            let status = UnsafeDarwinBridge.inspectPath(entry.path)
-            guard status.exists, !status.isSymlink else { continue }
-            guard let data = try? Data(contentsOf: entry),
-                let plan = try? decoder.decode(ActionPlan.self, from: data)
-            else { continue }
-            if plan.isExpired(at: now) {
-                if (try? FileManager.default.removeItem(at: entry)) != nil { purged += 1 }
+        guard rootStatus.exists, !rootStatus.isSymlink else { return 0 }
+        let lockURL = root.appendingPathComponent(".plans.lock", isDirectory: false)
+        let purgedCount = try? AdvisoryFileLock.withExclusiveLock(at: lockURL) { () throws(RackError) -> Int in
+            guard
+                let entries = try? FileManager.default.contentsOfDirectory(
+                    at: root, includingPropertiesForKeys: nil, options: []
+                )
+            else { return 0 }
+            let decoder = ActionPlan.makeJSONDecoder()
+            var purged = 0
+            for entry in entries where entry.pathExtension.lowercased() == "json" {
+                let status = UnsafeDarwinBridge.inspectPath(entry.path)
+                guard status.exists, !status.isSymlink else { continue }
+                guard let data = try? Data(contentsOf: entry),
+                    let plan = try? decoder.decode(ActionPlan.self, from: data)
+                else { continue }
+                if plan.isExpired(at: now) {
+                    if (try? FileManager.default.removeItem(at: entry)) != nil { purged += 1 }
+                }
             }
+            return purged
         }
-        return purged
+        return purgedCount ?? 0
     }
 
     private func cleanStaleTempArtifacts(now: Date) -> Int {
@@ -202,6 +205,8 @@ public struct StartupJanitorUseCase: Sendable {
                 guard isTmp || isLink else { continue }
                 let status = UnsafeDarwinBridge.inspectPath(entry.path)
                 if isTmp && status.isSymlink { continue }
+                let isDir = (try? entry.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
+                if isDir && !status.isSymlink { continue }
                 guard isOlderThanThreshold(atPath: entry.path, now: now) else { continue }
                 if (try? FileManager.default.removeItem(at: entry)) != nil { purged += 1 }
             }

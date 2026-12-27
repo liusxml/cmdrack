@@ -91,7 +91,8 @@ public struct BrewOSVSecurityEngine: Sendable {
             let resolvedSecurityIDs = Self.extractSecurityPatchedIDs(
                 patchesJSON: detail?.patchesResolvesJSON,
                 installedVersion: inv.installedVersion,
-                catalogVersion: catalog?.version
+                catalogVersion: catalog?.version,
+                catalogRevision: catalog?.revision ?? 0
             )
             securityPatchesByFormula[inv.id] = resolvedSecurityIDs
 
@@ -103,7 +104,7 @@ public struct BrewOSVSecurityEngine: Sendable {
             for match in layer1Matches {
                 for id in match.identifiers { superseded.insert(id.uppercased()) }
                 let status = Self.resolveStatus(
-                    verdict: match.verdict, identifiers: match.identifiers, fixKind: match.fixKind,
+                    verdict: match.verdict, identityIdentifiers: match.identityIdentifiers, fixKind: match.fixKind,
                     resolvedSecurityIDs: resolvedSecurityIDs
                 )
                 guard let status else { continue }
@@ -146,22 +147,28 @@ public struct BrewOSVSecurityEngine: Sendable {
                     guard let data = record.payloadJSON.data(using: .utf8),
                         let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
                     else { continue }
-                    let identifiers = BrewAdvisoryMatcher.collectIdentifiers(from: obj, fallbackID: record.id)
-                    if identifiers.contains(where: { superseded.contains($0.uppercased()) }) { continue }
+                    let identityIDs = BrewAdvisoryMatcher.collectIdentifiers(
+                        from: obj, fallbackID: record.id, includeUpstream: false
+                    )
+                    let dedupIDs = BrewAdvisoryMatcher.collectIdentifiers(
+                        from: obj, fallbackID: record.id, includeUpstream: true
+                    )
+                    if dedupIDs.contains(where: { superseded.contains($0.uppercased()) }) { continue }
+                    let baseInstalledVersion = BrewVersionComparator.parse(inv.installedVersion).base
                     let eval = BrewAdvisoryMatcher.evaluateOSVObject(
                         obj, ecosystem: entry.identity.ecosystem, packageName: entry.identity.packageName,
-                        installedVersion: inv.installedVersion
+                        installedVersion: baseInstalledVersion
                     )
                     guard
                         let status = Self.resolveStatus(
-                            verdict: eval.verdict, identifiers: identifiers, fixKind: eval.fixKind,
+                            verdict: eval.verdict, identityIdentifiers: identityIDs, fixKind: eval.fixKind,
                             resolvedSecurityIDs: securityPatched
                         )
                     else { continue }
                     findings.append(
                         BrewSecurityFinding(
                             formulaToken: inv.token, installedVersion: inv.installedVersion, vulnID: record.id,
-                            identifiers: identifiers, source: .osv, status: status,
+                            identifiers: dedupIDs, source: .osv, status: status,
                             severity: BrewAdvisoryMatcher.extractSeverity(from: obj),
                             summary: obj["summary"] as? String, fixedIn: eval.fixedIn
                         )
@@ -179,14 +186,18 @@ public struct BrewOSVSecurityEngine: Sendable {
         )
     }
 
-    /// Extracts security-patched vulnerability IDs ONLY when `installedVersion == catalogVersion`
+    /// Extracts security-patched vulnerability IDs ONLY when `installedVersion` matches the
+    /// expected Homebrew `pkg_version` (`revision > 0 ? "\(version)_\(revision)" : version`)
     /// and the patch annotation explicitly declares `type == "security"`.
     static func extractSecurityPatchedIDs(
         patchesJSON: String?,
         installedVersion: String,
-        catalogVersion: String?
+        catalogVersion: String?,
+        catalogRevision: Int = 0
     ) -> Set<String> {
-        guard let catalogVersion, !catalogVersion.isEmpty, installedVersion == catalogVersion,
+        guard let catalogVersion, !catalogVersion.isEmpty else { return [] }
+        let expectedPkgVersion = catalogRevision > 0 ? "\(catalogVersion)_\(catalogRevision)" : catalogVersion
+        guard installedVersion == expectedPkgVersion,
             let patchesJSON, let data = patchesJSON.data(using: .utf8),
             let items = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]]
         else { return [] }
@@ -208,11 +219,11 @@ public struct BrewOSVSecurityEngine: Sendable {
 
     private static func resolveStatus(
         verdict: BrewAdvisoryVerdict,
-        identifiers: [String],
+        identityIdentifiers: [String],
         fixKind: String?,
         resolvedSecurityIDs: Set<String>
     ) -> BrewSecurityFindingStatus? {
-        let isSecurityPatched = identifiers.contains { resolvedSecurityIDs.contains($0.uppercased()) }
+        let isSecurityPatched = identityIdentifiers.contains { resolvedSecurityIDs.contains($0.uppercased()) }
         switch verdict {
         case .affected:
             return isSecurityPatched ? .patched : .affected

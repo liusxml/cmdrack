@@ -122,8 +122,11 @@ struct BrewMachOLinkageScannerTests {
         let report = try #require(scanner.scanBinary(at: execURL))
         #expect(report.systemDylibs.contains("/usr/lib/libSystem.B.dylib"))
         #expect(report.weakMissingDylibs.map(\.installName) == ["/opt/homebrew/opt/missing/lib/libweak.dylib"])
-        #expect(report.variableDylibs.map(\.installName) == ["@rpath/libmissing_runtime.dylib"])
-        #expect(report.brokenDylibs.map(\.installName) == ["/opt/homebrew/opt/gone/lib/libbroken.dylib"])
+        #expect(report.variableDylibs.isEmpty)
+        #expect(
+            report.brokenDylibs.map(\.installName)
+                == ["@rpath/libmissing_runtime.dylib", "/opt/homebrew/opt/gone/lib/libbroken.dylib"]
+        )
         #expect(report.isHealthy == false)
     }
 
@@ -203,5 +206,62 @@ struct BrewMachOLinkageScannerTests {
         #expect(report.brokenDylibs.isEmpty)
         #expect(report.variableDylibs.isEmpty)
         #expect(report.weakMissingDylibs.map(\.installName) == ["/opt/homebrew/opt/opt/lib/liblazy.dylib"])
+    }
+
+    @Test("Isolates rpath hints, handles weak @rpath & upward dylibs, rejects relative paths, checks cmdsize/magic")
+    func machOHardeningChecks() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("cmdrack-macho-harden-\(UUID().uuidString)", isDirectory: true)
+        let libDir = root.appendingPathComponent("lib", isDirectory: true)
+        try FileManager.default.createDirectory(at: libDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        try Data("stub".utf8).write(to: libDir.appendingPathComponent("libhinted.dylib"))
+
+        // Truncated non-Mach-O file skipped before mmap.
+        let tinyURL = root.appendingPathComponent("tiny")
+        try Data([0x01, 0x02, 0x03]).write(to: tinyURL)
+        #expect(BrewMachOLinkageScanner().scanBinary(at: tinyURL) == nil)
+
+        // Executable MUST ignore external executableRPathHints, classify weak missing @rpath as weakMissing,
+        // reject bare CWD-relative dylibs, and treat LC_LOAD_UPWARD_DYLIB as required (broken if missing).
+        var badDylibCmd = Data()
+        appendU32(0x0C, to: &badDylibCmd)
+        appendU32(16, to: &badDylibCmd)  // invalid: < 24 bytes for dylib_command
+        appendU32(8, to: &badDylibCmd)
+        appendU32(0, to: &badDylibCmd)
+
+        var badNameOffsetCmd = Data()
+        appendU32(0x0C, to: &badNameOffsetCmd)
+        appendU32(32, to: &badNameOffsetCmd)
+        appendU32(12, to: &badNameOffsetCmd)  // invalid: < 24
+        for _ in 0..<5 { appendU32(0, to: &badNameOffsetCmd) }
+
+        let execURL = root.appendingPathComponent("exec_harden")
+        try makeMachO64(
+            fileType: BrewMachOLinkageScanner.mhExecute,
+            commands: [
+                makeDylibCommand(cmd: 0x0C, path: "@rpath/libhinted.dylib"),
+                makeDylibCommand(cmd: 0x8000_0018, path: "@rpath/libweak_missing.dylib"),
+                makeDylibCommand(cmd: 0x0C, path: "libcwd_relative.dylib"),
+                makeDylibCommand(cmd: 0x8000_0023, path: "/opt/homebrew/opt/up/lib/libupward.dylib"),
+                makeRPathCommand("relative/rpath"),
+                badDylibCmd,
+                badNameOffsetCmd,
+            ]
+        ).write(to: execURL)
+
+        let report = try #require(
+            BrewMachOLinkageScanner().scanBinary(at: execURL, executableRPathHints: [libDir.path])
+        )
+        #expect(report.weakMissingDylibs.map(\.installName) == ["@rpath/libweak_missing.dylib"])
+        #expect(
+            report.brokenDylibs.map(\.installName)
+                == ["@rpath/libhinted.dylib", "libcwd_relative.dylib", "/opt/homebrew/opt/up/lib/libupward.dylib"]
+        )
+        let upward = try #require(report.brokenDylibs.first { $0.installName.hasSuffix("libupward.dylib") })
+        #expect(upward.command == .loadUpwardDylib)
+        #expect(report.brokenDylibs.first { $0.installName == "libcwd_relative.dylib" }?.resolvedPath == nil)
+        #expect(report.variableDylibs.isEmpty)
     }
 }

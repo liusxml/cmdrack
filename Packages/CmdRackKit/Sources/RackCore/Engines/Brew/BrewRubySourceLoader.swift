@@ -128,24 +128,27 @@ public struct BrewRubySourceLoader: Sendable {
         }
 
         let repoDirName = parts[1].hasPrefix("homebrew-") ? parts[1] : "homebrew-\(parts[1])"
-        let tapRoot = paths.homebrewPrefixURL
-            .appendingPathComponent("Library", isDirectory: true)
-            .appendingPathComponent("Taps", isDirectory: true)
-            .appendingPathComponent(parts[0], isDirectory: true)
-            .appendingPathComponent(repoDirName, isDirectory: true)
+        let tapRelative = "Library/Taps/\(parts[0])/\(repoDirName)"
+        guard Self.hasOnlyNonSymlinkComponents(from: paths.homebrewPrefixURL, relativePath: tapRelative) else {
+            return nil
+        }
+        let tapRoot = paths.homebrewPrefixURL.appendingPathComponent(tapRelative, isDirectory: true)
 
         let relPath = Self.relativeSourcePath(kind: kind, token: token, explicitPath: explicitPath)
         let rootDir = kind == .cask ? "Casks" : "Formula"
         let shortToken = Self.normalizedShortToken(token)
-        let candidates = [
-            tapRoot.appendingPathComponent(relPath, isDirectory: false),
-            tapRoot.appendingPathComponent("\(rootDir)/\(shortToken).rb", isDirectory: false),
-            tapRoot.appendingPathComponent("\(shortToken).rb", isDirectory: false),
+        let candidateRelPaths = [
+            relPath,
+            "\(rootDir)/\(shortToken).rb",
+            "\(shortToken).rb",
         ]
 
-        for candidate in candidates {
-            let status = UnsafeDarwinBridge.inspectPath(candidate.path)
-            if status.exists && !status.isSymlink {
+        for candidateRel in candidateRelPaths {
+            guard Self.isSafeRelativePath(candidateRel),
+                Self.hasOnlyNonSymlinkComponents(from: tapRoot, relativePath: candidateRel)
+            else { continue }
+            let candidate = tapRoot.appendingPathComponent(candidateRel, isDirectory: false)
+            if (try? candidate.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true {
                 return candidate
             }
         }
@@ -173,7 +176,7 @@ public struct BrewRubySourceLoader: Sendable {
             token: token,
             explicitPath: detail?.rubySourcePath
         )
-        let expectedDigest = normalizedExpectedSHA256(detail?.rubySourceSHA256)
+        let expectedDigest = try normalizedExpectedSHA256(detail?.rubySourceSHA256, token: token)
 
         if let localURL = localCheckoutURL(
             kind: kind,
@@ -181,11 +184,8 @@ public struct BrewRubySourceLoader: Sendable {
             tap: normalizedTap,
             explicitPath: detail?.rubySourcePath
         ) {
-            let data: Data
-            do {
-                data = try Data(contentsOf: localURL)
-            } catch {
-                throw .ioError(path: localURL.path, detail: error.localizedDescription)
+            guard let data = try BrewSecureFileReader.readDataNoFollow(at: localURL) else {
+                throw .ioError(path: localURL.path, detail: "Local Ruby source disappeared before read.")
             }
             return try buildVerifiedDocument(
                 packageID: canonicalID, token: token, kind: kind, tap: normalizedTap,
@@ -272,14 +272,17 @@ public struct BrewRubySourceLoader: Sendable {
         )
     }
 
-    private func normalizedExpectedSHA256(_ raw: String?) -> String? {
-        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
-            trimmed.count == 64,
+    private func normalizedExpectedSHA256(_ raw: String?, token: String) throws(RackError) -> String? {
+        guard let raw, !raw.isEmpty else {
+            return nil
+        }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard trimmed.count == 64,
             trimmed.unicodeScalars.allSatisfy({
                 ($0.value >= 0x30 && $0.value <= 0x39) || ($0.value >= 0x61 && $0.value <= 0x66)
             })
         else {
-            return nil
+            throw .pkgSignatureInvalid(detail: "Malformed ruby_source_sha256 digest for '\(token)'.")
         }
         return trimmed
     }
@@ -307,10 +310,27 @@ public struct BrewRubySourceLoader: Sendable {
         if kind == .formula && loweredToken.hasPrefix("lib") {
             return "lib"
         }
+        if kind == .cask && loweredToken.hasPrefix("font-") {
+            let afterPrefix = loweredToken.dropFirst("font-".count)
+            if let first = afterPrefix.first {
+                return "font/font-\(first)"
+            }
+        }
         if let first = loweredToken.first {
             return String(first)
         }
         return "_"
+    }
+
+    private static func hasOnlyNonSymlinkComponents(from root: URL, relativePath: String) -> Bool {
+        guard isSafeRelativePath(relativePath) else { return false }
+        var cursor = root
+        for segment in relativePath.split(separator: "/") {
+            cursor.appendPathComponent(String(segment))
+            let status = UnsafeDarwinBridge.inspectPath(cursor.path)
+            guard status.exists, !status.isSymlink else { return false }
+        }
+        return true
     }
 
     private static func validatedGitRef(_ raw: String?) -> String? {

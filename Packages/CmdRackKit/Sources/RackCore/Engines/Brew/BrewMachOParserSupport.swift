@@ -5,6 +5,7 @@ public enum MachOLoadCommandKind: String, Codable, Sendable, Equatable {
     case loadWeakDylib = "LC_LOAD_WEAK_DYLIB"
     case reexportDylib = "LC_REEXPORT_DYLIB"
     case lazyLoadDylib = "LC_LAZY_LOAD_DYLIB"
+    case loadUpwardDylib = "LC_LOAD_UPWARD_DYLIB"
 }
 
 public struct MachOLinkageFinding: Codable, Sendable, Equatable, Identifiable {
@@ -171,8 +172,7 @@ extension BrewMachOLinkageScanner {
         else { return nil }
 
         let commandsStart = sliceStart + 32
-        let commandsLimit = min(sliceEnd, commandsStart + Int(sizeofcmds))
-        guard commandsLimit >= commandsStart else { return nil }
+        let commandsLimit = commandsStart + Int(min(UInt64(sizeofcmds), UInt64(sliceEnd - commandsStart)))
 
         var offset = commandsStart
         var installID: String?
@@ -184,30 +184,37 @@ extension BrewMachOLinkageScanner {
                 let cmd = readU32(data, at: offset, littleEndian: littleEndian),
                 let cmdsize = readU32(data, at: offset + 4, littleEndian: littleEndian),
                 cmdsize >= 8,
-                offset + Int(cmdsize) <= commandsLimit
+                Int(cmdsize) <= commandsLimit - offset
             else { break }
 
             let cmdEnd = offset + Int(cmdsize)
             switch cmd {
             case lcIDDylib:
-                if let nameOffset = readU32(data, at: offset + 8, littleEndian: littleEndian) {
-                    installID = readCString(data, start: offset + Int(nameOffset), limit: cmdEnd)
-                }
+                guard cmdsize >= 24,
+                    let nameOffset = readU32(data, at: offset + 8, littleEndian: littleEndian),
+                    nameOffset >= 24, Int(nameOffset) < Int(cmdsize)
+                else { break }
+                installID = readCString(data, start: offset + Int(nameOffset), limit: cmdEnd)
             case lcRPath:
-                if let pathOffset = readU32(data, at: offset + 8, littleEndian: littleEndian),
-                    let path = readCString(data, start: offset + Int(pathOffset), limit: cmdEnd)
-                {
+                guard cmdsize >= 12,
+                    let pathOffset = readU32(data, at: offset + 8, littleEndian: littleEndian),
+                    pathOffset >= 12, Int(pathOffset) < Int(cmdsize)
+                else { break }
+                if let path = readCString(data, start: offset + Int(pathOffset), limit: cmdEnd), !path.isEmpty {
                     rpaths.append(path)
                 }
-            case lcLoadDylib, lcLoadWeakDylib, lcReexportDylib, lcLazyLoadDylib:
-                if let nameOffset = readU32(data, at: offset + 8, littleEndian: littleEndian),
-                    let name = readCString(data, start: offset + Int(nameOffset), limit: cmdEnd)
-                {
+            case lcLoadDylib, lcLoadWeakDylib, lcReexportDylib, lcLazyLoadDylib, lcLoadUpwardDylib:
+                guard cmdsize >= 24,
+                    let nameOffset = readU32(data, at: offset + 8, littleEndian: littleEndian),
+                    nameOffset >= 24, Int(nameOffset) < Int(cmdsize)
+                else { break }
+                if let name = readCString(data, start: offset + Int(nameOffset), limit: cmdEnd), !name.isEmpty {
                     let kind: MachOLoadCommandKind =
                         switch cmd {
                         case lcLoadWeakDylib: .loadWeakDylib
                         case lcReexportDylib: .reexportDylib
                         case lcLazyLoadDylib: .lazyLoadDylib
+                        case lcLoadUpwardDylib: .loadUpwardDylib
                         default: .loadDylib
                         }
                     dependencies.append(ParsedDependency(kind: kind, name: name))

@@ -63,6 +63,27 @@ extension BrewService {
         return try Self.decodeJSON(BrewOutdatedSummary.self, from: output.stdout, source: "brew outdated --json=v2")
     }
 
+    internal static let allowedVulnerabilitySeverities: Set<String> = ["low", "medium", "high", "critical"]
+
+    internal static func validatedVulnerabilitySeverity(
+        _ severity: String?,
+        command: String
+    ) throws(RackError) -> String? {
+        guard let raw = Self.nonEmptyTrimmed(severity) else {
+            return nil
+        }
+        let lowered = raw.lowercased()
+        guard allowedVulnerabilitySeverities.contains(lowered) else {
+            throw .commandFailed(
+                command: command,
+                exitCode: CLIExitCode.validationError.rawValue,
+                stderrSummary:
+                    "Invalid vulnerability severity '\(CredentialRedactor.sanitizeUntrustedText(raw, maxLength: 32))'. Expected one of: low, medium, high, critical."
+            )
+        }
+        return lowered
+    }
+
     /// Runs `brew vulns --json` (`acceptedExitCodes = [0, 1]`), stores the SWR `DiagnosticSnapshot`,
     /// and publishes `.diagnosticsUpdated(source: .brewVulns, ...)`.
     @discardableResult
@@ -71,12 +92,7 @@ extension BrewService {
         fixAvailableOnly: Bool = false
     ) async throws(RackError) -> BrewVulnsReport {
         var arguments = ["vulns", "--json"]
-        let normalizedSeverity: String? =
-            if let severity {
-                Self.nonEmptyTrimmed(severity)?.lowercased()
-            } else {
-                nil
-            }
+        let normalizedSeverity = try Self.validatedVulnerabilitySeverity(severity, command: "brew vulns --json")
         if let normalizedSeverity {
             arguments.append("--severity=\(normalizedSeverity)")
         }

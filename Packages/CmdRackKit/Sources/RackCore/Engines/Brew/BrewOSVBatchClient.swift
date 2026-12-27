@@ -251,6 +251,12 @@ public struct BrewOSVBatchClient: Sendable {
             for (item, result) in zip(pending, results) {
                 for vuln in result["vulns"] as? [[String: Any]] ?? [] {
                     guard let id = vuln["id"] as? String, !id.isEmpty else { continue }
+                    guard Self.isValidVulnID(id) else {
+                        throw .jsonDecodeFailed(
+                            source: "osv-querybatch",
+                            detail: "Invalid OSV vulnerability ID: \(CredentialRedactor.redact(id))."
+                        )
+                    }
                     let modified = (vuln["modified"] as? String) ?? ""
                     stubsBySlot[item.slot].append((id: id, modified: modified))
                 }
@@ -264,10 +270,26 @@ public struct BrewOSVBatchClient: Sendable {
         }
     }
 
+    static func isValidVulnID(_ id: String) -> Bool {
+        let trimmed = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed == id, id != ".",
+            !id.contains("/"), !id.contains("\\"), !id.contains(".."),
+            !id.contains("?"), !id.contains("#"), !id.contains("%"),
+            !id.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7F })
+        else {
+            return false
+        }
+        return true
+    }
+
     private func fetchVulnerabilityDetail(
         id: String, fallbackModified: String, proxyConfig: ProxyConfig?
     ) async throws(RackError) -> BrewOSVRecord {
-        let encodedID = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
+        guard Self.isValidVulnID(id) else {
+            throw .networkError(detail: "Invalid OSV vulnerability ID: \(CredentialRedactor.redact(id)).")
+        }
+        let pathAllowed = CharacterSet.urlPathAllowed.subtracting(CharacterSet(charactersIn: "/?#"))
+        let encodedID = id.addingPercentEncoding(withAllowedCharacters: pathAllowed) ?? id
         let url = try validatedURL("\(apiBaseURL)/vulns/\(encodedID)")
         let response = try await httpFetcher.fetch(
             url: url, method: "GET", headers: ["Accept": "application/json"],
@@ -306,12 +328,16 @@ public struct BrewOSVBatchClient: Sendable {
             return normalized.isEmpty ? nil : BrewUpstreamIdentity(ecosystem: "PyPI", packageName: normalized)
         case "github":
             guard parts.count >= 3 else { return nil }
+            let owner = parts[1].lowercased()
             let repo = stripGitSuffix(parts[2].lowercased())
-            return BrewUpstreamIdentity(ecosystem: "GitHub", packageName: "\(parts[1].lowercased())/\(repo)")
+            guard !owner.isEmpty, !repo.isEmpty else { return nil }
+            return BrewUpstreamIdentity(ecosystem: "GIT", packageName: "https://github.com/\(owner)/\(repo)")
         case "cargo":
             return BrewUpstreamIdentity(ecosystem: "crates.io", packageName: parts[1])
         case "npm":
-            return BrewUpstreamIdentity(ecosystem: "npm", packageName: parts.dropFirst().joined(separator: "/"))
+            let rawName = parts.dropFirst().joined(separator: "/")
+            let decoded = rawName.removingPercentEncoding ?? rawName
+            return decoded.isEmpty ? nil : BrewUpstreamIdentity(ecosystem: "npm", packageName: decoded)
         case "golang":
             return BrewUpstreamIdentity(ecosystem: "Go", packageName: parts.dropFirst().joined(separator: "/"))
         case "gem":
@@ -327,15 +353,24 @@ public struct BrewOSVBatchClient: Sendable {
         let components = url.pathComponents.filter { $0 != "/" }
         if host == "github.com" || host == "codeload.github.com" {
             guard components.count >= 2 else { return nil }
+            let owner = components[0].lowercased()
             let repo = stripGitSuffix(components[1].lowercased())
-            guard !repo.isEmpty else { return nil }
-            return BrewUpstreamIdentity(ecosystem: "GitHub", packageName: "\(components[0].lowercased())/\(repo)")
+            guard !owner.isEmpty, !repo.isEmpty else { return nil }
+            return BrewUpstreamIdentity(ecosystem: "GIT", packageName: "https://github.com/\(owner)/\(repo)")
         }
         if host == "files.pythonhosted.org" || host == "pypi.org" || host == "pypi.io" {
             guard let filename = components.last, !filename.isEmpty else { return nil }
+            if filename.lowercased().hasSuffix(".whl") {
+                let wheelStem = String(filename.dropLast(4))
+                let wheelParts = wheelStem.split(separator: "-", omittingEmptySubsequences: true)
+                if wheelParts.count >= 5 {
+                    let normalized = normalizePEP503Name(String(wheelParts[0]))
+                    return normalized.isEmpty ? nil : BrewUpstreamIdentity(ecosystem: "PyPI", packageName: normalized)
+                }
+            }
             let stem = stripArchiveSuffix(filename)
-            if let dashRange = stem.range(of: #"-\d"#, options: .regularExpression) {
-                let normalized = normalizePEP503Name(String(stem[..<dashRange.lowerBound]))
+            if let dashIndex = stem.lastIndex(of: "-") {
+                let normalized = normalizePEP503Name(String(stem[..<dashIndex]))
                 return normalized.isEmpty ? nil : BrewUpstreamIdentity(ecosystem: "PyPI", packageName: normalized)
             }
         }
@@ -347,7 +382,8 @@ public struct BrewOSVBatchClient: Sendable {
     }
 
     private static func stripArchiveSuffix(_ filename: String) -> String {
-        for suffix in [".tar.gz", ".tar.xz", ".tar.bz2", ".tgz", ".zip", ".whl"] where filename.hasSuffix(suffix) {
+        let lower = filename.lowercased()
+        for suffix in [".tar.gz", ".tar.xz", ".tar.bz2", ".tgz", ".zip", ".whl"] where lower.hasSuffix(suffix) {
             return String(filename.dropLast(suffix.count))
         }
         return filename

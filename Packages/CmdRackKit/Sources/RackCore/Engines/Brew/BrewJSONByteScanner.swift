@@ -32,6 +32,7 @@ enum BrewJSONByteScanner {
         struct ProtectedHeader: Decodable {
             let alg: String?
             let b64: Bool?
+            let crit: [String]?
         }
         guard
             let signatures = try? JSONSerialization.jsonObject(
@@ -46,10 +47,13 @@ enum BrewJSONByteScanner {
             let protectedHeader = try? JSONDecoder().decode(ProtectedHeader.self, from: protectedData),
             protectedHeader.alg == "PS512",
             protectedHeader.b64 == false,
+            protectedHeader.crit == ["b64"],
             let signatureBytes = base64URLDecode(signatureB64),
             !signatureBytes.isEmpty
         else {
-            throw .pkgSignatureInvalid(detail: "Missing or invalid homebrew-1 PS512 (b64:false) JWS signature.")
+            throw .pkgSignatureInvalid(
+                detail: "Missing or invalid homebrew-1 PS512 (b64:false, crit:['b64']) JWS signature."
+            )
         }
 
         var signingInput = Data(capacity: protectedB64.utf8.count + 1 + payloadBytes.count)

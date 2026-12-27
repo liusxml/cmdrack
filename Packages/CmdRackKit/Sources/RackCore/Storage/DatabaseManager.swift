@@ -54,34 +54,7 @@ public final class DatabaseManager: Sendable {
 
         if readonly {
             let statePool = try Self.openExistingReadOnlyPool(at: paths.stateDBURL, label: "CmdRack.StateDB.RO")
-            let catalogPool: DatabasePool?
-            do {
-                let openedCatalog = try Self.openExistingReadOnlyPool(
-                    at: paths.catalogDBURL,
-                    label: "CmdRack.CatalogDB.RO"
-                )
-                if let openedCatalog {
-                    let userVersion = try openedCatalog.read { db in
-                        try Int32.fetchOne(db, sql: "PRAGMA user_version") ?? 0
-                    }
-                    if userVersion == Self.currentCatalogSchemaVersion {
-                        catalogPool = openedCatalog
-                    } else {
-                        try? openedCatalog.close()
-                        catalogPool = nil
-                    }
-                } else {
-                    catalogPool = nil
-                }
-            } catch let rackError as RackError {
-                try? statePool?.close()
-                throw rackError
-            } catch {
-                try? statePool?.close()
-                throw .databaseError(
-                    detail: "Failed to verify read-only catalog.db schema: \(error.localizedDescription)"
-                )
-            }
+            let catalogPool = Self.openExistingReadOnlyCatalogPoolGracefully(at: paths.catalogDBURL)
             self.pools = Mutex(PoolBox(statePool: statePool, catalogPool: catalogPool))
             return
         }
@@ -123,7 +96,8 @@ public final class DatabaseManager: Sendable {
         }
     }
 
-    /// Runs `PRAGMA wal_checkpoint(TRUNCATE)` outside any transaction on both open read-write pools.
+    /// Runs `PRAGMA wal_checkpoint(TRUNCATE)` outside any transaction on both open read-write pools,
+    /// failing when SQLite reports `busy != 0`.
     internal func checkpointWALTruncate() throws(RackError) {
         guard !isReadOnly else {
             throw .databaseError(detail: "Cannot checkpoint WAL on a read-only database manager.")
@@ -132,16 +106,33 @@ public final class DatabaseManager: Sendable {
         do {
             if let statePool = current.statePool {
                 try statePool.writeWithoutTransaction { db in
-                    try db.execute(sql: "PRAGMA wal_checkpoint(TRUNCATE)")
+                    try Self.runWALCheckpointAndVerifyNotBusy(in: db, label: "state.db")
                 }
             }
             if let catalogPool = current.catalogPool {
                 try catalogPool.writeWithoutTransaction { db in
-                    try db.execute(sql: "PRAGMA wal_checkpoint(TRUNCATE)")
+                    try Self.runWALCheckpointAndVerifyNotBusy(in: db, label: "catalog.db")
                 }
             }
+        } catch let rackError as RackError {
+            throw rackError
         } catch {
             throw .databaseError(detail: "Failed to truncate WAL checkpoint: \(error.localizedDescription)")
+        }
+    }
+
+    private static func runWALCheckpointAndVerifyNotBusy(in db: Database, label: String) throws {
+        guard let row = try Row.fetchOne(db, sql: "PRAGMA wal_checkpoint(TRUNCATE)") else {
+            return
+        }
+        let busy: Int = row[0]
+        if busy != 0 {
+            let logFrames: Int = row[1]
+            let checkpointed: Int = row[2]
+            throw RackError.databaseError(
+                detail:
+                    "WAL checkpoint busy for \(label) (busy=\(busy), log=\(logFrames), checkpointed=\(checkpointed))."
+            )
         }
     }
 
@@ -249,6 +240,34 @@ public final class DatabaseManager: Sendable {
             }
         }
         return config
+    }
+
+    private static func openExistingReadOnlyCatalogPoolGracefully(at url: URL) -> DatabasePool? {
+        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+        let config = makeConfiguration(readonly: true, label: "CmdRack.CatalogDB.RO")
+        guard let openedCatalog = try? DatabasePool(path: url.path, configuration: config) else {
+            return nil
+        }
+        do {
+            let journalMode = try openedCatalog.read { db in
+                try String.fetchOne(db, sql: "PRAGMA journal_mode") ?? ""
+            }
+            guard journalMode.lowercased() == "wal" else {
+                try? openedCatalog.close()
+                return nil
+            }
+            let userVersion = try openedCatalog.read { db in
+                try Int32.fetchOne(db, sql: "PRAGMA user_version") ?? 0
+            }
+            guard userVersion == currentCatalogSchemaVersion else {
+                try? openedCatalog.close()
+                return nil
+            }
+            return openedCatalog
+        } catch {
+            try? openedCatalog.close()
+            return nil
+        }
     }
 
     private static func openExistingReadOnlyPool(

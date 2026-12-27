@@ -232,7 +232,9 @@ public struct BrewReceiptScanner: Sendable {
             let ts = receipt?.time ?? 0
             let name = dir.lastPathComponent
             if let current = best {
-                if ts > current.time || (ts == current.time && name > current.versionName) {
+                if ts > current.time
+                    || (ts == current.time && Self.isNewerVersionName(name, than: current.versionName))
+                {
                     best = (name, ts, receipt)
                 }
             } else {
@@ -280,12 +282,12 @@ public struct BrewReceiptScanner: Sendable {
                 let installedVersion = Self.nonEmpty(receipt?.source?.version)
                     ?? Self.nonEmpty(latestMeta?.version)
                     ?? latestMeta?.dirVersion
-                    ?? versionDirs.map(\.lastPathComponent).sorted().last
+                    ?? versionDirs.map(\.lastPathComponent).max(by: { Self.isNewerVersionName($1, than: $0) })
             else { continue }
 
             let tap = BrewPackageID.normalizeTap(receipt?.source?.tap ?? latestMeta?.tap, for: .cask)
             let id = BrewPackageID.canonical(kind: .cask, token: token, tap: tap)
-            let appDir = Self.resolveAppDir(configAppDir: config?.defaultConfig?.appdir, paths: paths)
+            let appDir = Self.resolveAppDir(config: config, paths: paths)
             let appPaths = Self.extractAppPaths(
                 receiptArtifacts: receipt?.uninstallArtifacts,
                 metadataApps: latestMeta?.appNames ?? [],
@@ -351,8 +353,13 @@ public struct BrewReceiptScanner: Sendable {
                 let rawTS = tsDir.lastPathComponent
                 guard let numeric = Double(rawTS) else { continue }
                 if let existing = latest {
-                    if numeric > existing.timestamp || (numeric == existing.timestamp && rawTS > existing.rawTS) {
-                        latest = (numeric, rawTS, versionDir.lastPathComponent, tsDir)
+                    let versionName = versionDir.lastPathComponent
+                    if numeric > existing.timestamp
+                        || (numeric == existing.timestamp && rawTS > existing.rawTS)
+                        || (numeric == existing.timestamp && rawTS == existing.rawTS
+                            && Self.isNewerVersionName(versionName, than: existing.dirVersion))
+                    {
+                        latest = (numeric, rawTS, versionName, tsDir)
                     }
                 } else {
                     latest = (numeric, rawTS, versionDir.lastPathComponent, tsDir)

@@ -20,6 +20,7 @@ public struct BrewMachOLinkageScanner: Sendable {
     internal static let lcRPath: UInt32 = 0x8000_001C
     internal static let lcReexportDylib: UInt32 = 0x8000_001F
     internal static let lcLazyLoadDylib: UInt32 = 0x20
+    internal static let lcLoadUpwardDylib: UInt32 = 0x8000_0023
 
     private let sharedCacheChecker: @Sendable (String) -> Bool
     private let fileExistsChecker: @Sendable (String) -> Bool
@@ -40,7 +41,8 @@ public struct BrewMachOLinkageScanner: Sendable {
         parsedList.reserveCapacity(candidateFiles.count)
 
         for fileURL in candidateFiles {
-            guard let data = try? Data(contentsOf: fileURL, options: .mappedIfSafe),
+            guard Self.hasMachOMagicPrefix(at: fileURL),
+                let data = try? Data(contentsOf: fileURL, options: .mappedIfSafe),
                 let parsed = Self.parsePreferredSlice(from: data)
             else {
                 continue
@@ -94,7 +96,8 @@ public struct BrewMachOLinkageScanner: Sendable {
         at binaryURL: URL,
         executableRPathHints: [String] = []
     ) -> MachOBinaryLinkageReport? {
-        guard let data = try? Data(contentsOf: binaryURL, options: .mappedIfSafe),
+        guard Self.hasMachOMagicPrefix(at: binaryURL),
+            let data = try? Data(contentsOf: binaryURL, options: .mappedIfSafe),
             let parsed = Self.parsePreferredSlice(from: data)
         else {
             return nil
@@ -113,7 +116,7 @@ public struct BrewMachOLinkageScanner: Sendable {
         let expandedRPaths =
             parsed.rpaths.compactMap {
                 Self.expandPathTokens($0, loaderURL: binaryURL, isExecutable: isExecutable)
-            } + executableRPathHints
+            } + (isExecutable ? [] : executableRPathHints)
 
         var linked: [String] = []
         var systemLibs: [String] = []
@@ -140,13 +143,32 @@ public struct BrewMachOLinkageScanner: Sendable {
 
             if dep.name.hasPrefix("@rpath/") {
                 let suffix = String(dep.name.dropFirst("@rpath/".count))
-                let matched = expandedRPaths.compactMap { rpath -> String? in
-                    let candidate = URL(fileURLWithPath: rpath).appendingPathComponent(suffix).standardizedFileURL.path
-                    return isAvailable(candidate) ? candidate : nil
-                }.first
+                let matched =
+                    suffix.isEmpty
+                    ? nil
+                    : expandedRPaths.compactMap { rpath -> String? in
+                        let candidate = URL(fileURLWithPath: rpath).appendingPathComponent(suffix).standardizedFileURL
+                            .path
+                        return isAvailable(candidate) ? candidate : nil
+                    }.first
                 if let matched {
                     if Self.isSystemPath(matched) || sharedCacheChecker(matched) {
                         systemLibs.append(matched)
+                    }
+                } else if isExecutable {
+                    let finding = MachOLinkageFinding(
+                        binaryPath: binaryURL.path,
+                        installName: dep.name,
+                        resolvedPath: nil,
+                        command: dep.kind,
+                        reason: isWeak
+                            ? "Optional weak/lazy @rpath dylib is not present in executable rpaths."
+                            : "Unresolved @rpath dependency in executable."
+                    )
+                    if isWeak {
+                        weakMissing.append(finding)
+                    } else {
+                        broken.append(finding)
                     }
                 } else {
                     variable.append(
@@ -158,6 +180,22 @@ public struct BrewMachOLinkageScanner: Sendable {
                             reason: "Unresolved @rpath dependency (depends on runtime executable rpath)."
                         )
                     )
+                }
+                continue
+            }
+
+            if !dep.name.hasPrefix("@"), !dep.name.hasPrefix("/") {
+                let finding = MachOLinkageFinding(
+                    binaryPath: binaryURL.path,
+                    installName: dep.name,
+                    resolvedPath: nil,
+                    command: dep.kind,
+                    reason: "Relative dylib path cannot be resolved safely without a loader token."
+                )
+                if isWeak {
+                    weakMissing.append(finding)
+                } else {
+                    broken.append(finding)
                 }
                 continue
             }
@@ -248,7 +286,19 @@ public struct BrewMachOLinkageScanner: Sendable {
         if raw.hasPrefix("@") {
             return nil
         }
+        guard raw.hasPrefix("/") else {
+            return nil
+        }
         return URL(fileURLWithPath: raw).standardizedFileURL.path
+    }
+
+    private static func hasMachOMagicPrefix(at fileURL: URL) -> Bool {
+        guard let prefix = BrewSecureFileReader.readPrefixNoFollow(at: fileURL, byteCount: 4), prefix.count == 4,
+            let magicBE = readU32(prefix, at: 0, littleEndian: false),
+            let magicLE = readU32(prefix, at: 0, littleEndian: true)
+        else { return false }
+        return magicBE == fatMagic || magicBE == fatMagic64 || magicLE == fatMagic || magicLE == fatMagic64
+            || magicLE == mhMagic64 || magicBE == mhMagic64
     }
 
     private static func collectRegularFiles(under rootURL: URL) -> [URL] {

@@ -128,7 +128,7 @@ struct MCPServerCommand: AsyncParsableCommand {
         }
         defer { try? isolatedStdout.close() }
 
-        let (paths, environment) = ReadOnlyRuntimeContext.sanitizedEnvironment(
+        let (paths, _) = ReadOnlyRuntimeContext.sanitizedEnvironment(
             for: ProcessInfo.processInfo.environment
         )
         let poolManager = ReadOnlyPoolManager(paths: paths)
@@ -150,7 +150,7 @@ struct MCPServerCommand: AsyncParsableCommand {
             capabilities: Server.Capabilities(tools: Server.Capabilities.Tools(listChanged: false))
         )
         await Self.registerTools(
-            on: server, paths: paths, environment: environment, poolManager: poolManager
+            on: server, paths: paths, poolManager: poolManager
         )
 
         let transport = StdioTransport(input: .standardInput, output: isolatedStdout)
@@ -178,7 +178,6 @@ struct MCPServerCommand: AsyncParsableCommand {
     private static func registerTools(
         on server: Server,
         paths: AppPaths,
-        environment: [String: String],
         poolManager: ReadOnlyPoolManager
     ) async {
         let toolsByName = Dictionary(uniqueKeysWithValues: toolDefinitions.map { ($0.name, $0) })
@@ -231,14 +230,24 @@ struct MCPServerCommand: AsyncParsableCommand {
                     let targets = try MCPArgumentDecoders.requiredStringArray(arguments, key: "targets")
                     let version = try MCPArgumentDecoders.optionalString(arguments, key: "version")
                     let projectPath = try MCPArgumentDecoders.optionalString(arguments, key: "project_path")
-                    let context = try ReadOnlyRuntimeContext(
-                        processRole: .mcp, correlationID: correlationID, environment: environment
-                    )
-                    defer { context.close() }
-                    let (_, envelope) = try ReadOnlyOperations.createActionPlan(
-                        context: context, actionRaw: action, targets: targets,
-                        version: version, projectPath: projectPath, source: .mcp
-                    )
+                    let result = try poolManager.withStores {
+                        (catalogStore, _, catalogReady, _) throws(RackError) in
+                        Result {
+                            try ReadOnlyOperations.createActionPlan(
+                                catalogStore: catalogStore,
+                                planStore: PlanStore(paths: paths),
+                                runtimeGuardrail: RuntimeGuardrail(catalogStore: catalogStore),
+                                catalogReady: catalogReady,
+                                correlationID: correlationID,
+                                actionRaw: action,
+                                targets: targets,
+                                version: version,
+                                projectPath: projectPath,
+                                source: .mcp
+                            )
+                        }
+                    }
+                    let (_, envelope) = try result.get()
                     return envelope
                 }
             }

@@ -296,4 +296,114 @@ struct BrewNativeInventoryTests {
         #expect(result.inventory.count == 150)
         #expect(elapsedMS < boundMS, "150-package scan took \(elapsedMS) ms (bound=\(boundMS) ms, tsan=\(tsan))")
     }
+
+    @Test("Resolves appdir precedence, target/lastPathComponent, version tie-breaks, and comparator edge cases")
+    func receiptAppDirTargetAndComparatorEdgeCases() throws {
+        let (root, paths) = try makeIsolatedPaths(prefix: "edges")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fm = FileManager.default
+
+        // Formula equal-timestamp tie-break chooses 1.10.0 over 1.9.0 and 1.2.3_10 over 1.2.3_2.
+        for (token, versions) in [("numver", ["1.9.0", "1.10.0"]), ("revver", ["1.2.3_2", "1.2.3_10"])] {
+            for ver in versions {
+                let dir = paths.homebrewCellarURL.appendingPathComponent("\(token)/\(ver)", isDirectory: true)
+                try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+                try Data(
+                    #"{"time":1700000000,"installed_on_request":true,"source":{"tap":"homebrew/core"}}"#.utf8
+                ).write(to: dir.appendingPathComponent("INSTALL_RECEIPT.json"))
+            }
+        }
+
+        // Cask config.json precedence (explicit > env > default) + target + nested lastPathComponent.
+        let caskMeta = paths.homebrewCaskroomURL.appendingPathComponent("target-app/.metadata", isDirectory: true)
+        let tsDir = caskMeta.appendingPathComponent("1.0.0/20261201000000.000/Casks", isDirectory: true)
+        try fm.createDirectory(at: tsDir, withIntermediateDirectories: true)
+        let explicitApps = root.appendingPathComponent("ExplicitApps", isDirectory: true)
+        try Data(
+            """
+            {"explicit":{"appdir":"\(explicitApps.path)"},"env":{"appdir":"/EnvApps"},"default":{"appdir":"/DefaultApps"}}
+            """.utf8
+        ).write(to: caskMeta.appendingPathComponent("config.json"))
+        try Data(
+            """
+            {"version":"1.0.0","tap":"homebrew/cask","artifacts":[{"app":["Source.app",{"target":"Renamed.app"}]},{"app":["Nested/Inner.app"]}]}
+            """.utf8
+        ).write(to: tsDir.appendingPathComponent("target-app.json"))
+
+        // Cask without metadata falls back to BrewVersionComparator max directory version.
+        for ver in ["1.9.0", "1.10.0"] {
+            try fm.createDirectory(
+                at: paths.homebrewCaskroomURL.appendingPathComponent("bare-cask/\(ver)", isDirectory: true),
+                withIntermediateDirectories: true
+            )
+        }
+
+        let envOnlyCfg = try JSONDecoder().decode(
+            CaskMetadataConfigDTO.self,
+            from: Data(#"{"env":{"appdir":"/EnvApps"},"default":{"appdir":"/DefaultApps"}}"#.utf8)
+        )
+        #expect(BrewReceiptScanner.resolveAppDir(config: envOnlyCfg, paths: paths).path == "/EnvApps")
+        let defaultOnlyCfg = try JSONDecoder().decode(
+            CaskMetadataConfigDTO.self,
+            from: Data(#"{"default":{"appdir":"/DefaultApps"}}"#.utf8)
+        )
+        #expect(BrewReceiptScanner.resolveAppDir(config: defaultOnlyCfg, paths: paths).path == "/DefaultApps")
+
+        let result = BrewReceiptScanner(paths: paths).scan()
+        #expect(result.inventory.first { $0.token == "numver" }?.installedVersion == "1.10.0")
+        #expect(result.inventory.first { $0.token == "revver" }?.installedVersion == "1.2.3_10")
+        #expect(result.inventory.first { $0.token == "bare-cask" }?.installedVersion == "1.10.0")
+        #expect(
+            result.inventory.first { $0.token == "target-app" }?.appPaths
+                == [
+                    explicitApps.appendingPathComponent("Renamed.app").path,
+                    explicitApps.appendingPathComponent("Inner.app").path,
+                ]
+        )
+
+        // P2-4: trailing-zero continue, digit overflow preserving tokens, and comma-tagged auto_updates && greedy.
+        #expect(BrewVersionComparator.compareBaseVersions("1.0", "1.0.0.1") == .orderedAscending)
+        #expect(BrewVersionComparator.compareBaseVersions("1.0.0.0", "1.0") == .orderedSame)
+        #expect(BrewVersionComparator.compareBaseVersions("1.0", "1.0.0-alpha1") == .orderedDescending)
+        #expect(
+            BrewVersionComparator.compareBaseVersions(
+                "1.99999999999999999999999999.2",
+                "1.99999999999999999999999999.3"
+            ) == .orderedAscending
+        )
+        #expect(
+            BrewVersionComparator.compareBaseVersions(
+                "1.99999999999999999999999999.9",
+                "2.99999999999999999999999999.1"
+            ) == .orderedAscending
+        )
+        #expect(
+            BrewVersionComparator.isOutdated(
+                installedVersion: "1.2.3,4500", catalogVersion: "1.2.3,4567",
+                autoUpdates: true, greedy: true, appPaths: ["/Apps/App.app"],
+                appVersionReader: { _ in "1.2.3" }
+            ) == false
+        )
+        #expect(
+            BrewVersionComparator.isOutdated(
+                installedVersion: "1.2.3,4500", catalogVersion: "1.2.4,1",
+                autoUpdates: true, greedy: true, appPaths: ["/Apps/App.app"],
+                appVersionReader: { _ in "1.2.3" }
+            ) == true
+        )
+        #expect(
+            BrewVersionComparator.isOutdated(
+                installedVersion: "1.2.3,4500", catalogVersion: "1.2.3,4567", catalogRevision: 1,
+                autoUpdates: true, greedy: true, appPaths: ["/Apps/App.app"],
+                appVersionReader: { _ in "1.2.3" }
+            ) == true
+        )
+        #expect(
+            BrewVersionComparator.isOutdated(
+                installedVersion: "1.2.3,4500", catalogVersion: "1.2.3,4567",
+                autoUpdates: true, greedy: true, appPaths: ["/Apps/App.app"],
+                appVersionReader: { _ in "1.2.3,4500" }
+            ) == true
+        )
+    }
 }

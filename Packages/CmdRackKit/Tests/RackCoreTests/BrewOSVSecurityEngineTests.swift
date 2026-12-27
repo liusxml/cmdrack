@@ -123,7 +123,7 @@ struct BrewOSVSecurityEngineTests {
             "aliases": ["CVE-2026-1001"],
             "affected": [
                 [
-                    "package": ["ecosystem": "GitHub", "name": "acme/libfoo"],
+                    "package": ["ecosystem": "GIT", "name": "https://github.com/acme/libfoo"],
                     "ranges": [["type": "SEMVER", "events": [["introduced": "1.0.0"], ["fixed": "2.0.0"]]]],
                 ]
             ],
@@ -134,7 +134,7 @@ struct BrewOSVSecurityEngineTests {
             "summary": "New upstream issue",
             "affected": [
                 [
-                    "package": ["ecosystem": "GitHub", "name": "acme/libfoo"],
+                    "package": ["ecosystem": "GIT", "name": "https://github.com/acme/libfoo"],
                     "ranges": [["type": "SEMVER", "events": [["introduced": "1.0.0"], ["last_affected": "1.9.0"]]]],
                     "ecosystem_specific": ["severity": "MEDIUM"],
                 ]
@@ -276,9 +276,15 @@ struct BrewOSVSecurityEngineTests {
             urlsJSON: try jsonString(["stable": ["https://metacpan.org/pod/Foo"]])
         )
         #expect(extracted.contains(BrewUpstreamIdentity(ecosystem: "PyPI", packageName: "my-pkg-name")))
-        #expect(extracted.contains(BrewUpstreamIdentity(ecosystem: "GitHub", packageName: "exampleorg/demo_repo")))
+        #expect(
+            extracted.contains(
+                BrewUpstreamIdentity(ecosystem: "GIT", packageName: "https://github.com/exampleorg/demo_repo")
+            )
+        )
         #expect(extracted.contains(BrewUpstreamIdentity(ecosystem: "crates.io", packageName: "ripgrep")))
+        #expect(extracted.contains(BrewUpstreamIdentity(ecosystem: "npm", packageName: "@scope/pkg")))
         #expect(extracted.contains(BrewUpstreamIdentity(ecosystem: "RubyGems", packageName: "rails")))
+        #expect(!extracted.contains(where: { $0.ecosystem.caseInsensitiveCompare("GitHub") == .orderedSame }))
         #expect(!extracted.contains(where: { $0.ecosystem.caseInsensitiveCompare("CPAN") == .orderedSame }))
         #expect(!extracted.contains(where: { $0.packageName.contains("ignored") }))
 
@@ -421,7 +427,7 @@ struct BrewOSVSecurityEngineTests {
             cellarFormulaURL: nil, installedVersion: "1.0.0",
             urlsJSON: try jsonString(["stable": "https://codeload.github.com/Org/Repo/tar.gz/v1.0.0"])
         )
-        #expect(single == [BrewUpstreamIdentity(ecosystem: "GitHub", packageName: "org/repo")])
+        #expect(single == [BrewUpstreamIdentity(ecosystem: "GIT", packageName: "https://github.com/org/repo")])
 
         let emptyClient = BrewOSVBatchClient(
             httpFetcher: OSVStubHTTPFetcher { _ throws(RackError) -> HTTPResponse in
@@ -434,5 +440,266 @@ struct BrewOSVSecurityEngineTests {
         await #expect(throws: RackError.self) {
             try await emptyClient.queryBatch(identities: single)
         }
+    }
+
+    @Test(
+        "P0-7/P1-1/P1-2/P3: revision pkg_version, GIT repo matching, base version, empty events, ID split & validation")
+    func osvHardeningRegressions() async throws {
+        let (root, paths, store) = try makeOSVTestEnv()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        // P0-7: revision > 0 requires "<version>_<revision>" exact match for patch suppression.
+        let patchesJSON = try String(
+            decoding: JSONSerialization.data(withJSONObject: [
+                [
+                    "resolves": [
+                        ["type": "security", "id": "CVE-2026-3001"], ["type": "security", "id": "CVE-2026-UP"],
+                    ]
+                ]
+            ]),
+            as: UTF8.self
+        )
+        #expect(
+            BrewOSVSecurityEngine.extractSecurityPatchedIDs(
+                patchesJSON: patchesJSON, installedVersion: "1.2.3", catalogVersion: "1.2.3", catalogRevision: 1
+            ).isEmpty
+        )
+        #expect(
+            BrewOSVSecurityEngine.extractSecurityPatchedIDs(
+                patchesJSON: patchesJSON, installedVersion: "1.2.3_1", catalogVersion: "1.2.3", catalogRevision: 1
+            ) == ["CVE-2026-3001", "CVE-2026-UP"]
+        )
+        #expect(
+            BrewOSVSecurityEngine.extractSecurityPatchedIDs(
+                patchesJSON: patchesJSON, installedVersion: "1.2.3", catalogVersion: "1.2.3", catalogRevision: 0
+            ) == ["CVE-2026-3001", "CVE-2026-UP"]
+        )
+
+        let unrevCat = BrewCatalogRecord(kind: .formula, token: "gamma", version: "1.2.3", revision: 1)
+        let revCat = BrewCatalogRecord(kind: .formula, token: "delta", version: "1.2.3", revision: 1)
+        try store.brewCatalog.upsert(unrevCat)
+        try store.brewCatalog.upsert(revCat)
+        try store.brewCatalog.upsertDetails([
+            BrewCatalogDetailRecord(
+                id: unrevCat.id,
+                urlsJSON: try jsonString(["stable": ["https://github.com/Acme/Gamma/archive/v1.2.3.tar.gz"]]),
+                patchesResolvesJSON: patchesJSON
+            ),
+            BrewCatalogDetailRecord(id: revCat.id, patchesResolvesJSON: patchesJSON),
+        ])
+        try store.installedGraph.replaceInventory([
+            InstalledInventoryRecord(kind: .formula, token: "gamma", tap: "homebrew/core", installedVersion: "1.2.3"),
+            InstalledInventoryRecord(kind: .formula, token: "delta", tap: "homebrew/core", installedVersion: "1.2.3_1"),
+        ])
+
+        // P1-2: `upstream` deduplicates Layer 2 against Layer 1 but does NOT trigger patch suppression.
+        try store.brewAdvisories.replaceAll([
+            BrewAdvisoryRecord(
+                formulaName: "gamma", vulnID: "BREW-gamma-1",
+                payloadJSON: try jsonString([
+                    "id": "BREW-gamma-1",
+                    "upstream": ["CVE-2026-UP"],
+                    "affected": [
+                        [
+                            "package": ["ecosystem": "Homebrew", "name": "gamma"],
+                            "ranges": [["type": "ECOSYSTEM", "events": [["introduced": "0"], ["fixed": "2.0.0"]]]],
+                        ]
+                    ],
+                ])
+            ),
+            BrewAdvisoryRecord(
+                formulaName: "delta", vulnID: "BREW-delta-up",
+                payloadJSON: try jsonString([
+                    "id": "BREW-delta-up",
+                    "upstream": ["CVE-2026-UP"],
+                    "affected": [
+                        [
+                            "package": ["ecosystem": "Homebrew", "name": "delta"],
+                            "ranges": [["type": "ECOSYSTEM", "events": [["introduced": "0"], ["fixed": "2.0.0"]]]],
+                        ]
+                    ],
+                ])
+            ),
+            BrewAdvisoryRecord(
+                formulaName: "delta", vulnID: "BREW-delta-alias",
+                payloadJSON: try jsonString([
+                    "id": "BREW-delta-alias",
+                    "aliases": ["CVE-2026-3001"],
+                    "affected": [
+                        [
+                            "package": ["ecosystem": "Homebrew", "name": "delta"],
+                            "ranges": [["type": "ECOSYSTEM", "events": [["introduced": "0"], ["fixed": "2.0.0"]]]],
+                        ]
+                    ],
+                ])
+            ),
+        ])
+
+        // P1-1 + P1-2: Layer 2 emits GIT URL, dedups via upstream, and compares base version (1.2.3, not 1.2.3_1).
+        let fetcher = OSVStubHTTPFetcher { req throws(RackError) -> HTTPResponse in
+            if req.url.hasSuffix("/querybatch") {
+                let obj = try? JSONSerialization.jsonObject(with: req.body ?? Data()) as? [String: Any]
+                let queries = (obj?["queries"] as? [[String: Any]]) ?? []
+                let pkg = queries.first?["package"] as? [String: Any]
+                #expect(pkg?["ecosystem"] as? String == "GIT")
+                #expect(pkg?["name"] as? String == "https://github.com/acme/gamma")
+                return try jsonResponse([
+                    "results": [
+                        [
+                            "vulns": [
+                                ["id": "OSV-DUP-UP", "modified": "2026-12-01T00:00:00Z"],
+                                ["id": "OSV-BASE-VER", "modified": "2026-12-01T00:00:00Z"],
+                            ]
+                        ]
+                    ]
+                ])
+            }
+            if req.url.hasSuffix("/vulns/OSV-DUP-UP") {
+                return try jsonResponse([
+                    "id": "OSV-DUP-UP", "modified": "2026-12-01T00:00:00Z", "aliases": ["CVE-2026-UP"],
+                    "affected": [
+                        [
+                            "ranges": [
+                                [
+                                    "type": "SEMVER", "repo": "https://github.com/Acme/Gamma.git",
+                                    "events": [["introduced": "0"], ["fixed": "9.0.0"]],
+                                ]
+                            ]
+                        ]
+                    ],
+                ])
+            }
+            if req.url.hasSuffix("/vulns/OSV-BASE-VER") {
+                return try jsonResponse([
+                    "id": "OSV-BASE-VER", "modified": "2026-12-01T00:00:00Z",
+                    "affected": [
+                        [
+                            "ranges": [
+                                [
+                                    "type": "SEMVER", "repo": "https://github.com/acme/gamma/",
+                                    "events": [["introduced": "0"], ["last_affected": "1.2.3"]],
+                                ]
+                            ]
+                        ]
+                    ],
+                ])
+            }
+            throw .networkError(detail: "Unexpected URL \(req.url)")
+        }
+        let engine = BrewOSVSecurityEngine(
+            paths: paths, catalogStore: store,
+            osvClient: BrewOSVBatchClient(httpFetcher: fetcher, osvCacheRepo: store.osvCache)
+        )
+        let report = try await engine.scanInstalledFormulae()
+        let statusByID = Dictionary(uniqueKeysWithValues: report.findings.map { ($0.vulnID, $0.status) })
+        #expect(statusByID["BREW-gamma-1"] == .affected)
+        #expect(statusByID["BREW-delta-up"] == .affected)
+        #expect(statusByID["BREW-delta-alias"] == .patched)
+        #expect(statusByID["OSV-DUP-UP"] == nil)
+        #expect(statusByID["OSV-BASE-VER"] == .affected)
+
+        // Verify Layer 2 strips `_1` revision when evaluating last_affected: "1.2.3".
+        let lastAffectedObj: [String: Any] = [
+            "affected": [
+                [
+                    "ranges": [
+                        [
+                            "type": "SEMVER", "repo": "https://github.com/acme/gamma.git",
+                            "events": [["introduced": "0"], ["last_affected": "1.2.3"]],
+                        ]
+                    ]
+                ]
+            ]
+        ]
+        #expect(
+            BrewAdvisoryMatcher.evaluateOSVObject(
+                lastAffectedObj, ecosystem: "GIT", packageName: "https://github.com/acme/gamma",
+                installedVersion: BrewVersionComparator.parse("1.2.3_1").base
+            ).verdict == .affected
+        )
+        #expect(
+            BrewAdvisoryMatcher.evaluateOSVObject(
+                lastAffectedObj, ecosystem: "GIT", packageName: "https://github.com/other/repo",
+                installedVersion: "1.2.3"
+            ).verdict == .uncomparable
+        )
+
+        // P1-2: sawGitOnly + non-matching comparable range returns .unverifiedCommitRange; empty events -> .uncomparable.
+        let mixedGitObj: [String: Any] = [
+            "affected": [
+                [
+                    "ranges": [
+                        ["type": "GIT", "repo": "https://github.com/acme/gamma", "events": [["introduced": "abc"]]],
+                        ["type": "SEMVER", "events": [["introduced": "2.0.0"], ["fixed": "3.0.0"]]],
+                    ]
+                ]
+            ]
+        ]
+        #expect(
+            BrewAdvisoryMatcher.evaluateOSVObject(
+                mixedGitObj, ecosystem: "GIT", packageName: "https://github.com/acme/gamma",
+                installedVersion: "1.0.0"
+            ).verdict == .unverifiedCommitRange
+        )
+        let emptyEventsObj: [String: Any] = [
+            "affected": [
+                ["package": ["ecosystem": "PyPI", "name": "demo"], "ranges": [["type": "ECOSYSTEM", "events": []]]]
+            ]
+        ]
+        #expect(
+            BrewAdvisoryMatcher.evaluateOSVObject(
+                emptyEventsObj, ecosystem: "PyPI", packageName: "demo", installedVersion: "1.0.0"
+            ).verdict == .uncomparable
+        )
+        let openIntroObj: [String: Any] = [
+            "affected": [
+                [
+                    "package": ["ecosystem": "PyPI", "name": "demo"],
+                    "ranges": [["type": "ECOSYSTEM", "events": [["introduced": "0"]]]],
+                ]
+            ]
+        ]
+        #expect(
+            BrewAdvisoryMatcher.evaluateOSVObject(
+                openIntroObj, ecosystem: "PyPI", packageName: "demo", installedVersion: "1.0.0"
+            ).verdict == .affected
+        )
+
+        // P3: strict vuln ID validation, PyPI lastIndex(of: "-") + wheel parsing, and npm %40 decoding.
+        for badID in ["", ".", "..", "a/b", "a\\b", "../secret", "GHSA?x=1", "GHSA#frag", "GHSA%2F1", " GHSA-1"] {
+            #expect(!BrewOSVBatchClient.isValidVulnID(badID))
+        }
+        #expect(BrewOSVBatchClient.isValidVulnID("GHSA-1234-abcd-5678"))
+        #expect(BrewOSVBatchClient.isValidVulnID("ALSA-2026.1"))
+
+        let traversalClient = BrewOSVBatchClient(
+            httpFetcher: OSVStubHTTPFetcher { _ throws(RackError) -> HTTPResponse in
+                try jsonResponse(["results": [["vulns": [["id": "../admin", "modified": "2026-12-01T00:00:00Z"]]]]])
+            },
+            osvCacheRepo: store.osvCache
+        )
+        await #expect(throws: RackError.self) {
+            _ = try await traversalClient.queryBatch(
+                identities: [BrewUpstreamIdentity(ecosystem: "PyPI", packageName: "demo")]
+            )
+        }
+
+        let pypiEdge = BrewOSVBatchClient.extractIdentities(
+            cellarFormulaURL: nil, installedVersion: "1.0.0",
+            urlsJSON: try jsonString([
+                "stable": [
+                    "https://files.pythonhosted.org/packages/a/py-2fa-1.0.0.tar.gz",
+                    "https://files.pythonhosted.org/packages/b/foo-3d-2.1.0.tar.gz",
+                    "https://files.pythonhosted.org/packages/c/Flask_Cors-4.0.0-py3-none-any.whl",
+                ]
+            ])
+        )
+        #expect(
+            pypiEdge == [
+                BrewUpstreamIdentity(ecosystem: "PyPI", packageName: "py-2fa"),
+                BrewUpstreamIdentity(ecosystem: "PyPI", packageName: "foo-3d"),
+                BrewUpstreamIdentity(ecosystem: "PyPI", packageName: "flask-cors"),
+            ]
+        )
     }
 }

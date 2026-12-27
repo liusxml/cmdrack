@@ -11,6 +11,37 @@ public struct InstalledGraphRepo: Sendable {
     }
 
     public func replaceInventory(_ records: [InstalledInventoryRecord], kind: PackageKind? = nil) throws(RackError) {
+        let encodedAppPaths = try Self.validateAndEncodeInventory(records, kind: kind)
+        try databaseManager.writeCatalog { db in
+            try Self.writeInventory(records, encodedAppPaths: encodedAppPaths, kind: kind, in: db)
+        }
+    }
+
+    /// Atomically replaces installed inventory and dependency edges in a single SQLite transaction.
+    public func replaceInventoryAndEdges(
+        _ records: [InstalledInventoryRecord],
+        edges: [InstalledDepEdge],
+        kind: PackageKind? = nil
+    ) throws(RackError) {
+        let encodedAppPaths = try Self.validateAndEncodeInventory(records, kind: kind)
+        try databaseManager.writeCatalog { db in
+            try Self.writeInventory(records, encodedAppPaths: encodedAppPaths, kind: kind, in: db)
+            if let kind {
+                try db.execute(
+                    sql: "DELETE FROM installed_deps_edges WHERE parent_id LIKE ?",
+                    arguments: ["\(kind.rawValue):%"]
+                )
+            } else {
+                try db.execute(sql: "DELETE FROM installed_deps_edges")
+            }
+            try Self.writeEdges(edges, in: db)
+        }
+    }
+
+    private static func validateAndEncodeInventory(
+        _ records: [InstalledInventoryRecord],
+        kind: PackageKind?
+    ) throws(RackError) -> [String] {
         if let kind {
             for record in records where record.kind != kind {
                 throw .databaseError(
@@ -20,36 +51,40 @@ public struct InstalledGraphRepo: Sendable {
             }
         }
         let encoder = JSONEncoder()
-        let encodedAppPaths: [String]
         do {
-            encodedAppPaths = try records.map { String(decoding: try encoder.encode($0.appPaths), as: UTF8.self) }
+            return try records.map { String(decoding: try encoder.encode($0.appPaths), as: UTF8.self) }
         } catch {
             throw .jsonDecodeFailed(source: "installed_inventory.app_paths_json", detail: error.localizedDescription)
         }
+    }
 
-        try databaseManager.writeCatalog { db in
-            if let kind {
-                try db.execute(sql: "DELETE FROM installed_inventory WHERE kind = ?", arguments: [kind.rawValue])
-            } else {
-                try db.execute(sql: "DELETE FROM installed_inventory")
-            }
-            let stmt = try db.makeStatement(
-                sql: """
-                    INSERT OR REPLACE INTO installed_inventory (
-                        id, kind, token, tap, installed_version, outdated,
-                        pinned, pinned_version, installed_on_request,
-                        has_service, keg_only, auto_updates, app_paths_json, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """
-            )
-            for (record, json) in zip(records, encodedAppPaths) {
-                try stmt.execute(arguments: [
-                    record.id, record.kind.rawValue, record.token, record.tap, record.installedVersion,
-                    record.outdated ? 1 : 0, record.pinned ? 1 : 0, record.pinnedVersion,
-                    record.installedOnRequest.map { $0 ? 1 : 0 }, record.hasService ? 1 : 0,
-                    record.kegOnly ? 1 : 0, record.autoUpdates ? 1 : 0, json, record.updatedAt.timeIntervalSince1970,
-                ])
-            }
+    private static func writeInventory(
+        _ records: [InstalledInventoryRecord],
+        encodedAppPaths: [String],
+        kind: PackageKind?,
+        in db: Database
+    ) throws {
+        if let kind {
+            try db.execute(sql: "DELETE FROM installed_inventory WHERE kind = ?", arguments: [kind.rawValue])
+        } else {
+            try db.execute(sql: "DELETE FROM installed_inventory")
+        }
+        let stmt = try db.makeStatement(
+            sql: """
+                INSERT OR REPLACE INTO installed_inventory (
+                    id, kind, token, tap, installed_version, outdated,
+                    pinned, pinned_version, installed_on_request,
+                    has_service, keg_only, auto_updates, app_paths_json, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """
+        )
+        for (record, json) in zip(records, encodedAppPaths) {
+            try stmt.execute(arguments: [
+                record.id, record.kind.rawValue, record.token, record.tap, record.installedVersion,
+                record.outdated ? 1 : 0, record.pinned ? 1 : 0, record.pinnedVersion,
+                record.installedOnRequest.map { $0 ? 1 : 0 }, record.hasService ? 1 : 0,
+                record.kegOnly ? 1 : 0, record.autoUpdates ? 1 : 0, json, record.updatedAt.timeIntervalSince1970,
+            ])
         }
     }
 
@@ -179,18 +214,22 @@ public struct InstalledGraphRepo: Sendable {
             } else {
                 try db.execute(sql: "DELETE FROM installed_deps_edges")
             }
-            let stmt = try db.makeStatement(
-                sql: """
-                    INSERT OR REPLACE INTO installed_deps_edges (
-                        parent_id, dep_token, dep_kind, declared_directly
-                    ) VALUES (?, ?, ?, ?)
-                    """
-            )
-            for edge in edges {
-                try stmt.execute(arguments: [
-                    edge.parentID, edge.depToken, edge.depKind.rawValue, edge.declaredDirectly ? 1 : 0,
-                ])
-            }
+            try Self.writeEdges(edges, in: db)
+        }
+    }
+
+    private static func writeEdges(_ edges: [InstalledDepEdge], in db: Database) throws {
+        let stmt = try db.makeStatement(
+            sql: """
+                INSERT OR REPLACE INTO installed_deps_edges (
+                    parent_id, dep_token, dep_kind, declared_directly
+                ) VALUES (?, ?, ?, ?)
+                """
+        )
+        for edge in edges {
+            try stmt.execute(arguments: [
+                edge.parentID, edge.depToken, edge.depKind.rawValue, edge.declaredDirectly ? 1 : 0,
+            ])
         }
     }
 
@@ -222,15 +261,58 @@ public struct InstalledGraphRepo: Sendable {
         } ?? []
     }
 
-    public func reverseDependents(of depToken: String, depKind: PackageKind = .formula) throws(RackError) -> [String] {
-        let normalized = depToken.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    public func reverseDependents(
+        of depToken: String,
+        depKind: PackageKind = .formula,
+        tap: String? = nil
+    ) throws(RackError) -> [String] {
+        let trimmed = depToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalized = trimmed.lowercased()
+        let resolvedTap: String?
+        let shortToken: String
+        if let slashIndex = normalized.lastIndex(of: "/"), slashIndex > normalized.startIndex {
+            resolvedTap = String(normalized[..<slashIndex])
+            shortToken = String(normalized[normalized.index(after: slashIndex)...])
+        } else {
+            resolvedTap = tap.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+            shortToken = normalized
+        }
+
         return try databaseManager.readCatalog { db in
-            try String.fetchAll(
+            if let resolvedTap, !resolvedTap.isEmpty {
+                let qualified = "\(resolvedTap)/\(shortToken)"
+                if resolvedTap == "homebrew/core" || resolvedTap == "homebrew/cask" {
+                    return try String.fetchAll(
+                        db,
+                        sql: """
+                            SELECT e.parent_id FROM installed_deps_edges e
+                            WHERE e.dep_kind = ?
+                            AND (lower(e.dep_token) = ? OR lower(e.dep_token) = ?)
+                            AND EXISTS (SELECT 1 FROM installed_inventory i WHERE i.id = e.parent_id)
+                            ORDER BY e.parent_id ASC
+                            """,
+                        arguments: [depKind.rawValue, qualified, shortToken]
+                    )
+                }
+                return try String.fetchAll(
+                    db,
+                    sql: """
+                        SELECT e.parent_id FROM installed_deps_edges e
+                        WHERE e.dep_kind = ?
+                        AND lower(e.dep_token) = ?
+                        AND EXISTS (SELECT 1 FROM installed_inventory i WHERE i.id = e.parent_id)
+                        ORDER BY e.parent_id ASC
+                        """,
+                    arguments: [depKind.rawValue, qualified]
+                )
+            }
+            return try String.fetchAll(
                 db,
                 sql: """
-                    SELECT parent_id FROM installed_deps_edges
-                    WHERE dep_kind = ? AND lower(dep_token) = ?
-                    ORDER BY parent_id ASC
+                    SELECT e.parent_id FROM installed_deps_edges e
+                    WHERE e.dep_kind = ? AND lower(e.dep_token) = ?
+                    AND EXISTS (SELECT 1 FROM installed_inventory i WHERE i.id = e.parent_id)
+                    ORDER BY e.parent_id ASC
                     """,
                 arguments: [depKind.rawValue, normalized]
             )

@@ -153,11 +153,7 @@ public struct BrewLaunchdServiceManager: Sendable {
         try ensureNotSymlink(paths.authoritativeBrewUserConfigDirURL)
         try ensureNotSymlink(paths.brewServicesEnvDirURL)
         let status = try ensureNotSymlinkReturningStatus(url)
-        guard status.exists else { return [] }
-        let data: Data
-        do { data = try Data(contentsOf: url) } catch {
-            throw .ioError(path: url.path, detail: error.localizedDescription)
-        }
+        guard status.exists, let data = try BrewSecureFileReader.readDataNoFollow(at: url) else { return [] }
         guard let text = String(data: data, encoding: .utf8) else {
             throw .ioError(path: url.path, detail: "Service .env file is not valid UTF-8.")
         }
@@ -213,60 +209,6 @@ public struct BrewLaunchdServiceManager: Sendable {
         )
     }
 
-    // MARK: - Parsing Helpers
-
-    public static func parseRawEnvLines(_ content: String) -> [BrewServiceEnvEntry] {
-        content.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).compactMap { rawLine in
-            let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
-            guard !trimmed.isEmpty, !trimmed.hasPrefix("#") else { return nil }
-            let parts = rawLine.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
-            guard parts.count == 2 else { return nil }
-            let key = String(parts[0]).trimmingCharacters(in: .whitespaces)
-            return key.isEmpty ? nil : BrewServiceEnvEntry(key: key, value: String(parts[1]))
-        }
-    }
-
-    static func parseLaunchctlPrintOutput(_ output: String) -> ProbeOutcome {
-        var pid: Int?
-        var exitCode: Int?
-        var stateValue: String?
-        for rawLine in output.split(whereSeparator: \.isNewline) {
-            let line = rawLine.trimmingCharacters(in: .whitespaces)
-            if line.hasPrefix("state = ") {
-                stateValue = String(line.dropFirst(8)).lowercased()
-            } else if line.hasPrefix("pid = ") {
-                pid = Int(line.dropFirst(6).trimmingCharacters(in: .whitespaces))
-            } else if line.hasPrefix("last exit code = ") {
-                exitCode = Int(line.dropFirst(17).trimmingCharacters(in: .whitespaces))
-            }
-        }
-        if stateValue == "running" || pid != nil { return (.running, pid, exitCode) }
-        if let stateValue, !stateValue.isEmpty {
-            return ((exitCode ?? 0) != 0 ? .error : .stopped, nil, exitCode)
-        }
-        return (.unknown, nil, exitCode)
-    }
-
-    static func parseLaunchctlListOutput(_ output: String) -> [String: ProbeOutcome] {
-        var result: [String: ProbeOutcome] = [:]
-        for rawLine in output.split(whereSeparator: \.isNewline) {
-            let cols = rawLine.split(separator: "\t", omittingEmptySubsequences: false)
-            guard cols.count >= 3 else { continue }
-            let pidStr = cols[0].trimmingCharacters(in: .whitespaces)
-            let codeStr = cols[1].trimmingCharacters(in: .whitespaces)
-            let label = cols[2].trimmingCharacters(in: .whitespaces)
-            guard !label.isEmpty, label != "Label" else { continue }
-            if let pid = Int(pidStr), pid > 0 {
-                result[label] = (.running, pid, Int(codeStr))
-            } else if let code = Int(codeStr), code != 0 {
-                result[label] = (.error, nil, code)
-            } else {
-                result[label] = (.stopped, nil, Int(codeStr))
-            }
-        }
-        return result
-    }
-
     // MARK: - Private Internals
 
     typealias ProbeOutcome = (status: BrewLaunchdServiceStatus, pid: Int?, exitCode: Int?)
@@ -301,9 +243,10 @@ public struct BrewLaunchdServiceManager: Sendable {
             let label = fileURL.deletingPathExtension().lastPathComponent
             guard let match = Self.classifyPlist(label: label, formulaByCustom: formulaByCustom) else { continue }
             let envURL = paths.brewServicesEnvDirURL.appendingPathComponent("\(match.formula).env", isDirectory: false)
+            let envSt = UnsafeDarwinBridge.inspectPath(envURL.path)
             let record = BrewLaunchdServiceRecord(
                 formula: match.formula, label: label, plistURL: fileURL, plistKind: match.kind,
-                hasCustomEnv: UnsafeDarwinBridge.inspectPath(envURL.path).exists, envFileURL: envURL
+                hasCustomEnv: envSt.exists && !envSt.isSymlink, envFileURL: envURL
             )
             if let existing = byFormula[match.formula], Self.kindRank(existing.plistKind) >= Self.kindRank(match.kind) {
                 continue
@@ -317,31 +260,43 @@ public struct BrewLaunchdServiceManager: Sendable {
         into byFormula: inout [String: BrewLaunchdServiceRecord]
     ) {
         let fm = FileManager.default
-        guard UnsafeDarwinBridge.inspectPath(paths.homebrewCellarURL.path).exists,
+        let cellarStatus = UnsafeDarwinBridge.inspectPath(paths.homebrewCellarURL.path)
+        guard cellarStatus.exists, !cellarStatus.isSymlink,
             let formulae = try? fm.contentsOfDirectory(
                 at: paths.homebrewCellarURL, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])
         else { return }
         for formulaDir in formulae where byFormula[formulaDir.lastPathComponent] == nil {
+            let fStatus = UnsafeDarwinBridge.inspectPath(formulaDir.path)
+            guard fStatus.exists, !fStatus.isSymlink else { continue }
             let formula = formulaDir.lastPathComponent
             guard
                 let versions = try? fm.contentsOfDirectory(
                     at: formulaDir, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])
             else { continue }
+            var lookup = formulaByCustom
+            if let declared = customByFormula[formula] { lookup[declared] = formula }
             for verDir in versions where !verDir.lastPathComponent.hasSuffix(".upgrading") {
-                guard
+                let vStatus = UnsafeDarwinBridge.inspectPath(verDir.path)
+                guard vStatus.exists, !vStatus.isSymlink,
                     let entries = try? fm.contentsOfDirectory(
                         at: verDir, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])
                 else { continue }
-                var lookup = formulaByCustom
-                if let declared = customByFormula[formula] { lookup[declared] = formula }
                 for fileURL in entries where fileURL.pathExtension == "plist" {
+                    let st = UnsafeDarwinBridge.inspectPath(fileURL.path)
+                    guard st.exists, !st.isSymlink else { continue }
                     let stem = fileURL.deletingPathExtension().lastPathComponent
                     guard let match = Self.classifyPlist(label: stem, formulaByCustom: lookup) else { continue }
+                    if let existing = byFormula[match.formula],
+                        Self.kindRank(existing.plistKind) >= Self.kindRank(match.kind)
+                    {
+                        continue
+                    }
                     let envURL = paths.brewServicesEnvDirURL.appendingPathComponent(
                         "\(match.formula).env", isDirectory: false)
+                    let envSt = UnsafeDarwinBridge.inspectPath(envURL.path)
                     byFormula[match.formula] = BrewLaunchdServiceRecord(
                         formula: match.formula, label: stem, plistURL: fileURL, plistKind: match.kind,
-                        hasCustomEnv: UnsafeDarwinBridge.inspectPath(envURL.path).exists, envFileURL: envURL
+                        hasCustomEnv: envSt.exists && !envSt.isSymlink, envFileURL: envURL
                     )
                 }
             }
@@ -378,14 +333,6 @@ public struct BrewLaunchdServiceManager: Sendable {
         )
     }
 
-    private static func extractCustomPlistName(from json: String) -> String? {
-        guard let obj = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],
-            let raw = obj["plist_name"] as? String
-        else { return nil }
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? nil : trimmed
-    }
-
     private func ensureNotSymlink(_ url: URL) throws(RackError) {
         _ = try ensureNotSymlinkReturningStatus(url)
     }
@@ -412,8 +359,9 @@ public struct BrewLaunchdServiceManager: Sendable {
 
     private static func validateEnvEntry(_ entry: BrewServiceEnvEntry) throws(RackError) {
         let badChars: [Character] = ["\n", "\r", "\0"]
-        guard !entry.key.isEmpty, !entry.key.contains("="),
-            !entry.key.contains(where: badChars.contains), !entry.value.contains(where: badChars.contains)
+        guard !entry.key.isEmpty, !entry.key.hasPrefix("#"), !entry.key.contains("="),
+            !entry.key.contains(where: \.isWhitespace), !entry.key.contains(where: badChars.contains),
+            !entry.value.contains(where: badChars.contains)
         else { throw .invalidEnvVarName(name: entry.key) }
     }
 }
