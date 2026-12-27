@@ -253,6 +253,36 @@ struct MainShellView: View {
                 .accessibilityIdentifier("cmdrack.brew.maintenance")
 
                 Button {
+                    brewStore.isServicesSheetPresented = true
+                } label: {
+                    Label(
+                        String(
+                            localized: "brew.action.services",
+                            defaultValue: "Services…",
+                            table: "BrewOps"
+                        ),
+                        systemImage: "gearshape.2"
+                    )
+                }
+                .accessibilityIdentifier("cmdrack.brew.services")
+
+                Button {
+                    brewStore.isTapTrustSheetPresented = true
+                } label: {
+                    Label(
+                        String(
+                            localized: "brew.action.taps_trust",
+                            defaultValue: "Taps & Trust…",
+                            table: "BrewOps"
+                        ),
+                        systemImage: "checkmark.shield"
+                    )
+                }
+                .accessibilityIdentifier("cmdrack.brew.tapsTrust")
+
+                Divider()
+
+                Button {
                     brewStore.loadBrewEnvSettings()
                     brewStore.isEnvSettingsPresented = true
                 } label: {

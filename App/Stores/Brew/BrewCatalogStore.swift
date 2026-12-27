@@ -67,6 +67,7 @@ struct BrewRowSnapshot: Identifiable, Sendable, Equatable {
     let kind: PackageKind
     let runtimeOwner: String?
     let hasPkgArtifact: Bool
+    let hasService: Bool
     let pinned: Bool
     let sanitizedDescription: String
     let displayVersion: String
@@ -83,6 +84,7 @@ struct BrewRowSnapshot: Identifiable, Sendable, Equatable {
         self.kind = item.record.kind
         self.runtimeOwner = item.record.runtimeOwner
         self.hasPkgArtifact = item.record.hasPkgArtifact
+        self.hasService = item.hasService || item.record.hasService
         self.pinned = item.pinned
         self.sanitizedDescription = sanitizedDescription
         if let installedVersion = item.installedVersion {
@@ -229,6 +231,8 @@ final class BrewStore {
     // MARK: - Non-Proxy brew.env Settings Sheet State
 
     var isEnvSettingsPresented = false
+    var isServicesSheetPresented = false
+    var isTapTrustSheetPresented = false
     var envSettings = BrewEnvironmentSettings()
     var cleanupDaysText = "14"
     var autoUpdateSecsText = "86400"

@@ -26,7 +26,7 @@ extension ReadOnlyOperations {
                 throw CLIValidationFailure(
                     code: "invalid_arguments",
                     message: "Unsupported inventory scope '\(scopeRaw)'.",
-                    recovery: "Use one of: all, brew, vfox, aliases."
+                    recovery: "Use one of: all, brew, vfox, aliases, services, taps."
                 )
             }
             scope = parsed
@@ -156,6 +156,49 @@ extension ReadOnlyOperations {
             }
         }
 
+        if scope == .services {
+            let mgr = BrewLaunchdServiceManager(
+                paths: paths, commandRunner: StructuredPipeRunner(processRole: .cli, paths: paths)
+            )
+            for svc in mgr.discoverServices() {
+                combined.append(
+                    InventoryCandidate(
+                        item: InventoryItemPayload(
+                            engine: "brew", kind: svc.plistKind.rawValue, name: svc.formula, version: nil,
+                            installedVersions: nil, outdated: nil, tap: nil, scope: svc.label,
+                            targetPath: CLIOutputWriter.sanitizeAndRedact(
+                                svc.plistURL.path, maxLength: maxUntrustedDescLength
+                            ),
+                            caskToken: nil, enabled: svc.hasCustomEnv
+                        ),
+                        fullTargetPath: svc.plistURL.path
+                    )
+                )
+            }
+        }
+
+        if scope == .taps {
+            let taps = (try? BrewTapAndTrustManager(paths: paths).scanInstalledTaps()) ?? []
+            for tap in taps {
+                let kind = tap.isOfficial ? "official_tap" : (tap.isPartiallyTrusted ? "partially_trusted_tap" : "tap")
+                let trustLabel = tap.isTrusted ? "trusted" : (tap.isPartiallyTrusted ? "partial" : "untrusted")
+                let remote = tap.remoteURL.map {
+                    CLIOutputWriter.sanitizeAndRedact($0, maxLength: maxUntrustedDescLength)
+                }
+                combined.append(
+                    InventoryCandidate(
+                        item: InventoryItemPayload(
+                            engine: "brew", kind: kind, name: tap.name, version: nil,
+                            installedVersions: tap.trustedItems.isEmpty ? nil : tap.trustedItems,
+                            outdated: nil, tap: tap.tapReference, scope: trustLabel,
+                            targetPath: remote, caskToken: nil, enabled: tap.isTrusted
+                        ),
+                        fullTargetPath: tap.remoteURL
+                    )
+                )
+            }
+        }
+
         let filtered: [InventoryItemPayload]
         if let loweredFilter {
             filtered = combined.compactMap { candidate in
@@ -197,7 +240,7 @@ extension ReadOnlyOperations {
             degraded = !catalogReady || !stateReady
         case .brew:
             degraded = !catalogReady
-        case .vfox:
+        case .vfox, .services, .taps:
             degraded = false
         case .aliases:
             degraded = !stateReady
@@ -313,7 +356,7 @@ struct InventoryCommand: AsyncParsableCommand {
         abstract: "List installed Homebrew packages, vfox SDKs, and quick-launch aliases."
     )
 
-    @Option(name: .long, help: "Inventory scope (all|brew|vfox|aliases).")
+    @Option(name: .long, help: "Inventory scope (all|brew|vfox|aliases|services|taps).")
     var scope: String = "all"
 
     @Option(name: .long, help: "Optional substring filter.")

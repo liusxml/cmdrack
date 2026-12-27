@@ -2604,6 +2604,63 @@ struct MCPProtocolTests {
         #expect(p95(inventorySamples) < limitMS)
     }
 
+    @Test("inventory --scope services|taps works offline via CLI and MCP with openWorldHint == false")
+    func inventoryServicesAndTapsCLIAndMCP() throws {
+        let root = try CLITestHarness.makeIsolatedRoot(prefix: "mcp-services-taps")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let paths = AppPaths.isolated(root: root)
+
+        let agentsDir = paths.homeDirectoryURL.appendingPathComponent("Library/LaunchAgents", isDirectory: true)
+        try FileManager.default.createDirectory(at: agentsDir, withIntermediateDirectories: true)
+        try Data("<plist/>".utf8).write(to: agentsDir.appendingPathComponent("sh.brew.redis.plist"))
+
+        let tapDir = paths.homebrewPrefixURL.appendingPathComponent(
+            "Library/Taps/bob/homebrew-utils/.git", isDirectory: true)
+        try FileManager.default.createDirectory(at: tapDir, withIntermediateDirectories: true)
+        try Data("[remote \"origin\"]\n  url = https://github.com/bob/homebrew-utils.git\n".utf8)
+            .write(to: tapDir.appendingPathComponent("config"))
+        try FileManager.default.createDirectory(
+            at: paths.authoritativeBrewUserConfigDirURL, withIntermediateDirectories: true)
+        try Data(#"{"trustedformulae":["bob/utils/helper"]}"#.utf8).write(to: paths.brewTrustJSONURL)
+
+        let svcCLI = try CLITestHarness.runCLI(arguments: ["inventory", "--scope", "services", "--json"], root: root)
+        #expect(svcCLI.exitCode == 0)
+        let svcJSON = try CLITestHarness.parseJSONObject(svcCLI.stdout)
+        #expect(svcJSON["ok"] as? Bool == true)
+        let svcItems = try #require((svcJSON["data"] as? [String: Any])?["items"] as? [[String: Any]])
+        #expect(svcItems.count == 1)
+        #expect(svcItems[0]["name"] as? String == "redis")
+        #expect(svcItems[0]["kind"] as? String == "modern")
+
+        let tapCLI = try CLITestHarness.runCLI(arguments: ["inventory", "--scope", "taps", "--json"], root: root)
+        #expect(tapCLI.exitCode == 0)
+        let tapJSON = try CLITestHarness.parseJSONObject(tapCLI.stdout)
+        let tapItems = try #require((tapJSON["data"] as? [String: Any])?["items"] as? [[String: Any]])
+        #expect(tapItems.count == 1)
+        #expect(tapItems[0]["name"] as? String == "bob/utils")
+        #expect(tapItems[0]["kind"] as? String == "partially_trusted_tap")
+        #expect(tapItems[0]["scope"] as? String == "partial")
+
+        let session = try MCPStdioSession(root: root)
+        _ = try session.initializeHandshake()
+        let (_, mcpSvcResp) = try session.sendRequest(
+            id: 30, method: "tools/call",
+            params: ["name": "rack_inventory", "arguments": ["scope": "services"]]
+        )
+        let mcpSvc = try extractToolEnvelope(from: mcpSvcResp, expectError: false)
+        let mcpSvcItems = try #require((mcpSvc["data"] as? [String: Any])?["items"] as? [[String: Any]])
+        #expect(mcpSvcItems.first?["name"] as? String == "redis")
+
+        let (_, mcpTapResp) = try session.sendRequest(
+            id: 31, method: "tools/call",
+            params: ["name": "rack_inventory", "arguments": ["scope": "taps"]]
+        )
+        let mcpTap = try extractToolEnvelope(from: mcpTapResp, expectError: false)
+        let mcpTapItems = try #require((mcpTap["data"] as? [String: Any])?["items"] as? [[String: Any]])
+        #expect(mcpTapItems.first?["name"] as? String == "bob/utils")
+        _ = try session.closeAndWait()
+    }
+
     private func durationMS(_ duration: Duration) -> Double {
         Double(duration.components.seconds) * 1_000.0
             + Double(duration.components.attoseconds) / 1_000_000_000_000_000.0

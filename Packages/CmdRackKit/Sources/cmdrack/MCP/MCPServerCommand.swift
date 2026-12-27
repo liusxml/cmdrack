@@ -63,7 +63,7 @@ struct MCPServerCommand: AsyncParsableCommand {
                 "type": "object",
                 "properties": [
                     "scope": [
-                        "type": "string", "enum": ["all", "brew", "vfox", "aliases"],
+                        "type": "string", "enum": ["all", "brew", "vfox", "aliases", "services", "taps"],
                         "description": "Inventory scope (default all).",
                     ],
                     "filter": ["type": "string", "description": "Optional substring filter."],

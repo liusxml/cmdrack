@@ -145,6 +145,20 @@ struct BrewCenterView: View {
                 isAppWriteTaskActive: appState.hasActiveWriteTask
             )
         }
+        .sheet(isPresented: $store.isServicesSheetPresented) {
+            BrewServicesSheet(
+                appState: appState,
+                isAppWriteTaskActive: appState.hasActiveWriteTask,
+                onDismiss: { store.isServicesSheetPresented = false }
+            )
+        }
+        .sheet(isPresented: $store.isTapTrustSheetPresented) {
+            BrewTapTrustSheet(
+                appState: appState,
+                isAppWriteTaskActive: appState.hasActiveWriteTask,
+                onDismiss: { store.isTapTrustSheetPresented = false }
+            )
+        }
     }
 
     // MARK: - Results List / Empty / Loading States

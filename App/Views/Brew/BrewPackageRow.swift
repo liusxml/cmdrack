@@ -43,6 +43,14 @@ struct BrewPackageRow: View {
                         RackStatusBadge("vfox", tone: .warning, systemImage: "wrench.and.screwdriver")
                     }
 
+                    if snapshot.hasService {
+                        RackStatusBadge(
+                            String(localized: "brew.badge.service", defaultValue: "Service", table: "BrewOps"),
+                            tone: .accent,
+                            systemImage: "gearshape.2"
+                        )
+                    }
+
                     if snapshot.hasPkgArtifact {
                         Image(systemName: "lock.fill")
                             .font(.caption2)

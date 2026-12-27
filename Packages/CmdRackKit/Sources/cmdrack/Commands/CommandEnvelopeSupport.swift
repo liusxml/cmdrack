@@ -264,6 +264,8 @@ enum InventoryScope: String, Codable, Sendable, Equatable {
     case brew
     case vfox
     case aliases
+    case services
+    case taps
 }
 
 struct InventoryItemPayload: Codable, Sendable, Equatable {
