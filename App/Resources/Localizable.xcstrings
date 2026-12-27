@@ -1,6 +1,94 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "brew.self_upgrade.copy": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copy Command"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "复制命令"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "複製指令"
+          }
+        }
+      }
+    },
+    "brew.self_upgrade.copy_and_quit": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copy Command & Quit"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "复制命令并退出"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "複製指令並退出"
+          }
+        }
+      }
+    },
+    "brew.self_upgrade.message": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "In-place upgrade of CmdRack is blocked to avoid terminating the running app. Quit CmdRack and run:\n%@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已阻止就地升级 CmdRack 以避免终止当前运行的应用。请退出 CmdRack 后在终端执行：\n%@"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已阻止原地升級 CmdRack 以避免終止目前執行的應用程式。請退出 CmdRack 後在終端機執行：\n%@"
+          }
+        }
+      }
+    },
+    "brew.self_upgrade.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quit CmdRack to Upgrade"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "退出 CmdRack 后升级"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "退出 CmdRack 後升級"
+          }
+        }
+      }
+    },
     "common.back": {
       "localizations": {
         "en": {
@@ -3328,25 +3416,46 @@
         }
       }
     },
-    "plan.review.error.vfox_uninstall_unsupported": {
-      "extractionState": "manual",
+    "plan.review.error.vfox_plugin_not_installed": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "vfox uninstall via ActionPlan is not yet supported."
+            "value": "vfox plugin '%@' is not installed."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "暂不支持通过操作计划卸载 vfox 运行时。"
+            "value": "vfox 插件“%@”未安装。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "暫不支援透過操作計畫解除安裝 vfox 執行環境。"
+            "value": "vfox 外掛「%@」未安裝。"
+          }
+        }
+      }
+    },
+    "plan.review.error.vfox_uninstall_requires_version": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "vfox uninstall requires an explicit concrete version (cannot be omitted or 'latest')."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "vfox 卸载操作必须指定具体版本号（不能省略或使用“latest”）。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "vfox 解除安裝操作必須指定具體版本號（不能省略或使用「latest」）。"
           }
         }
       }
@@ -3747,6 +3856,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "將透過 vfox use -p 在 %2$@/.vfox.toml 中綁定 %1$@。"
+          }
+        }
+      }
+    },
+    "plan.review.vfox.uninstall": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Will run vfox uninstall %@@%@."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将执行 vfox uninstall %@@%@。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "將執行 vfox uninstall %@@%@。"
           }
         }
       }

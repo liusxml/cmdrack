@@ -795,6 +795,10 @@ final class BrewStore {
             if let expectedPresentationID, presentedPlan?.id != expectedPresentationID {
                 return
             }
+            if BrewService.isSelfUpgradeBlockedError(error) {
+                appState.presentSelfUpgradeGuard(command: BrewService.selfUpgradeTerminalCommand)
+                return
+            }
             appState.errorCenter.present(
                 error,
                 context: "Homebrew --dry-run Preview",

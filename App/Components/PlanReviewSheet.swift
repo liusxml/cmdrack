@@ -452,17 +452,37 @@ struct PlanReviewSheet: View {
             }
 
         case .vfox:
+            let pluginInstalled = appState.vfoxService.installedPluginDirectory(for: operation.target) != nil
+            items[index].vfoxPluginInstalled = pluginInstalled
+
             if operation.action == .uninstall {
-                items[index].previewError = String(
-                    localized: "plan.review.error.vfox_uninstall_unsupported",
-                    defaultValue: "vfox uninstall via ActionPlan is not yet supported."
+                guard let concreteVersion = operation.version?.trimmingCharacters(in: .whitespacesAndNewlines),
+                    !concreteVersion.isEmpty,
+                    concreteVersion.lowercased() != "latest"
+                else {
+                    items[index].previewError = String(
+                        localized: "plan.review.error.vfox_uninstall_requires_version",
+                        defaultValue:
+                            "vfox uninstall requires an explicit concrete version (cannot be omitted or 'latest')."
+                    )
+                    items[index].isLoading = false
+                    return
+                }
+                guard pluginInstalled else {
+                    items[index].previewError = String(
+                        localized: "plan.review.error.vfox_plugin_not_installed",
+                        defaultValue: "vfox plugin '\(operation.target)' is not installed."
+                    )
+                    items[index].isLoading = false
+                    return
+                }
+                items[index].vfoxPreviewSummary = String(
+                    localized: "plan.review.vfox.uninstall",
+                    defaultValue: "Will run vfox uninstall \(operation.target)@\(concreteVersion)."
                 )
                 items[index].isLoading = false
                 return
             }
-
-            let pluginInstalled = appState.vfoxService.installedPluginDirectory(for: operation.target) != nil
-            items[index].vfoxPluginInstalled = pluginInstalled
 
             if let projectPath = operation.projectPath {
                 let projectURL = URL(fileURLWithPath: projectPath)

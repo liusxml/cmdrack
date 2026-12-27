@@ -187,6 +187,8 @@ final class AppState {
     var isTerminalDrawerExpanded = false
     var isOnboardingPresented = false
     var pendingPlanReview: PresentedActionPlan?
+    var isSelfUpgradeAlertPresented = false
+    private(set) var pendingSelfUpgradeCommand = BrewService.selfUpgradeTerminalCommand
     private(set) var queuedPlanReviews: [PresentedActionPlan] = []
     private(set) var activePlanExecution: ActivePlanExecutionStatus?
     private(set) var isWorkflowRunning = false
@@ -662,11 +664,24 @@ final class AppState {
                             }
                             completedIndices.insert(item.index)
                         case .uninstall:
-                            throw RackError.commandFailed(
-                                command: "vfox uninstall \(item.operation.target)",
-                                exitCode: CLIExitCode.validationError.rawValue,
-                                stderrSummary: "Uninstall via ActionPlan is not yet supported for vfox."
+                            guard
+                                let concreteVersion = item.operation.version?.trimmingCharacters(
+                                    in: .whitespacesAndNewlines),
+                                !concreteVersion.isEmpty,
+                                concreteVersion.lowercased() != "latest"
+                            else {
+                                throw RackError.commandFailed(
+                                    command: "vfox uninstall \(item.operation.target)",
+                                    exitCode: CLIExitCode.validationError.rawValue,
+                                    stderrSummary:
+                                        "vfox uninstall requires an explicit concrete version (cannot be omitted or 'latest')."
+                                )
+                            }
+                            try await self.vfoxService.uninstallVersion(
+                                plugin: item.operation.target,
+                                version: concreteVersion
                             )
+                            completedIndices.insert(item.index)
                         }
                     }
 
@@ -704,6 +719,11 @@ final class AppState {
                     self.promoteNextQueuedPlanIfIdle()
                     return
                 }
+                if let rackError = error as? RackError, BrewService.isSelfUpgradeBlockedError(rackError) {
+                    self.presentSelfUpgradeGuard(command: BrewService.selfUpgradeTerminalCommand)
+                    self.promoteNextQueuedPlanIfIdle()
+                    return
+                }
                 let retryPlan = PresentedActionPlan(
                     plan: presentedPlan.plan,
                     completedOperationIndices: completedIndices
@@ -721,6 +741,21 @@ final class AppState {
 
     func handlePlanSheetDismissed() {
         promoteNextQueuedPlanIfIdle()
+    }
+
+    func presentSelfUpgradeGuard(command: String = BrewService.selfUpgradeTerminalCommand) {
+        pendingSelfUpgradeCommand = command
+        isSelfUpgradeAlertPresented = true
+    }
+
+    func copySelfUpgradeCommand(andQuit: Bool) {
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        pasteboard.setString(pendingSelfUpgradeCommand, forType: .string)
+        isSelfUpgradeAlertPresented = false
+        if andQuit {
+            NSApplication.shared.terminate(nil)
+        }
     }
 
     private func presentPlanForRetry(_ plan: PresentedActionPlan) {

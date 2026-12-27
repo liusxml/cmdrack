@@ -90,6 +90,29 @@ struct MainShellView: View {
                 }
             )
         }
+        .alert(
+            String(
+                localized: "brew.self_upgrade.title",
+                defaultValue: "Quit CmdRack to Upgrade"
+            ),
+            isPresented: $state.isSelfUpgradeAlertPresented
+        ) {
+            Button(String(localized: "brew.self_upgrade.copy", defaultValue: "Copy Command")) {
+                appState.copySelfUpgradeCommand(andQuit: false)
+            }
+            Button(String(localized: "brew.self_upgrade.copy_and_quit", defaultValue: "Copy Command & Quit")) {
+                appState.copySelfUpgradeCommand(andQuit: true)
+            }
+            Button(String(localized: "common.cancel", defaultValue: "Cancel"), role: .cancel) {}
+        } message: {
+            Text(
+                String(
+                    localized: "brew.self_upgrade.message",
+                    defaultValue:
+                        "In-place upgrade of CmdRack is blocked to avoid terminating the running app. Quit CmdRack and run:\n\(state.pendingSelfUpgradeCommand)"
+                )
+            )
+        }
     }
 
     // MARK: - Window Navigation Subtitle

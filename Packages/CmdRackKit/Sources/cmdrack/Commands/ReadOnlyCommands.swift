@@ -1152,6 +1152,19 @@ enum ReadOnlyOperations {
 
             if classification.shouldRedirectToVfox, let pluginName = classification.vfoxPlugin {
                 let effectiveVersion = normalizedVersion ?? classification.suggestedVersion
+                if action == .uninstall {
+                    guard let concreteVersion = effectiveVersion?.trimmingCharacters(in: .whitespacesAndNewlines),
+                        !concreteVersion.isEmpty,
+                        concreteVersion.lowercased() != "latest"
+                    else {
+                        throw CLIValidationFailure(
+                            code: "invalid_arguments",
+                            message:
+                                "vfox uninstall requires an explicit concrete version (cannot be omitted or 'latest').",
+                            recovery: "Pass --version <x.y.z> or <plugin>@<x.y.z> for an installed SDK version."
+                        )
+                    }
+                }
                 let operation = PlanOperation(
                     engine: .vfox,
                     action: action,

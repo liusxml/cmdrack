@@ -2365,6 +2365,74 @@ struct MCPProtocolTests {
         }
     }
 
+    @Test("rack_plan_action accepts concrete vfox uninstall version and rejects missing or latest")
+    func vfoxUninstallPlanValidation() throws {
+        let root = try CLITestHarness.makeIsolatedRoot(prefix: "vfox-uninstall-plan")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let session = try MCPStdioSession(root: root)
+        _ = try session.initializeHandshake()
+
+        // Concrete version succeeds via MCP.
+        let validResp = try session.sendRequest(
+            id: 301,
+            method: "tools/call",
+            params: [
+                "name": "rack_plan_action",
+                "arguments": [
+                    "action": "uninstall",
+                    "targets": ["node"],
+                    "version": "22.14.0",
+                ],
+            ]
+        )
+        let validEnv = try extractToolEnvelope(from: validResp.json, expectError: false)
+        let validData = try #require(validEnv["data"] as? [String: Any])
+        let commands = try #require(validData["suggested_cli_commands"] as? [String])
+        #expect(commands == ["vfox uninstall nodejs@22.14.0"])
+
+        // Missing version and "latest" are rejected cleanly.
+        let missingResp = try session.sendRequest(
+            id: 302,
+            method: "tools/call",
+            params: [
+                "name": "rack_plan_action",
+                "arguments": [
+                    "action": "uninstall",
+                    "targets": ["node"],
+                ],
+            ]
+        )
+        _ = try extractToolEnvelope(from: missingResp.json, expectError: true)
+
+        let latestResp = try session.sendRequest(
+            id: 303,
+            method: "tools/call",
+            params: [
+                "name": "rack_plan_action",
+                "arguments": [
+                    "action": "uninstall",
+                    "targets": ["node"],
+                    "version": "latest",
+                ],
+            ]
+        )
+        _ = try extractToolEnvelope(from: latestResp.json, expectError: true)
+
+        // CLI also enforces concrete version on vfox uninstall.
+        let cliMissing = try CLITestHarness.runCLI(
+            arguments: ["plan", "--action", "uninstall", "--target", "node", "--json"],
+            root: root
+        )
+        #expect(cliMissing.exitCode == CLIExitCode.validationError.rawValue)
+
+        let cliLatest = try CLITestHarness.runCLI(
+            arguments: ["plan", "--action", "uninstall", "--target", "node", "--version", "latest", "--json"],
+            root: root
+        )
+        #expect(cliLatest.exitCode == CLIExitCode.validationError.rawValue)
+    }
+
     // MARK: - Helpers
 
     private func extractToolEnvelope(

@@ -626,6 +626,7 @@ public struct BrewMutationPlan: Sendable, Equatable {
     public let elevationReasons: [String]
     public let guardrailClassification: OwnershipClassification?
     public let guardrailBypassed: Bool
+    public let skippedSelfUpgradeCommand: String?
     public let plannedAt: Date
 
     public init(
@@ -639,6 +640,7 @@ public struct BrewMutationPlan: Sendable, Equatable {
         elevationReasons: [String] = [],
         guardrailClassification: OwnershipClassification? = nil,
         guardrailBypassed: Bool = false,
+        skippedSelfUpgradeCommand: String? = nil,
         plannedAt: Date = Date()
     ) {
         self.action = action
@@ -651,6 +653,7 @@ public struct BrewMutationPlan: Sendable, Equatable {
         self.elevationReasons = elevationReasons
         self.guardrailClassification = guardrailClassification
         self.guardrailBypassed = guardrailBypassed
+        self.skippedSelfUpgradeCommand = skippedSelfUpgradeCommand
         self.plannedAt = plannedAt
     }
 
@@ -1139,6 +1142,9 @@ public struct BrewService: Sendable {
             break
         }
         try Self.validatePackageTarget(target, action: action.rawValue)
+        if Self.isSelfUpgradeTarget(action: action, kind: kind, target: target) {
+            throw Self.makeSelfUpgradeBlockedError(action: action, target: target)
+        }
 
         let now = nowProvider()
         let baseArguments = Self.mutationArguments(action: action, kind: kind, target: target, dryRun: false)
@@ -1248,31 +1254,61 @@ public struct BrewService: Sendable {
     }
 
     /// Stage 1 batch upgrade preview (`brew upgrade --dry-run`) across all outdated Formulae & Casks.
+    /// Automatically excludes the running `cmdrack` cask per ADR-5 Option 1.
     public func planUpgradeAll() async throws(RackError) -> BrewMutationPlan {
         let now = nowProvider()
         var elevationReasons: [String] = []
         if !writabilityChecker(paths.homebrewPrefixURL) {
             elevationReasons.append("brew_prefix_not_writable")
         }
-        if let outdatedCasks = try? catalogStore.listInstalledWithCatalogMetadata(kind: .cask, outdatedOnly: true),
-            outdatedCasks.contains(where: { $0.record.hasPkgArtifact })
-        {
-            elevationReasons.append("cask_pkg_artifact")
-        }
 
+        let outdatedCasks = (try? catalogStore.listInstalledWithCatalogMetadata(kind: .cask, outdatedOnly: true)) ?? []
         let dryRunOutput = try await runBrewCommand(arguments: ["upgrade", "--dry-run"])
-        let combinedDryRun = Self.combineDryRunText(
+        let rawDryRunText = Self.combineDryRunText(
             stdout: dryRunOutput.stdoutString,
             stderr: dryRunOutput.stderrString
         )
-        let affected = Self.parseDryRunAffectedPackages(from: combinedDryRun, fallbackTarget: "all")
+        let affected = Self.parseDryRunAffectedPackages(from: rawDryRunText, fallbackTarget: "all")
+
+        let installedCmdRackFormula =
+            (try? catalogStore.installedRecord(kind: .formula, token: Self.selfUpgradeCaskToken)) != nil
+        let catalogFlagsCmdRackCask = outdatedCasks.contains { Self.isCmdRackCaskIdentifier($0.record.token) }
+        let dryRunFlagsCmdRackCask = !installedCmdRackFormula && affected.contains { Self.isCmdRackCaskIdentifier($0) }
+        let skipSelfUpgrade = catalogFlagsCmdRackCask || dryRunFlagsCmdRackCask
+
+        let safeOutdatedCasks =
+            skipSelfUpgrade
+            ? outdatedCasks.filter { !Self.isCmdRackCaskIdentifier($0.record.token) }
+            : outdatedCasks
+        if safeOutdatedCasks.contains(where: { $0.record.hasPkgArtifact }) {
+            elevationReasons.append("cask_pkg_artifact")
+        }
+
+        if skipSelfUpgrade {
+            let safeTargets = affected.filter { !Self.isCmdRackCaskIdentifier($0) && $0 != "all" }
+            let skipNote =
+                "Skipped in-place self-upgrade for cask '\(Self.selfUpgradeCaskToken)' (ADR-5 Option 1). Quit CmdRack and run in Terminal:\n\(Self.selfUpgradeTerminalCommand)"
+            let annotatedDryRun = rawDryRunText.isEmpty ? skipNote : "\(rawDryRunText)\n\n\(skipNote)"
+            return BrewMutationPlan(
+                action: .upgradeAll,
+                kind: .formula,
+                target: "all",
+                arguments: safeTargets.isEmpty ? [] : ["upgrade"] + safeTargets,
+                dryRunOutput: annotatedDryRun,
+                affectedPackages: safeTargets,
+                requiresElevation: !safeTargets.isEmpty && !elevationReasons.isEmpty,
+                elevationReasons: safeTargets.isEmpty ? [] : elevationReasons,
+                skippedSelfUpgradeCommand: Self.selfUpgradeTerminalCommand,
+                plannedAt: now
+            )
+        }
 
         return BrewMutationPlan(
             action: .upgradeAll,
             kind: .formula,
             target: "all",
             arguments: ["upgrade"],
-            dryRunOutput: combinedDryRun,
+            dryRunOutput: rawDryRunText,
             affectedPackages: affected,
             requiresElevation: !elevationReasons.isEmpty,
             elevationReasons: elevationReasons,
@@ -1339,6 +1375,9 @@ public struct BrewService: Sendable {
     /// from package metadata.
     public func planReinstall(target: String, kind: PackageKind) async throws(RackError) -> BrewMutationPlan {
         try Self.validatePackageTarget(target, action: "reinstall")
+        if Self.isSelfUpgradeTarget(action: .reinstall, kind: kind, target: target) {
+            throw Self.makeSelfUpgradeBlockedError(action: .reinstall, target: target)
+        }
         let now = nowProvider()
 
         var elevationReasons: [String] = []
@@ -1635,6 +1674,37 @@ public struct BrewService: Sendable {
         interactiveRunner: (any InteractiveCommandRunning)? = nil,
         onInteractiveEvent: (@Sendable (InteractiveCommandEvent) async -> Void)? = nil
     ) async throws(RackError) -> BrewMutationExecutionResult {
+        if Self.isSelfUpgradeTarget(action: plan.action, kind: plan.kind, target: plan.target) {
+            throw Self.makeSelfUpgradeBlockedError(action: plan.action, target: plan.target)
+        }
+        if plan.action == .upgradeAll,
+            plan.arguments.dropFirst().contains(where: { Self.isCmdRackCaskIdentifier($0) }),
+            (try? catalogStore.installedRecord(kind: .formula, token: Self.selfUpgradeCaskToken)) == nil
+        {
+            throw Self.makeSelfUpgradeBlockedError(action: .upgrade, target: Self.selfUpgradeCaskToken)
+        }
+        if plan.action == .uninstall,
+            plan.arguments.contains("--yes") || plan.arguments.contains("-y")
+        {
+            throw .commandFailed(
+                command: "brew \(plan.arguments.joined(separator: " "))",
+                exitCode: CLIExitCode.validationError.rawValue,
+                stderrSummary: "brew uninstall does not accept --yes/-y."
+            )
+        }
+        if plan.action == .upgradeAll && plan.arguments.isEmpty {
+            return BrewMutationExecutionResult(
+                plan: plan,
+                exitCode: 0,
+                usedInteractiveRunner: false,
+                wasCancelled: false,
+                durationMS: 0,
+                caskInventoryEvent: nil,
+                refreshedInventoryCount: 0,
+                inventoryRefreshSucceeded: true,
+                inventoryRefreshError: nil
+            )
+        }
         if plan.shouldRedirectToVfox {
             let suggested = plan.guardrailClassification?.vfoxPlugin ?? "vfox"
             throw .commandFailed(
@@ -1665,7 +1735,7 @@ public struct BrewService: Sendable {
             target: plan.target,
             requiresElevation: plan.requiresElevation
         ) { _ throws(RackError) in
-            var env = try self.runtimeProxyEnvironment()
+            var env = Self.enforcedEnvironmentAdditions(for: plan.arguments, base: try self.runtimeProxyEnvironment())
             env["HOMEBREW_NO_ASK"] = "1"
 
             let preCasks: [String: String] =
@@ -2313,6 +2383,7 @@ public struct BrewService: Sendable {
         for (key, value) in extraEnvironment {
             env[key] = value
         }
+        env = Self.enforcedEnvironmentAdditions(for: arguments, base: env)
         let spec = CommandSpec(
             executablePath: paths.homebrewExecutableURL.path,
             arguments: arguments,
@@ -2551,6 +2622,57 @@ public struct BrewService: Sendable {
             usedPlainTextFallback: true,
             updatedAt: updatedAt
         )
+    }
+
+    // MARK: - Self-Upgrade Guard (ADR-5 Option 1) & Uninstall Safety
+
+    public static let selfUpgradeCaskToken = "cmdrack"
+    public static let selfUpgradeTerminalCommand = "brew upgrade --cask cmdrack && open -a CmdRack"
+
+    public static func isSelfUpgradeTarget(
+        action: BrewMutationAction,
+        kind: PackageKind,
+        target: String
+    ) -> Bool {
+        guard kind == .cask, action == .upgrade || action == .reinstall else {
+            return false
+        }
+        return isCmdRackCaskIdentifier(target)
+    }
+
+    public static func isSelfUpgradeBlockedError(_ error: RackError) -> Bool {
+        guard case let .commandFailed(_, _, stderrSummary) = error else {
+            return false
+        }
+        return stderrSummary.contains("ADR-5 Option 1") && stderrSummary.contains(selfUpgradeTerminalCommand)
+    }
+
+    private static func isCmdRackCaskIdentifier(_ raw: String) -> Bool {
+        let normalized = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard let base = normalized.split(separator: "/").last else {
+            return false
+        }
+        return base == selfUpgradeCaskToken
+    }
+
+    private static func makeSelfUpgradeBlockedError(action: BrewMutationAction, target: String) -> RackError {
+        .commandFailed(
+            command: "brew \(action.rawValue) --cask \(target)",
+            exitCode: CLIExitCode.validationError.rawValue,
+            stderrSummary:
+                "In-place self-upgrade of CmdRack is blocked (ADR-5 Option 1). Quit CmdRack and run: \(selfUpgradeTerminalCommand)"
+        )
+    }
+
+    private static func enforcedEnvironmentAdditions(
+        for arguments: [String],
+        base: [String: String]
+    ) -> [String: String] {
+        var env = base
+        if arguments.first == "uninstall" || arguments.first == "cleanup" {
+            env["HOMEBREW_NO_AUTOREMOVE"] = "1"
+        }
+        return env
     }
 
     private static func mutationArguments(
