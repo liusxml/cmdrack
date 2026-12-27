@@ -577,6 +577,8 @@ public struct VfoxService: Sendable {
     ]
 
     public let paths: AppPaths
+    public let processRole: ProcessRole
+    public let provenanceVerifier: VfoxProvenanceVerifier
     private let commandRunner: any CommandRunning
     private let httpFetcher: any HTTPFetching
     private let catalogStore: CatalogStore
@@ -598,6 +600,8 @@ public struct VfoxService: Sendable {
         proxySyncService: ProxySyncService? = nil,
         engineCoordinator: EngineCoordinator = EngineCoordinator(),
         eventBus: RackEventBus? = nil,
+        processRole: ProcessRole = .gui,
+        provenanceStore: (any VfoxProvenanceStoring)? = nil,
         nowProvider: @escaping @Sendable () -> Date = Date.init
     ) {
         self.init(
@@ -609,6 +613,8 @@ public struct VfoxService: Sendable {
             proxySyncService: proxySyncService,
             engineCoordinator: engineCoordinator,
             eventBus: eventBus,
+            processRole: processRole,
+            provenanceStore: provenanceStore,
             nowProvider: nowProvider,
             onSingleFlightJoin: nil
         )
@@ -623,10 +629,13 @@ public struct VfoxService: Sendable {
         proxySyncService: ProxySyncService? = nil,
         engineCoordinator: EngineCoordinator = EngineCoordinator(),
         eventBus: RackEventBus? = nil,
+        processRole: ProcessRole = .gui,
+        provenanceStore: (any VfoxProvenanceStoring)? = nil,
         nowProvider: @escaping @Sendable () -> Date = Date.init,
         onSingleFlightJoin: (@Sendable (_ key: String, _ joinedExisting: Bool) async -> Void)?
     ) {
         self.paths = paths
+        self.processRole = processRole
         self.commandRunner = commandRunner
         self.httpFetcher = httpFetcher
         self.catalogStore = catalogStore
@@ -636,6 +645,16 @@ public struct VfoxService: Sendable {
         self.eventBus = eventBus ?? engineCoordinator.eventBus
         self.nowProvider = nowProvider
         self.singleFlight = VfoxAvailableSingleFlight(onJoin: onSingleFlightJoin)
+        let resolvedProvenanceStore =
+            provenanceStore
+            ?? FileVfoxProvenanceStore(
+                storageURL: paths.cachesDirURL.appendingPathComponent("vfox_plugin_provenance.json", isDirectory: false)
+            )
+        self.provenanceVerifier = VfoxProvenanceVerifier(
+            paths: paths,
+            store: resolvedProvenanceStore,
+            nowProvider: nowProvider
+        )
         self.customSourceRegistry = VfoxCustomSourceRegistry(
             storageURL: paths.cachesDirURL.appendingPathComponent("vfox_custom_plugins.json", isDirectory: false)
         )
@@ -888,7 +907,10 @@ public struct VfoxService: Sendable {
 
     /// Returns whether `plugin` was added via a custom third-party `--source` URL (disabling background auto-refresh).
     public func isCustomSourcePlugin(_ plugin: String) async -> Bool {
-        customSourceRegistry.lookup(plugin: plugin) == .known(true)
+        if let record = try? provenanceVerifier.store.record(for: plugin), record.sourceKind == .custom {
+            return true
+        }
+        return customSourceRegistry.lookup(plugin: plugin) == .known(true)
     }
 
     /// Returns any pending first-install global version awaiting retry after a prior `vfox use -g` failure.
@@ -962,7 +984,8 @@ public struct VfoxService: Sendable {
 
         if isBackgroundAutoRefresh {
             let provenance = customSourceRegistry.lookup(plugin: plugin)
-            if provenance != .known(false) {
+            let record = try? provenanceVerifier.store.record(for: plugin)
+            if provenance != .known(false) || record?.sourceKind == .custom {
                 return VfoxAvailableVersionsResult(
                     plugin: plugin,
                     versions: cachedRecord?.versions ?? [],
@@ -1014,8 +1037,9 @@ public struct VfoxService: Sendable {
 
     // MARK: - Local SDK Matrix & Diagnostics
 
-    /// Runs `vfox current --json` and returns the active/required SDK status list.
+    /// Runs `vfox current --json` after verifying all installed plugins' `tree_sha256` provenance.
     public func currentSDKs(workingDirectory: String? = nil) async throws(RackError) -> [VfoxCurrentSDK] {
+        try provenanceVerifier.verifyAllInstalledPlugins()
         let output = try await runVfoxCommand(
             arguments: ["current", "--json"],
             workingDirectory: workingDirectory
@@ -1024,17 +1048,19 @@ public struct VfoxService: Sendable {
         return dto.sdks
     }
 
-    /// Runs `vfox info --json <plugin>` for an installed plugin.
+    /// Runs `vfox info --json <plugin>` after verifying `plugin`'s `tree_sha256` provenance.
     public func pluginInfo(for plugin: String) async throws(RackError) -> VfoxPluginInfo {
         try Self.validateIdentifier(plugin, label: "plugin")
+        try provenanceVerifier.verifyTrustedForAutoExecution(plugin: plugin)
         let output = try await runVfoxCommand(arguments: ["info", "--json", plugin])
         return try Self.decodeJSON(VfoxPluginInfo.self, from: output.stdout, source: "vfox info --json")
     }
 
-    /// Runs `vfox doctor --json` (`acceptedExitCodes = [0, 1]`), persists the `DiagnosticSnapshot`,
-    /// and publishes `.diagnosticsUpdated(source: .vfoxDoctor, ...)`.
+    /// Runs `vfox doctor --json` (`acceptedExitCodes = [0, 1]`) after verifying all installed plugins,
+    /// persists the `DiagnosticSnapshot`, and publishes `.diagnosticsUpdated(source: .vfoxDoctor, ...)`.
     @discardableResult
     public func doctorReport() async throws(RackError) -> VfoxDoctorReport {
+        try provenanceVerifier.verifyAllInstalledPlugins()
         let output = try await runVfoxCommand(
             arguments: ["doctor", "--json"],
             acceptedExitCodes: [0, 1]
@@ -1102,7 +1128,10 @@ public struct VfoxService: Sendable {
             }
         }
 
-        let customPlugins = customSourceRegistry.allCustomPlugins()
+        var customPlugins = customSourceRegistry.allCustomPlugins()
+        if let records = try? provenanceVerifier.store.allRecords() {
+            customPlugins.formUnion(records.filter { $0.sourceKind == .custom }.map(\.pluginName))
+        }
         var allPlugins = Set(installedDirs.keys)
         allPlugins.formUnion(currentByPlugin.keys)
         allPlugins.formUnion(versionsByPlugin.keys)
@@ -1234,10 +1263,12 @@ public struct VfoxService: Sendable {
                 var didSetGlobalDefault = false
                 if shouldAutoSelectGlobal {
                     self.pendingGlobalRegistry.setPending(plugin: plugin, version: version)
-                    _ = try await self.runVfoxCommand(
-                        arguments: ["use", "-g", sdkSpec],
-                        extraEnvironment: env
+                    let descriptor = TypedCommandDescriptor.vfoxUse(
+                        paths: self.paths,
+                        scopeFlag: "-g",
+                        target: sdkSpec
                     )
+                    _ = try await self.runVfoxScopedHookMutation(descriptor: descriptor, extraEnvironment: env)
                     self.pendingGlobalRegistry.clearPending(plugin: plugin)
                     didSetGlobalDefault = true
                     completedSteps.append(.setGlobalDefault)
@@ -1265,12 +1296,13 @@ public struct VfoxService: Sendable {
         try Self.validateIdentifier(version, label: "version")
         let sdkSpec = "\(plugin)@\(version)"
 
+        let descriptor = TypedCommandDescriptor.vfoxUse(paths: paths, scopeFlag: "-g", target: sdkSpec)
         try await engineCoordinator.runExclusive(
             engine: .vfox,
             title: "vfox use -g \(sdkSpec)",
             target: sdkSpec
         ) { _ throws(RackError) in
-            _ = try await self.runVfoxCommand(arguments: ["use", "-g", sdkSpec])
+            _ = try await self.runVfoxScopedHookMutation(descriptor: descriptor)
         }
         pendingGlobalRegistry.clearPending(plugin: plugin)
         await eventBus.publish(.vfoxInventoryChanged(plugin: plugin, timestamp: nowProvider()))
@@ -1294,15 +1326,18 @@ public struct VfoxService: Sendable {
         }
 
         let sdkSpec = "\(plugin)@\(version)"
+        let descriptor = TypedCommandDescriptor.vfoxUse(
+            paths: paths,
+            scopeFlag: "-p",
+            target: sdkSpec,
+            workingDirectory: normalizedProject.path
+        )
         try await engineCoordinator.runExclusive(
             engine: .vfox,
             title: "vfox use -p \(sdkSpec)",
             target: sdkSpec
         ) { _ throws(RackError) in
-            _ = try await self.runVfoxCommand(
-                arguments: ["use", "-p", sdkSpec],
-                workingDirectory: normalizedProject.path
-            )
+            _ = try await self.runVfoxScopedHookMutation(descriptor: descriptor)
         }
 
         let now = nowProvider()
@@ -1338,12 +1373,13 @@ public struct VfoxService: Sendable {
     public func unuseGlobalVersion(plugin: String) async throws(RackError) {
         try Self.validateIdentifier(plugin, label: "plugin")
 
+        let descriptor = TypedCommandDescriptor.vfoxUnuse(paths: paths, scopeFlag: "-g", plugin: plugin)
         try await engineCoordinator.runExclusive(
             engine: .vfox,
             title: "vfox unuse -g \(plugin)",
             target: plugin
         ) { _ throws(RackError) in
-            _ = try await self.runVfoxCommand(arguments: ["unuse", "-g", plugin])
+            _ = try await self.runVfoxScopedHookMutation(descriptor: descriptor)
         }
         pendingGlobalRegistry.clearPending(plugin: plugin)
         await eventBus.publish(.vfoxInventoryChanged(plugin: plugin, timestamp: nowProvider()))
@@ -1360,15 +1396,18 @@ public struct VfoxService: Sendable {
             )
         }
 
+        let descriptor = TypedCommandDescriptor.vfoxUnuse(
+            paths: paths,
+            scopeFlag: "-p",
+            plugin: plugin,
+            workingDirectory: normalizedProject.path
+        )
         try await engineCoordinator.runExclusive(
             engine: .vfox,
             title: "vfox unuse -p \(plugin)",
             target: plugin
         ) { _ throws(RackError) in
-            _ = try await self.runVfoxCommand(
-                arguments: ["unuse", "-p", plugin],
-                workingDirectory: normalizedProject.path
-            )
+            _ = try await self.runVfoxScopedHookMutation(descriptor: descriptor)
         }
         await eventBus.publish(.vfoxInventoryChanged(plugin: plugin, timestamp: nowProvider()))
     }
@@ -1377,12 +1416,16 @@ public struct VfoxService: Sendable {
     public func updatePlugin(_ plugin: String) async throws(RackError) {
         try Self.validateIdentifier(plugin, label: "plugin")
 
+        let wasTrustedOfficial = Self.isTrustedOfficial(plugin: plugin, verifier: provenanceVerifier)
         try await engineCoordinator.runExclusive(
             engine: .vfox,
             title: "vfox update \(plugin)",
             target: plugin
         ) { _ throws(RackError) in
             _ = try await self.runVfoxCommand(arguments: ["update", plugin])
+        }
+        if wasTrustedOfficial {
+            _ = try? provenanceVerifier.trustInstalledPlugin(plugin: plugin, sourceKind: .official)
         }
         try? catalogStore.deleteVfoxVersionsCache(forPlugin: plugin)
         await eventBus.publish(.vfoxInventoryChanged(plugin: plugin, timestamp: nowProvider()))
@@ -1417,11 +1460,15 @@ public struct VfoxService: Sendable {
         ) { _ throws(RackError) in
             var failedSummaries: [String] = []
             for plugin in installedPlugins {
+                let wasTrustedOfficial = Self.isTrustedOfficial(plugin: plugin, verifier: self.provenanceVerifier)
                 do throws(RackError) {
                     _ = try await self.runVfoxCommand(
                         arguments: ["update", plugin],
                         timeout: Self.installCommandTimeout
                     )
+                    if wasTrustedOfficial {
+                        _ = try? self.provenanceVerifier.trustInstalledPlugin(plugin: plugin, sourceKind: .official)
+                    }
                     try? self.catalogStore.deleteVfoxVersionsCache(forPlugin: plugin)
                 } catch {
                     failedSummaries.append("\(plugin): \(error.localizedDescription())")
@@ -1456,6 +1503,7 @@ public struct VfoxService: Sendable {
         }
         pendingGlobalRegistry.clearPending(plugin: plugin)
         customSourceRegistry.clearCustomSource(plugin: plugin)
+        try? provenanceVerifier.store.delete(pluginName: plugin)
         try? catalogStore.deleteVfoxVersionsCache(forPlugin: plugin)
         await eventBus.publish(.vfoxInventoryChanged(plugin: plugin, timestamp: nowProvider()))
     }
@@ -2106,6 +2154,12 @@ public struct VfoxService: Sendable {
         let effectiveName = alias ?? name
 
         if let sourceURL {
+            // Fail-closed: persist `custom` provenance *before* invoking `vfox add --source`.
+            try provenanceVerifier.recordCustomSourceBeforeAdd(
+                plugin: effectiveName,
+                sourceURL: sourceURL.absoluteString
+            )
+            try customSourceRegistry.markCustomSource(plugin: effectiveName)
             arguments = ["add", "--source", sourceURL.absoluteString, "--alias", effectiveName]
         } else if let alias, !alias.isEmpty {
             arguments = ["add", "--alias", alias, name]
@@ -2114,8 +2168,8 @@ public struct VfoxService: Sendable {
         }
 
         _ = try await runVfoxCommand(arguments: arguments, extraEnvironment: env)
-        if sourceURL != nil {
-            try customSourceRegistry.markCustomSource(plugin: effectiveName)
+        if sourceURL == nil {
+            _ = try? provenanceVerifier.trustInstalledPlugin(plugin: effectiveName, sourceKind: .official)
         }
     }
 
@@ -2123,6 +2177,7 @@ public struct VfoxService: Sendable {
         plugin: String,
         pluginDir: URL
     ) async throws(RackError) -> [VfoxAvailableVersionDTO] {
+        try provenanceVerifier.verifyTrustedForAutoExecution(plugin: plugin, pluginDirectory: pluginDir)
         let env = try runtimeSubprocessEnvironment()
         let spec = CommandSpec(
             executablePath: paths.vfoxExecutableURL.path,
@@ -2341,6 +2396,35 @@ public struct VfoxService: Sendable {
         }
 
         return versionsByPlugin
+    }
+
+    private func runVfoxScopedHookMutation(
+        descriptor: TypedCommandDescriptor,
+        extraEnvironment: [String: String] = [:]
+    ) async throws(RackError) -> CommandOutput {
+        let resolvedProxy = try resolveProxyConfig(explicit: nil)
+        return try await CommandEnvironmentBuilder.withPreparedEnvironment(
+            for: descriptor,
+            paths: paths,
+            processRole: processRole,
+            proxyConfig: resolvedProxy,
+            extraEnvironment: extraEnvironment
+        ) { prepared throws(RackError) in
+            var mergedAdditions = prepared.environment
+            if let githubToken = Self.nonEmptyTrimmed(paths.environment["GITHUB_TOKEN"]) {
+                mergedAdditions["GITHUB_TOKEN"] = githubToken
+            }
+            let spec = descriptor.toCommandSpec(
+                environmentAdditions: mergedAdditions,
+                environmentRemovals: prepared.removals.union(proxyEnvironmentRemovals)
+            )
+            return try await self.commandRunner.run(spec)
+        }
+    }
+
+    private static func isTrustedOfficial(plugin: String, verifier: VfoxProvenanceVerifier) -> Bool {
+        guard let record = try? verifier.store.record(for: plugin) else { return false }
+        return record.sourceKind == .official && record.trustedTreeSHA256 != nil
     }
 
     private func runVfoxCommand(

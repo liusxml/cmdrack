@@ -549,9 +549,14 @@ private enum CLITestHarness {
         try fakeVfox.write(to: vfoxURL, atomically: true, encoding: .utf8)
         try UnsafeDarwinBridge.setPermissionsOrThrow(0o755, atPath: vfoxURL.path)
 
-        // Create fake installed vfox plugin directory for `nodejs`.
+        // Create fake installed vfox plugin directory for `nodejs` with verified provenance.
         let nodePluginDir = paths.vfoxPluginsDirURL.appendingPathComponent("nodejs", isDirectory: true)
         try FileManager.default.createDirectory(at: nodePluginDir, withIntermediateDirectories: true)
+        let provenanceStore = FileVfoxProvenanceStore(
+            storageURL: paths.cachesDirURL.appendingPathComponent("vfox_plugin_provenance.json", isDirectory: false)
+        )
+        let verifier = VfoxProvenanceVerifier(paths: paths, store: provenanceStore)
+        _ = try verifier.trustInstalledPlugin(plugin: "nodejs", sourceKind: .official, pluginDirectory: nodePluginDir)
     }
 
     static func parseJSONObject(_ data: Data) throws -> [String: Any] {
