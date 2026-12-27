@@ -354,6 +354,14 @@ private enum CLITestHarness {
                 updatedAt: now
             ),
         ])
+        try catalogStore.vfoxSnapshots.replaceInstalledSDKs([
+            VfoxInstalledSDKRecord(
+                sdk: "nodejs",
+                version: "22.14.0",
+                scope: "global",
+                path: paths.vfoxConfigRootDirURL.appendingPathComponent("cache/nodejs/v-22.14.0").path
+            )
+        ])
 
         let syncTimestamp = staleSync ? now.addingTimeInterval(-86_400) : now
         try catalogStore.upsertSyncState(
@@ -689,11 +697,16 @@ private final class MCPStdioSession {
     private(set) var rawStdoutLines: [Data] = []
     private var isClosed = false
 
-    init(root: URL, extraEnv: [String: String] = [:]) throws {
-        let binaryURL = try CLITestHarness.locateCmdRackBinary()
+    init(
+        root: URL,
+        extraEnv: [String: String] = [:],
+        executableURL: URL? = nil,
+        arguments: [String] = ["mcp-server"]
+    ) throws {
+        let binaryURL = try executableURL ?? CLITestHarness.locateCmdRackBinary()
         let process = Process()
         process.executableURL = binaryURL
-        process.arguments = ["mcp-server"]
+        process.arguments = arguments
         process.environment = CLITestHarness.isolatedEnvironment(root: root, extra: extraEnv)
 
         let stdinPipe = Pipe()
@@ -1487,10 +1500,12 @@ struct MCPProtocolTests {
                 #expect(annotations["readOnlyHint"] as? Bool == false)
                 #expect(annotations["destructiveHint"] as? Bool == false)
                 #expect(annotations["idempotentHint"] as? Bool == false)
+                #expect(annotations["openWorldHint"] as? Bool == false)
             } else {
                 #expect(annotations["readOnlyHint"] as? Bool == true)
                 #expect(annotations["destructiveHint"] as? Bool == false)
                 #expect(annotations["idempotentHint"] as? Bool == true)
+                #expect(annotations["openWorldHint"] as? Bool == false)
             }
         }
 
@@ -2104,6 +2119,20 @@ struct MCPProtocolTests {
             """
         try fakeVfoxManyVersions.write(to: paths.vfoxExecutableURL, atomically: true, encoding: .utf8)
         try UnsafeDarwinBridge.setPermissionsOrThrow(0o755, atPath: paths.vfoxExecutableURL.path)
+        do {
+            let dbManager = try DatabaseManager(paths: paths, readonly: false)
+            defer { try? dbManager.closeAll() }
+            let sdkRecords = (0..<250).map { minor in
+                VfoxInstalledSDKRecord(
+                    sdk: "nodejs",
+                    version: "22.\(minor).0-canary.20261213",
+                    scope: minor == 0 ? "global" : nil,
+                    path: paths.vfoxConfigRootDirURL
+                        .appendingPathComponent("cache/nodejs/v-22.\(minor).0-canary.20261213").path
+                )
+            }
+            try CatalogStore(databaseManager: dbManager).vfoxSnapshots.replaceInstalledSDKs(sdkRecords)
+        }
 
         let session = try MCPStdioSession(root: root)
         _ = try session.initializeHandshake()
@@ -2366,11 +2395,33 @@ struct MCPProtocolTests {
             )
         }
 
+        // `rack_inspect_env` is zero-subprocess in v2 so it must NOT block on `slowBrew`.
         let slowSession = try MCPStdioSession(root: slowRoot)
         _ = try slowSession.initializeHandshake()
+        let (_, fastInspectResp) = try slowSession.sendRequest(
+            id: 200,
+            method: "tools/call",
+            params: ["name": "rack_inspect_env", "arguments": [:]],
+            timeoutSeconds: 0.3
+        )
+        _ = try extractToolEnvelope(from: fastInspectResp, expectError: false)
+        _ = try slowSession.closeAndWait()
+
+        // Verify `MCPStdioSession` enforces bounded request deadlines against a stalled MCP server.
+        let stalledScriptURL = slowRoot.appendingPathComponent("stalled-mcp.sh", isDirectory: false)
+        let stalledScript = """
+            #!/bin/sh
+            IFS= read -r _
+            printf '%s\\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-03-26","capabilities":{},"serverInfo":{"name":"stalled","version":"0.0.1"}}}'
+            sleep 3
+            """
+        try stalledScript.write(to: stalledScriptURL, atomically: true, encoding: .utf8)
+        try UnsafeDarwinBridge.setPermissionsOrThrow(0o755, atPath: stalledScriptURL.path)
+        let stalledSession = try MCPStdioSession(root: slowRoot, executableURL: stalledScriptURL, arguments: [])
+        _ = try stalledSession.initializeHandshake()
         #expect(throws: RackError.self) {
-            _ = try slowSession.sendRequest(
-                id: 200,
+            _ = try stalledSession.sendRequest(
+                id: 201,
                 method: "tools/call",
                 params: ["name": "rack_inspect_env", "arguments": [:]],
                 timeoutSeconds: 0.3
@@ -2444,6 +2495,124 @@ struct MCPProtocolTests {
             root: root
         )
         #expect(cliLatest.exitCode == CLIExitCode.validationError.rawValue)
+    }
+
+    @Test(
+        "cmdrack inventory subcommand works offline, cold-start returns stale:true, and MCP read tools meet P95 latency"
+    )
+    func inventoryCLIColdStartAndMCPLatency() throws {
+        // 1. Pure-disk cold-start (no catalog.db) returns stale:true with Cellar receipts, zero subprocesses.
+        let coldRoot = try CLITestHarness.makeIsolatedRoot(prefix: "mcp-cold-stale")
+        defer { try? FileManager.default.removeItem(at: coldRoot) }
+        let coldPaths = AppPaths.isolated(root: coldRoot)
+        let jqKeg = coldPaths.homebrewCellarURL.appendingPathComponent("jq/1.7.1", isDirectory: true)
+        try FileManager.default.createDirectory(at: jqKeg, withIntermediateDirectories: true)
+        try Data("{\"installed_on_request\":true}".utf8)
+            .write(to: jqKeg.appendingPathComponent("INSTALL_RECEIPT.json"))
+
+        let coldSession = try MCPStdioSession(root: coldRoot)
+        _ = try coldSession.initializeHandshake()
+        let (_, coldInspectResp) = try coldSession.sendRequest(
+            id: 2, method: "tools/call",
+            params: ["name": "rack_inspect_env", "arguments": ["include_vulns": true]]
+        )
+        let coldEnv = try extractToolEnvelope(from: coldInspectResp, expectError: false)
+        #expect(coldEnv["stale"] as? Bool == true)
+        #expect(coldEnv["catalog_ready"] as? Bool == false)
+        let coldData = try #require(coldEnv["data"] as? [String: Any])
+        let coldCatalog = try #require(coldData["catalog"] as? [String: Any])
+        #expect(coldCatalog["installed_count"] as? Int == 1)
+        _ = try coldSession.closeAndWait()
+
+        // 2. Populated DB: inventory CLI + P95 latency for rack_inspect_env, rack_search_and_classify, rack_inventory.
+        let root = try CLITestHarness.makeIsolatedRoot(prefix: "mcp-latency")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let paths = AppPaths.isolated(root: root)
+        let db = try DatabaseManager(paths: paths, readonly: false)
+        let catalog = CatalogStore(databaseManager: db)
+        let state = StateStore(databaseManager: db)
+        try catalog.brewCatalog.upsert(
+            BrewCatalogRecord(kind: .formula, token: "jq", desc: "JSON tool", version: "1.7.1"))
+        try catalog.installedGraph.replaceInventory([
+            InstalledInventoryRecord(kind: .formula, token: "jq", tap: "homebrew/core", installedVersion: "1.7.1")
+        ])
+        try state.setUIViewMode(.recommended)
+        try db.closeAll()
+
+        let invCLI = try CLITestHarness.runCLI(arguments: ["inventory", "--scope", "brew", "--json"], root: root)
+        #expect(invCLI.exitCode == 0)
+        let invJSON = try CLITestHarness.parseJSONObject(invCLI.stdout)
+        #expect(invJSON["ok"] as? Bool == true)
+
+        let session = try MCPStdioSession(root: root)
+        _ = try session.initializeHandshake()
+        let clock = ContinuousClock()
+        var reqID = 10
+        var inspectSamples: [Double] = []
+        var searchSamples: [Double] = []
+        var inventorySamples: [Double] = []
+
+        // Warm up once per tool so cold page faults are excluded from steady-state P95 latency.
+        for (name, args) in [
+            ("rack_inspect_env", ["include_vulns": true] as [String: Any]),
+            ("rack_search_and_classify", ["query": "jq", "limit": 5]),
+            ("rack_inventory", ["scope": "all", "limit": 10]),
+        ] {
+            let (_, warmResp) = try session.sendRequest(
+                id: reqID, method: "tools/call", params: ["name": name, "arguments": args]
+            )
+            reqID += 1
+            _ = try extractToolEnvelope(from: warmResp, expectError: false)
+        }
+
+        for _ in 0..<20 {
+            let t0 = clock.now
+            let (_, r1) = try session.sendRequest(
+                id: reqID, method: "tools/call",
+                params: ["name": "rack_inspect_env", "arguments": ["include_vulns": true]]
+            )
+            reqID += 1
+            inspectSamples.append(durationMS(t0.duration(to: clock.now)))
+            _ = try extractToolEnvelope(from: r1, expectError: false)
+
+            let t1 = clock.now
+            let (_, r2) = try session.sendRequest(
+                id: reqID, method: "tools/call",
+                params: ["name": "rack_search_and_classify", "arguments": ["query": "jq", "limit": 5]]
+            )
+            reqID += 1
+            searchSamples.append(durationMS(t1.duration(to: clock.now)))
+            _ = try extractToolEnvelope(from: r2, expectError: false)
+
+            let t2 = clock.now
+            let (_, r3) = try session.sendRequest(
+                id: reqID, method: "tools/call",
+                params: ["name": "rack_inventory", "arguments": ["scope": "all", "limit": 10]]
+            )
+            reqID += 1
+            inventorySamples.append(durationMS(t2.duration(to: clock.now)))
+            _ = try extractToolEnvelope(from: r3, expectError: false)
+        }
+        _ = try session.closeAndWait()
+
+        // Sanity bound over stdio JSON-RPC round-trip (non-TSan P95 << 25 ms; TSan-aware).
+        let isSanitized = ProcessInfo.processInfo.environment["DYLD_INSERT_LIBRARIES"]?.contains("tsan") == true
+        let limitMS = isSanitized ? 100.0 : 25.0
+        #expect(p95(inspectSamples) < limitMS)
+        #expect(p95(searchSamples) < limitMS)
+        #expect(p95(inventorySamples) < limitMS)
+    }
+
+    private func durationMS(_ duration: Duration) -> Double {
+        Double(duration.components.seconds) * 1_000.0
+            + Double(duration.components.attoseconds) / 1_000_000_000_000_000.0
+    }
+
+    private func p95(_ samples: [Double]) -> Double {
+        let sorted = samples.sorted()
+        guard !sorted.isEmpty else { return 0 }
+        let idx = min(sorted.count - 1, Int(ceil(Double(sorted.count) * 0.95)) - 1)
+        return sorted[idx]
     }
 
     // MARK: - Helpers

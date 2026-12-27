@@ -42,6 +42,12 @@ public final class DatabaseManager: Sendable {
         catalogPool != nil
     }
 
+    internal init(paths: AppPaths, readonlyStatePool: DatabasePool?, readonlyCatalogPool: DatabasePool?) {
+        self.paths = paths
+        self.isReadOnly = true
+        self.pools = Mutex(PoolBox(statePool: readonlyStatePool, catalogPool: readonlyCatalogPool))
+    }
+
     public init(paths: AppPaths, readonly: Bool = false) throws(RackError) {
         self.paths = paths
         self.isReadOnly = readonly
