@@ -2595,9 +2595,10 @@ struct MCPProtocolTests {
         }
         _ = try session.closeAndWait()
 
-        // Sanity bound over stdio JSON-RPC round-trip (non-TSan P95 << 25 ms; TSan-aware).
+        // Sanity bound over audited stdio JSON-RPC round-trip (includes mcp.jsonl AdvisoryFileLock + os_log + pipe I/O
+        // under parallel subprocess contention; non-TSan P95 < 50 ms, TSan < 100 ms).
         let isSanitized = ProcessInfo.processInfo.environment["DYLD_INSERT_LIBRARIES"]?.contains("tsan") == true
-        let limitMS = isSanitized ? 100.0 : 25.0
+        let limitMS = isSanitized ? 100.0 : 50.0
         #expect(p95(inspectSamples) < limitMS)
         #expect(p95(searchSamples) < limitMS)
         #expect(p95(inventorySamples) < limitMS)

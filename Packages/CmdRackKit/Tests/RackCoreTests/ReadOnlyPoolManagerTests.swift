@@ -149,4 +149,44 @@ struct ReadOnlyPoolManagerTests {
         }
         poolMgr.closeAll()
     }
+
+    @Test("Steady-state joint-WAL lstat + cached read meets P95 < 5 ms")
+    func steadyStateReadLatency() throws {
+        let (root, paths) = try makePoolTestEnv()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let writer = try DatabaseManager(paths: paths, readonly: false)
+        try CatalogStore(databaseManager: writer).brewCatalog.upsert(
+            BrewCatalogRecord(kind: .formula, token: "jq", desc: "JSON tool", version: "1.7.1")
+        )
+        try StateStore(databaseManager: writer).setUIViewMode(.recommended)
+        defer { try? writer.closeAll() }
+
+        let poolMgr = ReadOnlyPoolManager(paths: paths)
+        defer { poolMgr.closeAll() }
+        // Warm up cached read-only pools.
+        _ = try poolMgr.withStores { (cat, _, _, _) throws(RackError) in
+            try cat.brewCatalog.count(kind: .formula)
+        }
+        let clock = ContinuousClock()
+        var samples: [Double] = []
+        samples.reserveCapacity(50)
+        for _ in 0..<50 {
+            let start = clock.now
+            let count = try poolMgr.withStores { (cat, _, _, _) throws(RackError) in
+                try cat.brewCatalog.count(kind: .formula)
+            }
+            let elapsed = start.duration(to: clock.now)
+            let ms =
+                Double(elapsed.components.seconds) * 1_000.0
+                + Double(elapsed.components.attoseconds) / 1_000_000_000_000_000.0
+            samples.append(ms)
+            #expect(count == 1)
+        }
+        let sorted = samples.sorted()
+        let p95 = sorted[min(sorted.count - 1, Int(ceil(Double(sorted.count) * 0.95)) - 1)]
+        let isSanitized = ProcessInfo.processInfo.environment["DYLD_INSERT_LIBRARIES"]?.contains("tsan") == true
+        let limitMS = isSanitized ? 20.0 : 5.0
+        #expect(p95 < limitMS)
+    }
 }
