@@ -38,6 +38,50 @@ struct BrewBundleOrchestratorTests {
         }
     }
 
+    @Test("Rejects non-ASCII-identifier option keys and quotes unsafe keys/symbols in emitter")
+    func rejectsQuotedOptionKeyInjectionAndDefendsEmitter() {
+        let injectedKey = "x: 1, }; system('id'); { y"
+        let unsafeCases = [
+            "brew \"jq\", \"\(injectedKey)\" => true",
+            "brew \"jq\", \"a-b\" => true",
+            "brew \"jq\", \"é\" => true",
+            "brew \"jq\", \"\" => true",
+            "brew \"jq\", \"if\" => true",
+            "mas \"Xcode\", id: system(\"id\")",
+            "brew \"jq\", link: true\nbrew \"fd\", \"x: 1\" => false",
+        ]
+        let orchestrator = BrewBundleOrchestrator(
+            paths: AppPaths.isolated(root: FileManager.default.temporaryDirectory)
+        )
+        for input in unsafeCases {
+            let parsed = BrewfileASTParser.parse(input)
+            #expect(!parsed.isSafe, "Expected rejection for: \(input)")
+            let rendered = orchestrator.plan(brewfileContent: input)
+            #expect(!rendered.isSafe)
+            #expect(rendered.sanitizedBrewfileText.isEmpty)
+        }
+
+        // Valid ASCII-identifier quoted key remains allowed.
+        let validQuoted = BrewfileASTParser.parse("brew \"jq\", \"restart_service\" => :changed")
+        #expect(validQuoted.isSafe)
+        #expect(validQuoted.entries.count == 1)
+        let validPlan = orchestrator.plan(brewfileContent: "brew \"jq\", \"restart_service\" => :changed")
+        #expect(validPlan.sanitizedBrewfileText == "brew 'jq', restart_service: :changed\n")
+
+        // Defense-in-depth: direct renderSanitizedBrewfile never emits unsafe keys or symbols unquoted.
+        let forgedEntry = BrewfileEntry(
+            kind: .brew,
+            name: "jq",
+            options: [injectedKey: .symbol("a'); system('id")],
+            lineNumber: 1
+        )
+        let emitted = BrewBundleOrchestrator.renderSanitizedBrewfile(
+            taps: [], caskArgs: [], formulae: [forgedEntry], casks: []
+        )
+        #expect(emitted == #"brew 'jq', 'x: 1, }; system(\'id\'); { y' => :'a\'); system(\'id'"# + "\n")
+        #expect(!emitted.contains(", x: 1, };"))
+    }
+
     @Test("Strips all 10 non-Brew extensions, diverts runtimes to vfox, escapes quotes, and omits --formula")
     func stripsExtensionsDivertsRuntimesAndPreparesTempFile() throws {
         let (root, paths) = try makeBundleTestRoot()

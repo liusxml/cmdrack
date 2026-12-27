@@ -193,14 +193,20 @@ public struct BrewBundleOrchestrator: Sendable {
 
     private static func renderOptions(_ options: [String: BrewfileLiteralValue]) -> String {
         options.keys.sorted().compactMap { key in
-            options[key].map { "\(key): \(renderLiteral($0))" }
+            guard let value = options[key] else { return nil }
+            let renderedKey =
+                BrewfileASTParser.isSafeOptionKey(key)
+                ? "\(key):"
+                : "\(BrewfileASTParser.rubySingleQuoted(key)) =>"
+            return "\(renderedKey) \(renderLiteral(value))"
         }.joined(separator: ", ")
     }
 
     private static func renderLiteral(_ value: BrewfileLiteralValue) -> String {
         switch value {
         case let .string(s): BrewfileASTParser.rubySingleQuoted(s)
-        case let .symbol(s): ":\(s)"
+        case let .symbol(s):
+            BrewfileASTParser.isSafeOptionKey(s) ? ":\(s)" : ":\(BrewfileASTParser.rubySingleQuoted(s))"
         case let .bool(b): b ? "true" : "false"
         case let .int(n): String(n)
         case let .array(items): "[" + items.map(renderLiteral).joined(separator: ", ") + "]"

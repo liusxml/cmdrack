@@ -24,3 +24,5 @@ brew 'bad-esc\n'
 if true
   brew "wget"
 end
+brew "jq", "x: 1, }; system('id'); { y" => true
+mas "Xcode", id: system("id")

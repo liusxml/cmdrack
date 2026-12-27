@@ -104,6 +104,11 @@ public enum BrewfileASTParser: Sendable {
         return "'\(escaped)'"
     }
 
+    static func isSafeOptionKey(_ key: String) -> Bool {
+        guard let first = key.utf8.first, isASCIIIdentStart(first) else { return false }
+        return key.utf8.dropFirst().allSatisfy(isASCIIIdentContinue)
+    }
+
     public static func parse(_ content: String) -> BrewfileParseResult {
         var entries: [BrewfileEntry] = []
         var stripped: [BrewfileStrippedExtension] = []
@@ -219,9 +224,9 @@ public enum BrewfileASTParser: Sendable {
                 let (str, next) = try readQuoted(chars, from: i + 1, delimiter: ch)
                 tokens.append(.string(str))
                 i = next
-            } else if ch.isNumber {
+            } else if let ascii = ch.asciiValue, (0x30...0x39).contains(ascii) {
                 var end = i
-                while end < chars.count && chars[end].isNumber { end += 1 }
+                while end < chars.count, let d = chars[end].asciiValue, (0x30...0x39).contains(d) { end += 1 }
                 guard let value = Int(String(chars[i..<end])) else {
                     throw ParseFailure(reason: "Invalid integer literal.")
                 }
@@ -267,16 +272,31 @@ public enum BrewfileASTParser: Sendable {
 
     private static func readIdent(_ chars: [Character], from start: Int) -> (String, Int) {
         var i = start
-        while i < chars.count && (chars[i].isLetter || chars[i].isNumber || chars[i] == "_") { i += 1 }
+        while i < chars.count, let ascii = chars[i].asciiValue, isASCIIIdentContinue(ascii) { i += 1 }
         return (String(chars[start..<i]), i)
     }
 
-    private static func isIdentStart(_ ch: Character) -> Bool { ch.isLetter || ch == "_" }
+    private static func isIdentStart(_ ch: Character) -> Bool {
+        ch.asciiValue.map(isASCIIIdentStart) ?? false
+    }
+
+    private static func isASCIIIdentStart(_ byte: UInt8) -> Bool {
+        (0x41...0x5A).contains(byte) || (0x61...0x7A).contains(byte) || byte == 0x5F
+    }
+
+    private static func isASCIIIdentContinue(_ byte: UInt8) -> Bool {
+        isASCIIIdentStart(byte) || (0x30...0x39).contains(byte)
+    }
 
     private static func findDynamicTokenRejection(in tokens: [Token]) -> String? {
-        for tok in tokens.dropFirst() {
-            if case let .ident(id) = tok, blockKeywords.contains(id) {
+        for (i, tok) in tokens.dropFirst().enumerated() {
+            guard case let .ident(id) = tok else { continue }
+            if blockKeywords.contains(id) {
                 return "Forbidden Ruby keyword '\(id)' on stripped extension line."
+            }
+            let nextIsColon = i + 2 < tokens.count && tokens[i + 2] == .colon
+            if !nextIsColon {
+                return "Forbidden dynamic identifier '\(id)' on stripped extension line."
             }
         }
         return nil
@@ -329,7 +349,9 @@ public enum BrewfileASTParser: Sendable {
             } else {
                 throw ParseFailure(reason: "Unexpected token in '\(kind.rawValue)' arguments.")
             }
-            guard !blockKeywords.contains(key) else { throw ParseFailure(reason: "Forbidden key '\(key)'.") }
+            guard isSafeOptionKey(key), !blockKeywords.contains(key) else {
+                throw ParseFailure(reason: "Unsafe or forbidden option key '\(key)'.")
+            }
             options[key] = try parseValue(tokens, index: &idx)
             if idx < tokens.count && tokens[idx] == .comma { idx += 1 }
         }
