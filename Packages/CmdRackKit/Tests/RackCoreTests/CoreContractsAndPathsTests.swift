@@ -504,9 +504,9 @@ struct CoreContractsAndPathsTests {
             desc: "Lightweight JSON processor",
             version: "1.7.1"
         )
-        #expect(catalogRecord.id == "formula:jq")
+        #expect(catalogRecord.id == "formula:homebrew/core/jq")
         let searchResult = BrewSearchResult(record: catalogRecord, installedVersion: "1.7.1", outdated: false)
-        #expect(searchResult.id == "formula:jq")
+        #expect(searchResult.id == "formula:homebrew/core/jq")
         #expect(searchResult.isInstalled == true)
         #expect(try decoder.decode(BrewSearchResult.self, from: try encoder.encode(searchResult)) == searchResult)
 
@@ -518,7 +518,7 @@ struct CoreContractsAndPathsTests {
             appPaths: ["/Applications/CotEditor.app"],
             updatedAt: fixedDate
         )
-        #expect(inventory.id == "cask:coteditor")
+        #expect(inventory.id == "cask:homebrew/cask/coteditor")
         #expect(try decoder.decode(InstalledInventoryRecord.self, from: try encoder.encode(inventory)) == inventory)
 
         let plugin = VfoxPluginRecord(

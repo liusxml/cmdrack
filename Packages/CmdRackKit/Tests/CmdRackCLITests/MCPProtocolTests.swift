@@ -495,11 +495,11 @@ private enum CLITestHarness {
         try zshrcContent.write(to: paths.targetZshrcURL, atomically: true, encoding: .utf8)
 
         // Install fake `brew` and `vfox` executables inside `<root>/opt/homebrew/bin/`.
-        try installFakeEngineBinaries(paths: paths)
+        try installFakeEngineBinaries(paths: paths, stateStore: stateStore)
         return paths
     }
 
-    static func installFakeEngineBinaries(paths: AppPaths) throws {
+    static func installFakeEngineBinaries(paths: AppPaths, stateStore: StateStore? = nil) throws {
         let binDir = paths.homebrewPrefixURL.appendingPathComponent("bin", isDirectory: true)
         try FileManager.default.createDirectory(at: binDir, withIntermediateDirectories: true)
 
@@ -552,9 +552,22 @@ private enum CLITestHarness {
         // Create fake installed vfox plugin directory for `nodejs` with verified provenance.
         let nodePluginDir = paths.vfoxPluginsDirURL.appendingPathComponent("nodejs", isDirectory: true)
         try FileManager.default.createDirectory(at: nodePluginDir, withIntermediateDirectories: true)
-        let provenanceStore = FileVfoxProvenanceStore(
-            storageURL: paths.cachesDirURL.appendingPathComponent("vfox_plugin_provenance.json", isDirectory: false)
-        )
+        let provenanceStore: any VfoxProvenanceStoring
+        if let stateStore {
+            provenanceStore = stateStore.vfoxProvenance
+        } else if FileManager.default.fileExists(atPath: paths.stateDBURL.path) {
+            let manager = try DatabaseManager(paths: paths, readonly: false)
+            defer { try? manager.closeAll() }
+            let verifier = VfoxProvenanceVerifier(
+                paths: paths, store: StateStore(databaseManager: manager).vfoxProvenance)
+            _ = try verifier.trustInstalledPlugin(
+                plugin: "nodejs", sourceKind: .official, pluginDirectory: nodePluginDir)
+            return
+        } else {
+            provenanceStore = FileVfoxProvenanceStore(
+                storageURL: paths.cachesDirURL.appendingPathComponent("vfox_plugin_provenance.json", isDirectory: false)
+            )
+        }
         let verifier = VfoxProvenanceVerifier(paths: paths, store: provenanceStore)
         _ = try verifier.trustInstalledPlugin(plugin: "nodejs", sourceKind: .official, pluginDirectory: nodePluginDir)
     }

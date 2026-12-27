@@ -922,31 +922,31 @@ struct CatalogAndStateDBTests {
         //    Tier 2: formula:black (FTS5 BM25 description match)
         let pythonResults = try store.search(query: "python", limit: 10)
         #expect(pythonResults.count >= 4)
-        #expect(pythonResults[0].id == "cask:python")
+        #expect(pythonResults[0].id == "cask:homebrew/cask/python")
         #expect(pythonResults[0].rankTier == 0)
-        #expect(pythonResults[1].id == "formula:python@3.13")
+        #expect(pythonResults[1].id == "formula:homebrew/core/python@3.13")
         #expect(pythonResults[1].rankTier == 1)
         #expect(pythonResults[1].isInstalled == true)
         #expect(pythonResults[1].installedVersion == "3.13.2")
         #expect(pythonResults[1].outdated == false)
-        #expect(pythonResults[2].id == "formula:python-lsp-server")
+        #expect(pythonResults[2].id == "formula:homebrew/core/python-lsp-server")
         #expect(pythonResults[2].rankTier == 1)
-        #expect(pythonResults[3].id == "formula:black")
+        #expect(pythonResults[3].id == "formula:homebrew/core/black")
         #expect(pythonResults[3].rankTier == 2)
 
         // Exact fullName match hits Tier 0.
         let fullNameResults = try store.search(query: "homebrew/core/python@3.13")
-        #expect(fullNameResults.first?.id == "formula:python@3.13")
+        #expect(fullNameResults.first?.id == "formula:homebrew/core/python@3.13")
         #expect(fullNameResults.first?.rankTier == 0)
 
         // Exact oldnamesText match hits Tier 1.
         let oldnameResults = try store.search(query: "legacy-cpp")
-        #expect(oldnameResults.first?.id == "formula:gcc")
+        #expect(oldnameResults.first?.id == "formula:homebrew/core/gcc")
         #expect(oldnameResults.first?.rankTier == 1)
 
         // Exact visual-studio-code + installed_inventory join check.
         let vscodeResults = try store.search(query: "visual-studio-code")
-        #expect(vscodeResults.first?.id == "cask:visual-studio-code")
+        #expect(vscodeResults.first?.id == "cask:homebrew/cask/visual-studio-code")
         #expect(vscodeResults.first?.rankTier == 0)
         #expect(vscodeResults.first?.installedVersion == "1.98.0")
         #expect(vscodeResults.first?.outdated == true)
@@ -954,11 +954,11 @@ struct CatalogAndStateDBTests {
         // Kind filter narrows results cleanly.
         let formulaOnlyPython = try store.search(query: "python", kind: .formula)
         #expect(formulaOnlyPython.allSatisfy { $0.record.kind == .formula })
-        #expect(formulaOnlyPython.first?.id == "formula:python@3.13")
+        #expect(formulaOnlyPython.first?.id == "formula:homebrew/core/python@3.13")
 
         // Identical token across formula & cask exercises deterministic id tie-breaking.
         let sharedResults = try store.search(query: "shared-name")
-        #expect(sharedResults.map(\.id) == ["cask:shared-name", "formula:shared-name"])
+        #expect(sharedResults.map(\.id) == ["cask:homebrew/cask/shared-name", "formula:homebrew/core/shared-name"])
 
         // Special characters & reserved FTS5 operators produce zero syntax errors.
         let cppResults = try store.search(query: "c++")
@@ -1023,7 +1023,10 @@ struct CatalogAndStateDBTests {
             updatedAt: now
         )
         try store.replaceInstalledInventory([installedFormula, installedCask])
-        #expect(try store.listInstalledInventory().map(\.id) == ["cask:coteditor", "formula:jq"])
+        #expect(
+            try store.listInstalledInventory().map(\.id) == [
+                "cask:homebrew/cask/coteditor", "formula:homebrew/core/jq",
+            ])
         #expect(try store.listInstalledInventory(kind: .cask) == [installedCask])
         #expect(try store.listInstalledInventory(outdatedOnly: true) == [installedCask])
         #expect(try store.installedRecord(kind: .cask, token: "coteditor") == installedCask)
@@ -1039,7 +1042,10 @@ struct CatalogAndStateDBTests {
             updatedAt: now
         )
         try store.replaceInstalledInventory([updatedFormula], kind: .formula)
-        #expect(try store.listInstalledInventory().map(\.id) == ["cask:coteditor", "formula:ripgrep"])
+        #expect(
+            try store.listInstalledInventory().map(\.id) == [
+                "cask:homebrew/cask/coteditor", "formula:homebrew/core/ripgrep",
+            ])
         #expect(throws: RackError.self) {
             try store.replaceInstalledInventory([installedCask], kind: .formula)
         }

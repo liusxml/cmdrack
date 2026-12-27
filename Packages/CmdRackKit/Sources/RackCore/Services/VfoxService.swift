@@ -645,8 +645,9 @@ public struct VfoxService: Sendable {
         self.eventBus = eventBus ?? engineCoordinator.eventBus
         self.nowProvider = nowProvider
         self.singleFlight = VfoxAvailableSingleFlight(onJoin: onSingleFlightJoin)
-        let resolvedProvenanceStore =
+        let resolvedProvenanceStore: any VfoxProvenanceStoring =
             provenanceStore
+            ?? stateStore?.vfoxProvenance
             ?? FileVfoxProvenanceStore(
                 storageURL: paths.cachesDirURL.appendingPathComponent("vfox_plugin_provenance.json", isDirectory: false)
             )

@@ -61,6 +61,8 @@ public enum DiagnosticSource: String, Codable, Sendable, Equatable, Hashable, Ca
 public enum SyncSource: String, Codable, Sendable, Equatable, Hashable, CaseIterable {
     case brewFormula = "brew_formula"
     case brewCask = "brew_cask"
+    case brewPackages = "brew_packages"
+    case brewAdvisories = "brew_advisories"
     case vfoxRegistry = "vfox_registry"
     case brewInstalled = "brew_installed"
 }
@@ -497,9 +499,14 @@ public struct BrewCatalogRecord: Codable, Sendable, Equatable, Identifiable {
     public let oldnamesText: String
     public let desc: String
     public let version: String
+    public let versionScheme: Int
+    public let revision: Int
     public let tap: String
     public let runtimeOwner: String?
     public let hasPkgArtifact: Bool
+    public let hasService: Bool
+    public let kegOnly: Bool
+    public let autoUpdates: Bool
     public let deprecated: Bool
     public let disabled: Bool
 
@@ -512,13 +519,19 @@ public struct BrewCatalogRecord: Codable, Sendable, Equatable, Identifiable {
         oldnamesText: String = "",
         desc: String = "",
         version: String = "",
-        tap: String = "homebrew/core",
+        versionScheme: Int = 0,
+        revision: Int = 0,
+        tap: String? = nil,
         runtimeOwner: String? = nil,
         hasPkgArtifact: Bool = false,
+        hasService: Bool = false,
+        kegOnly: Bool = false,
+        autoUpdates: Bool = false,
         deprecated: Bool = false,
         disabled: Bool = false
     ) {
-        self.id = "\(kind.rawValue):\(token)"
+        let normalizedTap = BrewPackageID.normalizeTap(tap, for: kind)
+        self.id = BrewPackageID.canonical(kind: kind, token: token, tap: normalizedTap)
         self.kind = kind
         self.token = token
         self.fullName = fullName ?? token
@@ -527,9 +540,14 @@ public struct BrewCatalogRecord: Codable, Sendable, Equatable, Identifiable {
         self.oldnamesText = oldnamesText
         self.desc = desc
         self.version = version
-        self.tap = tap
+        self.versionScheme = versionScheme
+        self.revision = revision
+        self.tap = normalizedTap
         self.runtimeOwner = runtimeOwner
         self.hasPkgArtifact = hasPkgArtifact
+        self.hasService = hasService
+        self.kegOnly = kegOnly
+        self.autoUpdates = autoUpdates
         self.deprecated = deprecated
         self.disabled = disabled
     }
@@ -611,7 +629,7 @@ public struct InstalledInventoryRecord: Codable, Sendable, Equatable, Identifiab
         appPaths: [String] = [],
         updatedAt: Date = Date()
     ) {
-        self.id = "\(kind.rawValue):\(token)"
+        self.id = BrewPackageID.canonical(kind: kind, token: token, tap: tap)
         self.kind = kind
         self.token = token
         self.tap = tap

@@ -132,7 +132,8 @@ private func drainVfoxEvents(
 private func createFakeInstalledPlugin(
     named name: String,
     under pluginsDir: URL,
-    trustIn paths: AppPaths? = nil
+    trustIn paths: AppPaths? = nil,
+    stateStore: StateStore? = nil
 ) throws -> URL {
     let pluginDir = pluginsDir.appendingPathComponent(name, isDirectory: true)
     let hooksDir = pluginDir.appendingPathComponent("hooks", isDirectory: true)
@@ -142,9 +143,11 @@ private func createFakeInstalledPlugin(
     try Data("function PLUGIN:Available(ctx) return {} end\n".utf8)
         .write(to: hooksDir.appendingPathComponent("available.lua"))
     if let paths {
-        let store = FileVfoxProvenanceStore(
-            storageURL: paths.cachesDirURL.appendingPathComponent("vfox_plugin_provenance.json", isDirectory: false)
-        )
+        let store: any VfoxProvenanceStoring =
+            stateStore?.vfoxProvenance
+            ?? FileVfoxProvenanceStore(
+                storageURL: paths.cachesDirURL.appendingPathComponent("vfox_plugin_provenance.json", isDirectory: false)
+            )
         let verifier = VfoxProvenanceVerifier(paths: paths, store: store)
         _ = try verifier.trustInstalledPlugin(
             plugin: name,
@@ -486,9 +489,15 @@ struct VfoxServiceTests {
         #expect(runner.recordedSpecs.isEmpty)
 
         // Install plugin directories (nodejs & python in $VFOX_HOME/plugin, java in legacy ~/.version-fox/plugin).
-        _ = try createFakeInstalledPlugin(named: "nodejs", under: paths.vfoxPluginsDirURL, trustIn: paths)
-        _ = try createFakeInstalledPlugin(named: "python", under: paths.vfoxPluginsDirURL, trustIn: paths)
-        _ = try createFakeInstalledPlugin(named: "java", under: paths.vfoxLegacyPluginsDirURL, trustIn: paths)
+        _ = try createFakeInstalledPlugin(
+            named: "nodejs", under: paths.vfoxPluginsDirURL, trustIn: paths, stateStore: stateStore
+        )
+        _ = try createFakeInstalledPlugin(
+            named: "python", under: paths.vfoxPluginsDirURL, trustIn: paths, stateStore: stateStore
+        )
+        _ = try createFakeInstalledPlugin(
+            named: "java", under: paths.vfoxLegacyPluginsDirURL, trustIn: paths, stateStore: stateStore
+        )
 
         // 2. Single-Flight concurrency test: 5 concurrent callers trigger ONLY 1 subprocess!
         let concurrentResults = try await withThrowingTaskGroup(of: VfoxAvailableVersionsResult.self) { group in
@@ -838,12 +847,7 @@ struct VfoxServiceTests {
 
         let emptyPluginDir = paths.vfoxPluginsDirURL.appendingPathComponent("emptyplug", isDirectory: true)
         try FileManager.default.createDirectory(at: emptyPluginDir, withIntermediateDirectories: true)
-        let edgeVerifier = VfoxProvenanceVerifier(
-            paths: paths,
-            store: FileVfoxProvenanceStore(
-                storageURL: paths.cachesDirURL.appendingPathComponent("vfox_plugin_provenance.json", isDirectory: false)
-            )
-        )
+        let edgeVerifier = VfoxProvenanceVerifier(paths: paths, store: stateStore.vfoxProvenance)
         _ = try edgeVerifier.trustInstalledPlugin(
             plugin: "nonlua",
             sourceKind: .official,
@@ -1025,7 +1029,9 @@ struct VfoxServiceTests {
         #expect(bunEntry.installedVersions == ["1.2.4"])
 
         // 7. installVersion when plugin & version already exist -> skips add & use -g; interactive failure throws.
-        _ = try createFakeInstalledPlugin(named: "bun", under: paths.vfoxPluginsDirURL, trustIn: paths)
+        _ = try createFakeInstalledPlugin(
+            named: "bun", under: paths.vfoxPluginsDirURL, trustIn: paths, stateStore: stateStore
+        )
         let existingChain = try await service1.installVersion(plugin: "bun", version: "1.2.5")
         #expect(!existingChain.didAddPlugin)
         #expect(!existingChain.didSetGlobalDefault)
@@ -1689,8 +1695,12 @@ struct VfoxServiceTests {
 
         let projectDir = tempDir.appendingPathComponent("demo-project", isDirectory: true)
         try FileManager.default.createDirectory(at: projectDir, withIntermediateDirectories: true)
-        _ = try createFakeInstalledPlugin(named: "nodejs", under: paths.vfoxPluginsDirURL, trustIn: paths)
-        _ = try createFakeInstalledPlugin(named: "my-custom", under: paths.vfoxPluginsDirURL, trustIn: paths)
+        _ = try createFakeInstalledPlugin(
+            named: "nodejs", under: paths.vfoxPluginsDirURL, trustIn: paths, stateStore: stateStore
+        )
+        _ = try createFakeInstalledPlugin(
+            named: "my-custom", under: paths.vfoxPluginsDirURL, trustIn: paths, stateStore: stateStore
+        )
 
         let doctorAdoptedJSON = """
             {"ok": true, "findings": []}
