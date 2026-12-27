@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import MachO
 import RackCore
 import Testing
 import os
@@ -61,14 +62,43 @@ private enum CLITestHarness {
         return root
     }
 
-    static func isThreadSanitizerActive() -> Bool {
+    static func isInstrumentedRuntime() -> Bool {
         let env = ProcessInfo.processInfo.environment
-        if env["DYLD_INSERT_LIBRARIES"]?.contains("tsan") == true || env["TSAN_OPTIONS"] != nil {
+        if env["DYLD_INSERT_LIBRARIES"]?.contains("tsan") == true
+            || env["TSAN_OPTIONS"] != nil
+            || env["LLVM_PROFILE_FILE"] != nil
+        {
             return true
         }
         // macOS RTLD_DEFAULT == (void *)-2; detects linked libclang_rt.tsan_osx_dynamic.dylib
-        // when SwiftPM runs `swift test --sanitize=thread` without DYLD_INSERT_LIBRARIES.
-        return unsafe (dlsym(UnsafeMutableRawPointer(bitPattern: -2), "__tsan_init") != nil)
+        // when SwiftPM runs --sanitize=thread without DYLD_INSERT_LIBRARIES.
+        let defaultHandle = unsafe UnsafeMutableRawPointer(bitPattern: -2)
+        if unsafe dlsym(defaultHandle, "__tsan_init") != nil {
+            return true
+        }
+        // SwiftPM --enable-code-coverage links libclang_rt.profile_osx.a with local symbols,
+        // so probe the emitted __DATA/__llvm_prf_cnts Mach-O section instead of dlsym.
+        return hasLLVMCoverageSection()
+    }
+
+    private static func hasLLVMCoverageSection() -> Bool {
+        let imageCount = _dyld_image_count()
+        for index in 0..<imageCount {
+            guard let namePtr = unsafe _dyld_get_image_name(index) else { continue }
+            let imageName = unsafe String(cString: namePtr)
+            guard imageName.contains("CmdRackCLITests") || imageName.contains("RackCore") else { continue }
+            guard let headerPtr = unsafe _dyld_get_image_header(index),
+                unsafe headerPtr.pointee.magic == MH_MAGIC_64
+            else { continue }
+            var sectionSize: UInt = 0
+            let hasSection = unsafe headerPtr.withMemoryRebound(to: mach_header_64.self, capacity: 1) { header64 in
+                unsafe getsectiondata(header64, "__DATA", "__llvm_prf_cnts", &sectionSize) != nil
+            }
+            if hasSection {
+                return true
+            }
+        }
+        return false
     }
 
     static func isolatedEnvironment(
@@ -2636,9 +2666,9 @@ struct MCPProtocolTests {
         _ = try session.closeAndWait()
 
         // Sanity bound over audited stdio JSON-RPC round-trip (includes mcp.jsonl AdvisoryFileLock + os_log + pipe I/O
-        // under parallel subprocess contention; non-TSan P95 < 50 ms, TSan < 100 ms).
-        let isSanitized = CLITestHarness.isThreadSanitizerActive()
-        let limitMS = isSanitized ? 100.0 : 50.0
+        // under parallel subprocess contention; plain P95 < 50 ms, TSan or LLVM coverage instrumented < 100 ms).
+        let isInstrumented = CLITestHarness.isInstrumentedRuntime()
+        let limitMS = isInstrumented ? 100.0 : 50.0
         #expect(p95(inspectSamples) < limitMS)
         #expect(p95(searchSamples) < limitMS)
         #expect(p95(inventorySamples) < limitMS)
