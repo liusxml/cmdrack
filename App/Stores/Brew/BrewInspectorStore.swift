@@ -2,15 +2,45 @@ import Foundation
 import Observation
 import RackCore
 
+enum BrewInspectorTab: String, CaseIterable, Identifiable, Sendable {
+    case info
+    case deps
+    case source
+    case health
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .info:
+            String(localized: "brew.inspector.tab.info", defaultValue: "Info", table: "BrewInspector")
+        case .deps:
+            String(localized: "brew.inspector.tab.deps", defaultValue: "Deps", table: "BrewInspector")
+        case .source:
+            String(localized: "brew.inspector.tab.source", defaultValue: "Source", table: "BrewInspector")
+        case .health:
+            String(localized: "brew.inspector.tab.health", defaultValue: "Health", table: "BrewInspector")
+        }
+    }
+
+    var accessibilityID: String {
+        "cmdrack.brew.inspector.tab.\(rawValue)"
+    }
+}
+
 extension BrewStore {
     // MARK: - Selection & Package Detail Inspector
 
     internal func handleSelectionChanged() {
         detailLoadTask?.cancel()
         requiredByLoadTask?.cancel()
+        sourceLoadTask?.cancel()
+        linkageLoadTask?.cancel()
         detailErrorMessage = nil
         selectedRequiredBy = []
         isLoadingRequiredBy = false
+        selectedSourceState = .idle
+        selectedLinkageState = .idle
 
         guard let result = selectedResult else {
             selectedDetail = nil
@@ -21,6 +51,11 @@ extension BrewStore {
 
         updateSelectedGuardrail(for: result)
         loadDetail(for: result)
+        if selectedInspectorTab == .source {
+            loadRubySourceIfNeeded(force: false)
+        } else if selectedInspectorTab == .health {
+            loadMachOLinkageIfNeeded(force: false)
+        }
     }
 
     internal func updateSelectedGuardrail(for result: BrewSearchResult?) {
@@ -92,6 +127,132 @@ extension BrewStore {
         }
     }
 
+    // MARK: - Verified Ruby Source & Mach-O Linkage
+
+    func loadRubySourceIfNeeded(force: Bool = false) {
+        guard let result = selectedResult, let appState else { return }
+        if !force, selectedSourceState.value?.packageID == result.id {
+            return
+        }
+        sourceLoadTask?.cancel()
+        let targetID = result.id
+
+        if appState.isUITestMode || appState.isPreviewMode {
+            let relPath = BrewRubySourceLoader.relativeSourcePath(
+                kind: result.record.kind,
+                token: result.record.token
+            )
+            let url =
+                BrewRubySourceLoader.remoteRawURL(
+                    kind: result.record.kind,
+                    token: result.record.token,
+                    tap: result.record.tap
+                ) ?? URL(fileURLWithPath: "/opt/homebrew/\(relPath)")
+            let sample = BrewRubySourceDocument(
+                packageID: result.id,
+                token: result.record.token,
+                kind: result.record.kind,
+                tap: result.record.tap,
+                relativePath: relPath,
+                sourceURL: url,
+                origin: .localTap,
+                content: "# Offline preview placeholder for \(result.record.token)\n",
+                sha256: String(repeating: "0", count: 64),
+                expectedSHA256: nil,
+                isDigestVerified: false
+            )
+            selectedSourceState = .loaded(sample)
+            return
+        }
+
+        selectedSourceState.beginLoading()
+        let loader = BrewRubySourceLoader(
+            paths: appState.paths,
+            httpFetcher: appState.httpFetcher,
+            catalogStore: appState.catalogStore
+        )
+        sourceLoadTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                let document = try await loader.loadSource(
+                    kind: result.record.kind,
+                    token: result.record.token,
+                    tap: result.record.tap
+                )
+                guard !Task.isCancelled, self.selectedResultID == targetID else { return }
+                self.selectedSourceState = .loaded(document)
+            } catch {
+                guard !Task.isCancelled, self.selectedResultID == targetID else { return }
+                self.selectedSourceState = .failed(
+                    message: CredentialRedactor.redact(error.localizedDescription),
+                    previous: nil
+                )
+            }
+        }
+    }
+
+    func loadMachOLinkageIfNeeded(force: Bool = false) {
+        guard let result = selectedResult, let appState else { return }
+        guard result.record.kind == .formula, let installedVersion = result.installedVersion,
+            !installedVersion.isEmpty
+        else {
+            selectedLinkageState = .idle
+            return
+        }
+        let kegURL = appState.paths.homebrewCellarURL
+            .appendingPathComponent(result.record.token, isDirectory: true)
+            .appendingPathComponent(installedVersion, isDirectory: true)
+        if !force, selectedLinkageState.value?.kegPath == kegURL.standardizedFileURL.path {
+            return
+        }
+        linkageLoadTask?.cancel()
+        let targetID = result.id
+
+        if appState.isUITestMode || appState.isPreviewMode {
+            let report = BrewKegLinkageReport(
+                kegPath: kegURL.standardizedFileURL.path,
+                scannedBinaryCount: 0,
+                binaries: [],
+                brokenDylibs: [],
+                variableDylibs: [],
+                weakMissingDylibs: [],
+                systemDylibCount: 0
+            )
+            selectedLinkageState = .loaded(report)
+            return
+        }
+
+        selectedLinkageState.beginLoading()
+        linkageLoadTask = Task { @MainActor [weak self] in
+            let report = await Task.detached(priority: .utility) {
+                BrewMachOLinkageScanner().scanKeg(at: kegURL)
+            }.value
+            guard !Task.isCancelled, let self, self.selectedResultID == targetID else { return }
+            self.selectedLinkageState = .loaded(report)
+        }
+    }
+
+    func formatLinkageReport(_ report: BrewKegLinkageReport) -> String {
+        var lines = [
+            "keg: \(report.kegPath)",
+            "binaries: \(report.scannedBinaryCount)",
+            "system_dylibs: \(report.systemDylibCount)",
+            "broken: \(report.brokenDylibs.count)",
+            "variable_rpath: \(report.variableDylibs.count)",
+            "weak_missing: \(report.weakMissingDylibs.count)",
+        ]
+        for finding in report.brokenDylibs {
+            lines.append("BROKEN [\(finding.command.rawValue)] \(finding.binaryPath) -> \(finding.installName)")
+        }
+        for finding in report.variableDylibs {
+            lines.append("VARIABLE [\(finding.command.rawValue)] \(finding.binaryPath) -> \(finding.installName)")
+        }
+        for finding in report.weakMissingDylibs {
+            lines.append("WEAK_MISSING [\(finding.command.rawValue)] \(finding.binaryPath) -> \(finding.installName)")
+        }
+        return lines.joined(separator: "\n")
+    }
+
     internal func makeOfflineDetail(for result: BrewSearchResult, appState: AppShellState) -> BrewPackageDetail {
         let installed = try? appState.catalogStore.installedRecord(kind: result.record.kind, token: result.record.token)
         let installedVersions = [result.installedVersion ?? installed?.installedVersion].compactMap { $0 }
@@ -157,5 +318,4 @@ extension BrewStore {
         guard joined.count > maxLength else { return joined }
         return String(joined.prefix(maxLength - 1)) + "…"
     }
-
 }

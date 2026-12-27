@@ -1,15 +1,14 @@
 import RackCore
 import SwiftUI
 
-/// Right-hand native `.inspector` content for `Apps · brew`.
+/// Right-hand native `.inspector` content for `Apps · brew` (`min: 300, ideal: 350, max: 420`).
 ///
-/// Hosts package metadata, a single primary CTA (`Install…` or `Upgrade…`), non-destructive
-/// `Copy CLI` with auto-resetting `Copied` feedback, overflow `…` menu (reserving Phase 6
-/// `Reinstall…` / `Pin / Unpin` slots), and unified `RackSectionCard` / `RackCodeContainer` blocks.
+/// Hosts package header, single primary CTA, compact 4-tab segmented switcher (`Info` / `Deps` /
+/// `Source` / `Health`), and lightweight tab subviews.
 struct BrewPackageInspector: View {
     @Environment(\.openURL) private var openURL
 
-    let store: BrewStore
+    @Bindable var store: BrewStore
     let isAppWriteTaskActive: Bool
 
     @State private var didCopyCommand = false
@@ -23,7 +22,16 @@ struct BrewPackageInspector: View {
                         headerSection(result: result, detail: store.selectedDetail)
                         actionBar(result: result)
 
-                        if let detailError = store.detailErrorMessage {
+                        Picker("", selection: $store.selectedInspectorTab) {
+                            ForEach(BrewInspectorTab.allCases) { tab in
+                                Text(tab.title).tag(tab).accessibilityIdentifier(tab.accessibilityID)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        .accessibilityIdentifier("cmdrack.brew.inspector.tabs")
+
+                        if let detailError = store.detailErrorMessage, store.selectedInspectorTab == .info {
                             RackInlineBanner(
                                 severity: .warning,
                                 style: .insetCard,
@@ -31,29 +39,15 @@ struct BrewPackageInspector: View {
                             )
                         }
 
-                        if let detail = store.selectedDetail {
-                            metadataCard(detail: detail)
-
-                            if !detail.dependencies.isEmpty {
-                                dependenciesCard(dependencies: detail.dependencies)
-                            }
-
-                            if result.record.kind == .formula && result.isInstalled
-                                && (store.isLoadingRequiredBy || !store.selectedRequiredBy.isEmpty)
-                            {
-                                requiredByCard(
-                                    dependents: store.selectedRequiredBy,
-                                    isLoading: store.isLoadingRequiredBy
-                                )
-                            }
-
-                            if !detail.appPaths.isEmpty {
-                                appPathsCard(paths: detail.appPaths)
-                            }
-
-                            if let sanitizedCaveats = store.sanitizedSelectedDetailCaveats {
-                                caveatsCard(sanitizedCaveats: sanitizedCaveats)
-                            }
+                        switch store.selectedInspectorTab {
+                        case .info:
+                            BrewInspectorInfoTab(store: store)
+                        case .deps:
+                            BrewInspectorDepsTab(store: store, result: result)
+                        case .source:
+                            BrewInspectorSourceTab(store: store)
+                        case .health:
+                            BrewInspectorHealthTab(store: store, result: result)
                         }
                     }
                     .padding(RackSpacing.md)
@@ -77,6 +71,13 @@ struct BrewPackageInspector: View {
                 )
             }
         }
+        .onChange(of: store.selectedInspectorTab) { _, tab in
+            if tab == .source {
+                store.loadRubySourceIfNeeded(force: false)
+            } else if tab == .health {
+                store.loadMachOLinkageIfNeeded(force: false)
+            }
+        }
         .onChange(of: store.selectedResultID) { _, _ in
             copyResetTask?.cancel()
             copyResetTask = nil
@@ -98,16 +99,12 @@ struct BrewPackageInspector: View {
                     .foregroundStyle(.primary)
                     .textSelection(.enabled)
 
-                RackStatusBadge(
-                    result.record.kind == .cask ? "Cask" : "Formula",
-                    tone: .neutral
-                )
+                RackStatusBadge(result.record.kind == .cask ? "Cask" : "Formula", tone: .neutral)
 
                 if store.isLoadingDetail {
                     ProgressView()
                         .controlSize(.small)
                 }
-
                 Spacer(minLength: RackSpacing.xxs)
             }
 
@@ -149,7 +146,6 @@ struct BrewPackageInspector: View {
                         systemImage: "lock.fill"
                     )
                 }
-
                 HStack(spacing: RackSpacing.xs) {
                     if isPinned {
                         let pinLabel =
@@ -166,34 +162,23 @@ struct BrewPackageInspector: View {
                                     table: "CoreViews"
                                 )
                             }
-                        RackStatusBadge(
-                            pinLabel,
-                            tone: .neutral,
-                            systemImage: "pin.fill"
-                        )
+                        RackStatusBadge(pinLabel, tone: .neutral, systemImage: "pin.fill")
                     }
-
                     if isDeprecated {
                         RackStatusBadge(
                             String(
-                                localized: "brew.inspector.badge.deprecated",
-                                defaultValue: "Deprecated",
+                                localized: "brew.inspector.badge.deprecated", defaultValue: "Deprecated",
                                 table: "CoreViews"
                             ),
-                            tone: .warning,
-                            systemImage: "exclamationmark.triangle.fill"
+                            tone: .warning, systemImage: "exclamationmark.triangle.fill"
                         )
                     }
-
                     if isDisabled {
                         RackStatusBadge(
                             String(
-                                localized: "brew.inspector.badge.disabled",
-                                defaultValue: "Disabled",
-                                table: "CoreViews"
+                                localized: "brew.inspector.badge.disabled", defaultValue: "Disabled", table: "CoreViews"
                             ),
-                            tone: .destructive,
-                            systemImage: "nosign"
+                            tone: .destructive, systemImage: "nosign"
                         )
                     }
                 }
@@ -201,7 +186,7 @@ struct BrewPackageInspector: View {
         }
     }
 
-    // MARK: - Action Bar (Single Primary CTA + Non-Destructive Copy CLI + Overflow Menu)
+    // MARK: - Action Bar
 
     private func actionBar(result: BrewSearchResult) -> some View {
         let isBusy = store.isPlanningMutation || store.isExecutingMutation || isAppWriteTaskActive
@@ -214,7 +199,6 @@ struct BrewPackageInspector: View {
                 overflowMenu(result: result)
                 Spacer(minLength: 0)
             }
-
             VStack(alignment: .leading, spacing: RackSpacing.xs) {
                 HStack(spacing: RackSpacing.xs) {
                     primaryAndLifecycleButtons(result: result, isBusy: isBusy)
@@ -244,18 +228,11 @@ struct BrewPackageInspector: View {
             } label: {
                 HStack(spacing: RackSpacing.xxs) {
                     if store.isPlanningMutation {
-                        ProgressView()
-                            .controlSize(.small)
+                        ProgressView().controlSize(.small)
                     } else {
                         Image(systemName: "arrow.down.circle.fill")
                     }
-                    Text(
-                        String(
-                            localized: "brew.action.install",
-                            defaultValue: "Install…",
-                            table: "CoreViews"
-                        )
-                    )
+                    Text(String(localized: "brew.action.install", defaultValue: "Install…", table: "CoreViews"))
                 }
             }
             .buttonStyle(.borderedProminent)
@@ -267,18 +244,12 @@ struct BrewPackageInspector: View {
                 Button {
                     Task {
                         await store.preparePlan(
-                            action: .upgrade,
-                            kind: result.record.kind,
-                            target: result.record.token
+                            action: .upgrade, kind: result.record.kind, target: result.record.token
                         )
                     }
                 } label: {
                     Label(
-                        String(
-                            localized: "brew.action.upgrade",
-                            defaultValue: "Upgrade…",
-                            table: "CoreViews"
-                        ),
+                        String(localized: "brew.action.upgrade", defaultValue: "Upgrade…", table: "CoreViews"),
                         systemImage: "arrow.up.circle.fill"
                     )
                 }
@@ -287,22 +258,15 @@ struct BrewPackageInspector: View {
                 .disabled(isBusy)
                 .accessibilityIdentifier("cmdrack.brew.upgrade")
             }
-
             Button(role: .destructive) {
                 Task {
                     await store.preparePlan(
-                        action: .uninstall,
-                        kind: result.record.kind,
-                        target: result.record.token
+                        action: .uninstall, kind: result.record.kind, target: result.record.token
                     )
                 }
             } label: {
                 Label(
-                    String(
-                        localized: "brew.action.uninstall",
-                        defaultValue: "Uninstall…",
-                        table: "CoreViews"
-                    ),
+                    String(localized: "brew.action.uninstall", defaultValue: "Uninstall…", table: "CoreViews"),
                     systemImage: "trash"
                 )
             }
@@ -345,18 +309,12 @@ struct BrewPackageInspector: View {
                 Button {
                     Task {
                         await store.preparePlan(
-                            action: .reinstall,
-                            kind: result.record.kind,
-                            target: result.record.token
+                            action: .reinstall, kind: result.record.kind, target: result.record.token
                         )
                     }
                 } label: {
                     Label(
-                        String(
-                            localized: "brew.action.reinstall",
-                            defaultValue: "Reinstall…",
-                            table: "CoreViews"
-                        ),
+                        String(localized: "brew.action.reinstall", defaultValue: "Reinstall…", table: "CoreViews"),
                         systemImage: "arrow.clockwise"
                     )
                 }
@@ -365,9 +323,7 @@ struct BrewPackageInspector: View {
                 Button {
                     Task {
                         await store.togglePin(
-                            kind: result.record.kind,
-                            target: result.record.token,
-                            currentlyPinned: isPinned
+                            kind: result.record.kind, target: result.record.token, currentlyPinned: isPinned
                         )
                     }
                 } label: {
@@ -420,10 +376,7 @@ struct BrewPackageInspector: View {
                 } label: {
                     Label(
                         String(
-                            localized: "brew.action.open_homepage",
-                            defaultValue: "Open Homepage",
-                            table: "CoreViews"
-                        ),
+                            localized: "brew.action.open_homepage", defaultValue: "Open Homepage", table: "CoreViews"),
                         systemImage: "safari"
                     )
                 }
@@ -437,311 +390,6 @@ struct BrewPackageInspector: View {
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
         .fixedSize()
-        .accessibilityLabel(
-            String(localized: "brew.action.more", defaultValue: "More Actions", table: "CoreViews")
-        )
-    }
-
-    // MARK: - Detail Cards (L1 RackSectionCard + L2 RackCodeContainer)
-
-    private func metadataCard(detail: BrewPackageDetail) -> some View {
-        RackSectionCard(
-            title: String(
-                localized: "brew.inspector.section.metadata",
-                defaultValue: "Package Metadata",
-                table: "CoreViews"
-            ),
-            systemImage: "info.circle"
-        ) {
-            Grid(alignment: .leading, horizontalSpacing: RackSpacing.md, verticalSpacing: RackSpacing.xs) {
-                GridRow {
-                    Text(
-                        String(
-                            localized: "brew.inspector.field.version",
-                            defaultValue: "Latest Version",
-                            table: "CoreViews"
-                        )
-                    )
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-
-                    Text(detail.version.isEmpty ? "—" : detail.version)
-                        .font(RackTypography.code)
-                        .textSelection(.enabled)
-                }
-
-                GridRow {
-                    Text(
-                        String(
-                            localized: "brew.inspector.field.installed",
-                            defaultValue: "Installed",
-                            table: "CoreViews"
-                        )
-                    )
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-
-                    Text(
-                        detail.installedVersions.isEmpty
-                            ? String(
-                                localized: "brew.inspector.not_installed",
-                                defaultValue: "Not installed",
-                                table: "CoreViews"
-                            )
-                            : detail.installedVersions.joined(separator: ", ")
-                    )
-                    .font(RackTypography.code)
-                    .textSelection(.enabled)
-                }
-
-                if !detail.homepage.isEmpty {
-                    GridRow {
-                        Text(
-                            String(
-                                localized: "brew.inspector.field.homepage",
-                                defaultValue: "Homepage",
-                                table: "CoreViews"
-                            )
-                        )
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-
-                        if let homepageURL = RackURLValidator.validatedHTTPURL(from: detail.homepage) {
-                            Link(detail.homepage, destination: homepageURL)
-                                .font(.caption)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                        } else if let sanitizedHomepage = store.sanitizedSelectedDetailHomepage {
-                            Text(sanitizedHomepage)
-                                .font(RackTypography.code)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                                .textSelection(.enabled)
-                        }
-                    }
-                }
-
-                if let installedOnRequest = detail.installedOnRequest {
-                    GridRow {
-                        Text(
-                            String(
-                                localized: "brew.inspector.field.install_type",
-                                defaultValue: "Install Type",
-                                table: "CoreViews"
-                            )
-                        )
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-
-                        Text(
-                            installedOnRequest
-                                ? String(
-                                    localized: "brew.inspector.install_type.leaf",
-                                    defaultValue: "Top-Level (Leaf)",
-                                    table: "CoreViews"
-                                )
-                                : String(
-                                    localized: "brew.inspector.install_type.dependency",
-                                    defaultValue: "Installed as Dependency",
-                                    table: "CoreViews"
-                                )
-                        )
-                        .font(.caption)
-                        .foregroundStyle(.primary)
-                    }
-                }
-
-                if detail.pinned {
-                    GridRow {
-                        Text(
-                            String(
-                                localized: "brew.inspector.field.pinned",
-                                defaultValue: "Upgrade Pin",
-                                table: "CoreViews"
-                            )
-                        )
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-
-                        let pinValue =
-                            if let pinnedVersion = detail.pinnedVersion, !pinnedVersion.isEmpty {
-                                String(
-                                    localized: "brew.inspector.badge.pinned_version",
-                                    defaultValue: "Pinned (\(pinnedVersion))",
-                                    table: "CoreViews"
-                                )
-                            } else {
-                                String(
-                                    localized: "brew.inspector.badge.pinned",
-                                    defaultValue: "Pinned",
-                                    table: "CoreViews"
-                                )
-                            }
-                        Text(pinValue)
-                            .font(.caption)
-                            .foregroundStyle(.primary)
-                    }
-                }
-
-                if detail.hasService {
-                    GridRow {
-                        Text(
-                            String(
-                                localized: "brew.inspector.field.service",
-                                defaultValue: "Background Service",
-                                table: "CoreViews"
-                            )
-                        )
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-
-                        Text(
-                            String(
-                                localized: "brew.inspector.service.available",
-                                defaultValue: "Supported",
-                                table: "CoreViews"
-                            )
-                        )
-                        .font(.caption)
-                        .foregroundStyle(.primary)
-                    }
-                }
-
-                if detail.kegOnly {
-                    GridRow {
-                        Text(
-                            String(
-                                localized: "brew.inspector.field.keg_only",
-                                defaultValue: "PATH Linking",
-                                table: "CoreViews"
-                            )
-                        )
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-
-                        Text(
-                            String(
-                                localized: "brew.inspector.keg_only.value",
-                                defaultValue: "Keg-Only (not linked into PATH)",
-                                table: "CoreViews"
-                            )
-                        )
-                        .font(.caption)
-                        .foregroundStyle(.primary)
-                    }
-                }
-
-                if detail.autoUpdates {
-                    GridRow {
-                        Text(
-                            String(
-                                localized: "brew.inspector.field.auto_updates",
-                                defaultValue: "Auto-Updates",
-                                table: "CoreViews"
-                            )
-                        )
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-
-                        Text(
-                            String(
-                                localized: "brew.inspector.auto_updates.value",
-                                defaultValue: "Managed by App",
-                                table: "CoreViews"
-                            )
-                        )
-                        .font(.caption)
-                        .foregroundStyle(.primary)
-                    }
-                }
-            }
-        }
-    }
-
-    private func requiredByCard(dependents: [String], isLoading: Bool) -> some View {
-        RackSectionCard(
-            title: String(
-                localized: "brew.inspector.section.required_by",
-                defaultValue: "Required By (\(dependents.count))",
-                table: "CoreViews"
-            ),
-            systemImage: "arrow.triangle.pull"
-        ) {
-            if isLoading {
-                HStack(spacing: RackSpacing.xs) {
-                    ProgressView()
-                        .controlSize(.small)
-                    Text(
-                        String(
-                            localized: "brew.inspector.required_by.loading",
-                            defaultValue: "Checking installed reverse dependents…",
-                            table: "CoreViews"
-                        )
-                    )
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                }
-            } else {
-                Text(dependents.joined(separator: ", "))
-                    .font(RackTypography.code)
-                    .foregroundStyle(.secondary)
-                    .textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-    }
-
-    private func dependenciesCard(dependencies: [String]) -> some View {
-        RackSectionCard(
-            title: String(
-                localized: "brew.inspector.section.dependencies",
-                defaultValue: "Dependencies (\(dependencies.count))",
-                table: "CoreViews"
-            ),
-            systemImage: "point.3.connected.trianglepath.dotted"
-        ) {
-            Text(dependencies.joined(separator: ", "))
-                .font(RackTypography.code)
-                .foregroundStyle(.secondary)
-                .textSelection(.enabled)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-    }
-
-    private func appPathsCard(paths: [String]) -> some View {
-        RackSectionCard(
-            title: String(
-                localized: "brew.inspector.section.app_paths",
-                defaultValue: "Installed App Bundles",
-                table: "CoreViews"
-            ),
-            systemImage: "app.badge.checkmark"
-        ) {
-            VStack(alignment: .leading, spacing: RackSpacing.xxs) {
-                ForEach(paths, id: \.self) { appPath in
-                    Text(appPath)
-                        .font(RackTypography.code)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .textSelection(.enabled)
-                }
-            }
-        }
-    }
-
-    private func caveatsCard(sanitizedCaveats: String) -> some View {
-        RackSectionCard(
-            title: String(
-                localized: "brew.inspector.section.caveats",
-                defaultValue: "Caveats (Sanitized)",
-                table: "CoreViews"
-            ),
-            systemImage: "text.alignleft"
-        ) {
-            // Horizontal-only scroll inside the Inspector's outer vertical ScrollView to avoid nested vertical scroll capture.
-            RackCodeContainer(text: sanitizedCaveats, axes: .horizontal)
-        }
+        .accessibilityLabel(String(localized: "brew.action.more", defaultValue: "More Actions", table: "CoreViews"))
     }
 }

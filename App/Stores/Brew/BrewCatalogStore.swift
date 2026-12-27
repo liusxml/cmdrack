@@ -172,6 +172,9 @@ final class BrewStore {
     }
 
     var selectedResult: BrewSearchResult?
+    var selectedInspectorTab: BrewInspectorTab = .info
+    var selectedSourceState: LoadableState<BrewRubySourceDocument> = .idle
+    var selectedLinkageState: LoadableState<BrewKegLinkageReport> = .idle
     var rowSnapshots: [BrewRowSnapshot] = []
     var resultsByID: [String: BrewSearchResult] = [:]
     var sanitizedDescriptionsByID: [String: String] = [:]
@@ -243,6 +246,8 @@ final class BrewStore {
     @ObservationIgnored internal let searchGate = LatestTaskGate()
     @ObservationIgnored internal var detailLoadTask: Task<Void, Never>?
     @ObservationIgnored internal var requiredByLoadTask: Task<Void, Never>?
+    @ObservationIgnored internal var sourceLoadTask: Task<Void, Never>?
+    @ObservationIgnored internal var linkageLoadTask: Task<Void, Never>?
     @ObservationIgnored internal var maintenancePreviewTask: Task<Void, Never>?
     @ObservationIgnored internal var hasStarted = false
     @ObservationIgnored internal var needsRefresh = false

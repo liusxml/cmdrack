@@ -1,0 +1,188 @@
+{
+  "sourceLanguage": "en",
+  "strings": {
+    "brew.inspector.deps.empty": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "No declared dependencies." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "无已声明依赖。" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "無已宣告相依套件。" } }
+      }
+    },
+    "brew.inspector.health.broken": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Broken Dylibs" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "损坏的动态库" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "損毀的動態函式庫" } }
+      }
+    },
+    "brew.inspector.health.copy_report": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Copy Report" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "复制报告" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "複製報告" } }
+      }
+    },
+    "brew.inspector.health.field.binaries": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Mach-O Binaries" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "Mach-O 二进制" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "Mach-O 二進位檔" } }
+      }
+    },
+    "brew.inspector.health.field.system_libs": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "System Libs" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "系统动态库" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "系統動態庫" } }
+      }
+    },
+    "brew.inspector.health.loading": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Scanning Mach-O linkage…" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "正在扫描 Mach-O 链接…" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "正在掃描 Mach-O 連結…" } }
+      }
+    },
+    "brew.inspector.health.rescan": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Rescan" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "重新扫描" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "重新掃描" } }
+      }
+    },
+    "brew.inspector.health.status.broken": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Broken Links" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "链接异常" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "連結異常" } }
+      }
+    },
+    "brew.inspector.health.status.healthy": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Healthy" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "正常" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "正常" } }
+      }
+    },
+    "brew.inspector.health.status.variable": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Variable @rpath" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "可变 @rpath" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "可變 @rpath" } }
+      }
+    },
+    "brew.inspector.health.title": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Mach-O Linkage" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "Mach-O 动态链接" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "Mach-O 動態連結" } }
+      }
+    },
+    "brew.inspector.health.unavailable": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Linkage scan is available for installed Homebrew Formulae." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "仅已安装的 Homebrew Formula 支持动态链接扫描。" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "僅已安裝的 Homebrew Formula 支援動態連結掃描。" } }
+      }
+    },
+    "brew.inspector.health.variable": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Variable @rpath / @executable_path" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "可变 @rpath / @executable_path" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "可變 @rpath / @executable_path" } }
+      }
+    },
+    "brew.inspector.health.weak_missing": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Weak Missing (Exempt)" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "缺失弱引用（豁免）" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "缺失弱參考（豁免）" } }
+      }
+    },
+    "brew.inspector.source.copy": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Copy Source" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "复制源码" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "複製原始碼" } }
+      }
+    },
+    "brew.inspector.source.loading": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Loading Ruby source…" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "正在加载 Ruby 源码…" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "正在載入 Ruby 原始碼…" } }
+      }
+    },
+    "brew.inspector.source.origin.local": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Local Tap" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "本地 Tap" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "本機 Tap" } }
+      }
+    },
+    "brew.inspector.source.origin.remote": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "GitHub Raw" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "GitHub Raw" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "GitHub Raw" } }
+      }
+    },
+    "brew.inspector.source.reload": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Reload" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "重新加载" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "重新載入" } }
+      }
+    },
+    "brew.inspector.source.sha_unverified": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Digest Unavailable" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "无摘要校验" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "無雜湊驗證" } }
+      }
+    },
+    "brew.inspector.source.sha_verified": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Verified SHA-256" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "SHA-256 已校验" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "SHA-256 已驗證" } }
+      }
+    },
+    "brew.inspector.source.title": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Ruby Definition" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "Ruby 定义源码" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "Ruby 定義原始碼" } }
+      }
+    },
+    "brew.inspector.tab.deps": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Deps" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "依赖" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "相依" } }
+      }
+    },
+    "brew.inspector.tab.health": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Health" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "健康" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "健康" } }
+      }
+    },
+    "brew.inspector.tab.info": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Info" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "详情" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "資訊" } }
+      }
+    },
+    "brew.inspector.tab.source": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Source" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "源码" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "原始碼" } }
+      }
+    }
+  },
+  "version": "1.0"
+}
