@@ -26,6 +26,7 @@ enum VfoxPluginFilter: String, CaseIterable, Identifiable, Sendable {
 enum VfoxWorkspaceTab: String, CaseIterable, Identifiable, Sendable {
     case installedAndProject
     case availableVersions
+    case envInspector
 
     var id: String { rawValue }
 
@@ -33,15 +34,21 @@ enum VfoxWorkspaceTab: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .installedAndProject:
             String(
-                localized: "vfox.tab.installed_project",
-                defaultValue: "Installed & Project",
-                table: "CoreViews"
+                localized: "vfox.tab.installed_aliases",
+                defaultValue: "Installed & Aliases",
+                table: "VfoxWorkbench"
             )
         case .availableVersions:
             String(
                 localized: "vfox.tab.available",
-                defaultValue: "Available Versions",
-                table: "CoreViews"
+                defaultValue: "Available",
+                table: "VfoxWorkbench"
+            )
+        case .envInspector:
+            String(
+                localized: "vfox.tab.env_inspector",
+                defaultValue: "Env Inspector",
+                table: "VfoxWorkbench"
             )
         }
     }
@@ -218,6 +225,8 @@ final class VfoxStore {
     var isCustomPluginSheetPresented = false
     var customPluginAlias = ""
     var customPluginSourceURLText = ""
+
+    let envInspectorStore = VfoxEnvInspectorStore()
 
     // MARK: - Internal Wiring
 

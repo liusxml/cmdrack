@@ -1,0 +1,188 @@
+{
+  "sourceLanguage": "en",
+  "strings": {
+    "vfox.tab.installed_aliases": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Installed & Aliases" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "已安装与别名" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "已安裝與別名" } }
+      }
+    },
+    "vfox.tab.available": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Available" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "可用版本" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "可用版本" } }
+      }
+    },
+    "vfox.tab.env_inspector": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Env Inspector" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "环境检查器" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "環境檢查器" } }
+      }
+    },
+    "vfox.terminal.tab.close": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Close Tab" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "关闭标签页" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "關閉分頁" } }
+      }
+    },
+    "vfox.env.title": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Environment Inspector" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "环境检查器" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "環境檢查器" } }
+      }
+    },
+    "vfox.env.subtitle": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Runs provenance-verified vfox env --json, include-path, and lib-path without modifying global state." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "在不修改全局状态的情况下执行经过溯源校验的 vfox env --json、include-path 与 lib-path。" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "在不修改全域狀態的情況下執行經過溯源驗證的 vfox env --json、include-path 與 lib-path。" } }
+      }
+    },
+    "vfox.env.version_picker": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Version" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "版本" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "版本" } }
+      }
+    },
+    "vfox.env.version_active": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Active / Project" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "当前 / 项目" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "目前 / 專案" } }
+      }
+    },
+    "vfox.env.full_toggle": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Include full env (--full)" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "包含完整环境 (--full)" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "包含完整環境 (--full)" } }
+      }
+    },
+    "vfox.env.refresh": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Refresh" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "刷新" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "重新整理" } }
+      }
+    },
+    "vfox.env.open_shell": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Open Verified Shell Tab" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "打开隔离验证终端标签" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "開啟隔離驗證終端機分頁" } }
+      }
+    },
+    "vfox.env.loading": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Inspecting vfox environment…" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "正在检查 vfox 环境…" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "正在檢查 vfox 環境…" } }
+      }
+    },
+    "vfox.env.empty.title": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "No Environment Snapshot Yet" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "尚无环境快照" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "尚無環境快照" } }
+      }
+    },
+    "vfox.env.empty.body": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Select Refresh to evaluate provenance-verified PATH, environment keys, CPATH, and LIBRARY_PATH." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "点击“刷新”以评估经过溯源校验的 PATH、环境变量、CPATH 与 LIBRARY_PATH。" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "按一下「重新整理」以評估經過溯源驗證的 PATH、環境變數、CPATH 與 LIBRARY_PATH。" } }
+      }
+    },
+    "vfox.env.compiler_paths": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Compiler Include & Library Paths" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "编译器头文件与库路径" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "編譯器標頭檔與函式庫路徑" } }
+      }
+    },
+    "vfox.env.copy_export": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Copy export" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "复制 export" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "複製 export" } }
+      }
+    },
+    "vfox.env.copied_snippet": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Copied export snippet." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "已复制 export 片段。" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "已複製 export 片段。" } }
+      }
+    },
+    "vfox.env.none_reported": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "None reported by plugin." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "插件未返回路径。" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "外掛未回傳路徑。" } }
+      }
+    },
+    "vfox.env.path_entries": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "PATH Entries" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "PATH 条目" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "PATH 項目" } }
+      }
+    },
+    "vfox.env.no_path_entries": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "No extra PATH entries reported." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "未返回额外 PATH 条目。" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "未回傳額外 PATH 項目。" } }
+      }
+    },
+    "vfox.env.copy_path": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Copy PATH" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "复制 PATH" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "複製 PATH" } }
+      }
+    },
+    "vfox.env.variables": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Environment Variables" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "环境变量" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "環境變數" } }
+      }
+    },
+    "vfox.env.no_variables": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "No extra environment variables reported." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "未返回额外环境变量。" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "未回傳額外環境變數。" } }
+      }
+    },
+    "vfox.env.shell.opened": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Opened verified shell tab." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "已打开隔离验证终端标签。" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "已開啟隔離驗證終端機分頁。" } }
+      }
+    },
+    "vfox.env.shell.opened_fixture": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Verified shell tab preview ready." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "隔离验证终端标签预览已就绪。" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "隔離驗證終端機分頁預覽已就緒。" } }
+      }
+    },
+    "vfox.env.shell.select_version": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Select an installed version or project folder before opening a verified shell tab." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "请先选择已安装版本或项目目录，再打开隔离验证终端标签。" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "請先選取已安裝版本或專案目錄，再開啟隔離驗證終端機分頁。" } }
+      }
+    }
+  },
+  "version": "1.0"
+}

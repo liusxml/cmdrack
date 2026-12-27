@@ -33,6 +33,7 @@ struct RackRuntimeContainer {
 
     // L4 Runners
     let terminalRunner: SwiftTermProcessRunner
+    let terminalSessionManager: TerminalSessionManager
     let quickLauncherController: QuickLauncherPanelController
 
     static func build(
@@ -132,6 +133,13 @@ struct RackRuntimeContainer {
         )
 
         let terminalRunner = SwiftTermProcessRunner(paths: paths, logger: logger)
+        let terminalSessionManager = TerminalSessionManager(
+            paths: paths,
+            provenanceVerifier: vfoxService.provenanceVerifier,
+            commandRunner: commandRunner,
+            taskRunner: terminalRunner,
+            logger: logger
+        )
         let quickLauncherController = QuickLauncherPanelController(
             engine: quickLaunchEngine,
             logger: logger,
@@ -165,6 +173,7 @@ struct RackRuntimeContainer {
             workspaceSnapshotCoordinator: workspaceSnapshotCoordinator,
             startupJanitorUseCase: startupJanitorUseCase,
             terminalRunner: terminalRunner,
+            terminalSessionManager: terminalSessionManager,
             quickLauncherController: quickLauncherController
         )
     }

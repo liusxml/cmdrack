@@ -22,6 +22,7 @@ extension AppShellState {
 
         stopListeners()
         workspaceStores.stopAll()
+        terminalSessionManager.closeAllInteractiveTabs()
         quickLauncherController.hide()
 
         let shellStore = shellConfigStore
@@ -75,7 +76,9 @@ extension AppShellState {
 
     func wireCoordinatorCallbacks() {
         terminalRunner.onRequestDrawerExpandAndFocus = { [weak self] in
-            self?.expandAndFocusTerminalDrawer()
+            guard let self else { return }
+            self.terminalSessionManager.selectTab(id: TerminalSessionManager.taskTabID, focus: true)
+            self.expandAndFocusTerminalDrawer()
         }
 
         onboardingCoordinator = OnboardingCoordinator(

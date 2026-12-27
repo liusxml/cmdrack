@@ -116,6 +116,7 @@ final class AppShellState {
     var workspaceSnapshotCoordinator: WorkspaceSnapshotCoordinator { runtime.workspaceSnapshotCoordinator }
     var startupJanitorUseCase: StartupJanitorUseCase { runtime.startupJanitorUseCase }
     var terminalRunner: SwiftTermProcessRunner { runtime.terminalRunner }
+    var terminalSessionManager: TerminalSessionManager { runtime.terminalSessionManager }
     var quickLauncherController: QuickLauncherPanelController { runtime.quickLauncherController }
 
     var hasActiveWriteTask: Bool {
@@ -272,13 +273,13 @@ final class AppShellState {
     func expandAndFocusTerminalDrawer() {
         isTerminalDrawerExpanded = true
         drawerStore.isExpanded = true
-        terminalRunner.focusTerminal()
+        terminalSessionManager.focusActiveTerminal()
     }
 
     func toggleTerminalDrawer() {
         isTerminalDrawerExpanded.toggle()
         drawerStore.isExpanded = isTerminalDrawerExpanded
-        if isTerminalDrawerExpanded { terminalRunner.focusTerminal() }
+        if isTerminalDrawerExpanded { terminalSessionManager.focusActiveTerminal() }
     }
 
     func toggleBrewInspector() {

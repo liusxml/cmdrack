@@ -253,6 +253,13 @@ struct VfoxCenterView: View {
                                 },
                                 onOpenSettings: { openSettings() }
                             )
+
+                        case .envInspector:
+                            VfoxEnvInspectorTab(
+                                store: store.envInspectorStore,
+                                pluginRow: pluginRow,
+                                selectedProjectURL: store.selectedProjectURL
+                            )
                         }
                     }
                 }

@@ -8,6 +8,7 @@ final class CmdRackAppDelegate: NSObject, NSApplicationDelegate {
     var hasActiveWriteTask: @MainActor () -> Bool = { false }
     var isWaitingForElevatedProcessExit: @MainActor () -> Bool = { false }
     var onCancelActiveTask: (@MainActor () async -> Void)?
+    var onCloseInteractiveTabs: (@MainActor () -> Void)?
     var onDidBecomeActive: (@MainActor () -> Void)?
     private var uiTestObservedNotifications: [Notification.Name] = []
 
@@ -18,6 +19,7 @@ final class CmdRackAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        onCloseInteractiveTabs?()
         for name in uiTestObservedNotifications {
             NotificationCenter.default.removeObserver(self, name: name, object: nil)
         }
@@ -292,6 +294,9 @@ struct CmdRackApp: App {
         }
         appDelegate.onCancelActiveTask = { [weak appState] in
             await appState?.cancelActiveTask()
+        }
+        appDelegate.onCloseInteractiveTabs = { [weak appState] in
+            appState?.terminalSessionManager.closeAllInteractiveTabs()
         }
         appDelegate.onDidBecomeActive = { [weak appState] in
             appState?.handleAppDidBecomeActive()
