@@ -186,17 +186,27 @@ public struct VfoxDiskInventoryScanner: Sendable {
 
     /// Returns `true` when `url` is inside a macOS TCC-protected or cloud-drive location.
     public static func isTCCProtectedPath(_ url: URL, homeDirectoryURL: URL) -> Bool {
-        let candidate = url.resolvingSymlinksInPath().standardizedFileURL.path
-        let home = homeDirectoryURL.resolvingSymlinksInPath().standardizedFileURL.path
-        let protectedRoots = [
-            "\(home)/Desktop",
-            "\(home)/Documents",
-            "\(home)/Downloads",
-            "\(home)/Library/Mobile Documents",
-            "\(home)/Library/CloudStorage",
+        let rawCandidate = url.standardizedFileURL.path.lowercased()
+        let rawHome = homeDirectoryURL.standardizedFileURL.path.lowercased()
+        if matchesProtectedRoot(candidate: rawCandidate, home: rawHome) {
+            return true
+        }
+        let resolvedCandidate = url.resolvingSymlinksInPath().standardizedFileURL.path.lowercased()
+        let resolvedHome = homeDirectoryURL.resolvingSymlinksInPath().standardizedFileURL.path.lowercased()
+        return matchesProtectedRoot(candidate: resolvedCandidate, home: resolvedHome)
+    }
+
+    private static func matchesProtectedRoot(candidate: String, home: String) -> Bool {
+        let protectedSuffixes = [
+            "/desktop",
+            "/documents",
+            "/downloads",
+            "/library/mobile documents",
+            "/library/cloudstorage",
         ]
-        return protectedRoots.contains { root in
-            candidate == root || candidate.hasPrefix(root + "/")
+        return protectedSuffixes.contains { suffix in
+            let root = home + suffix
+            return candidate == root || candidate.hasPrefix(root + "/")
         }
     }
 
@@ -255,7 +265,7 @@ public struct VfoxDiskInventoryScanner: Sendable {
                     continue
                 }
                 guard inTools, let eq = trimmed.firstIndex(of: "=") else { continue }
-                let key = trimmed[..<eq].trimmingCharacters(in: .whitespaces).lowercased()
+                let key = unquoteScalar(String(trimmed[..<eq])).lowercased()
                 let value = unquoteScalar(String(trimmed[trimmed.index(after: eq)...]))
                 if !key.isEmpty && !value.isEmpty { bindings[key] = stripVersionPrefix(value) }
             }

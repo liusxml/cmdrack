@@ -83,7 +83,7 @@ extension VfoxService {
         let needsListFallback =
             versionsByPlugin.isEmpty
             || currentList.contains { $0.installed && (versionsByPlugin[$0.sdk]?.isEmpty ?? true) }
-        if needsListFallback {
+        if needsListFallback, (try? provenanceVerifier.verifyAllInstalledPlugins()) != nil {
             if let lsOutput = try? await runVfoxCommand(arguments: ["ls"], acceptedExitCodes: [0, 1]),
                 lsOutput.exitCode == 0
             {
@@ -168,6 +168,10 @@ extension VfoxService {
         let config = try? await readConfig()
         let onDisk = scanInstalledSDKVersionsOnDisk(configuredSDKPath: config?.sdkPath)[plugin] ?? []
         if !onDisk.isEmpty {
+            return false
+        }
+
+        guard (try? provenanceVerifier.verifyTrustedForAutoExecution(plugin: plugin)) != nil else {
             return false
         }
 

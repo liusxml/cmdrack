@@ -169,14 +169,29 @@ public struct VfoxProvenanceVerifier: Sendable {
 
     /// Resolves `plugin` across `$VFOX_HOME/plugin/<sdk>` and legacy `~/.version-fox/plugin/<sdk>`.
     public func resolvePluginDirectory(for plugin: String) throws(RackError) -> URL {
-        guard PlanOperation.isValidTarget(plugin) else {
+        guard Self.isValidSingleComponentPluginName(plugin) else {
             throw validationError(command: "vfox-provenance", detail: "Invalid plugin identifier.")
         }
         for root in [paths.vfoxPluginsDirURL, paths.vfoxLegacyPluginsDirURL] {
+            let rootStatus = try UnsafeDarwinBridge.inspectPathStrict(root.path)
+            guard rootStatus.exists else { continue }
+            if rootStatus.isSymlink { throw Self.symlinkError(at: root) }
             let candidate = root.appendingPathComponent(plugin, isDirectory: true)
-            if (try UnsafeDarwinBridge.inspectPathStrict(candidate.path)).exists { return candidate }
+            let candidateStatus = try UnsafeDarwinBridge.inspectPathStrict(candidate.path)
+            if candidateStatus.exists {
+                if candidateStatus.isSymlink { throw Self.symlinkError(at: candidate) }
+                return candidate
+            }
         }
         throw .vfoxPluginNotInstalled(plugin: plugin)
+    }
+
+    internal static func isValidSingleComponentPluginName(_ plugin: String) -> Bool {
+        PlanOperation.isValidTarget(plugin)
+            && !plugin.contains("/")
+            && !plugin.contains("\\")
+            && plugin != "."
+            && plugin != ".."
     }
 
     /// Fail-closed verification ensuring stored `trustedTreeSHA256` matches the live plugin directory.
@@ -200,10 +215,12 @@ public struct VfoxProvenanceVerifier: Sendable {
         return liveHash
     }
 
-    /// Verifies every installed plugin directory across primary and legacy `vfox` plugin roots.
+    /// Verifies every installed plugin directory across primary and legacy `vfox` plugin roots,
+    /// without skipping duplicate plugin names across distinct roots.
     public func verifyAllInstalledPlugins() throws(RackError) {
-        var seen: Set<String> = []
+        var seenRoots: Set<String> = []
         for root in [paths.vfoxPluginsDirURL, paths.vfoxLegacyPluginsDirURL] {
+            guard seenRoots.insert(root.standardizedFileURL.path).inserted else { continue }
             let rootStatus = try UnsafeDarwinBridge.inspectPathStrict(root.path)
             guard rootStatus.exists else { continue }
             if rootStatus.isSymlink { throw Self.symlinkError(at: root) }
@@ -212,9 +229,7 @@ public struct VfoxProvenanceVerifier: Sendable {
                 let status = try UnsafeDarwinBridge.inspectPathStrict(item.path)
                 if status.isSymlink { throw Self.symlinkError(at: item) }
                 guard (try? item.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else { continue }
-                if seen.insert(item.lastPathComponent.lowercased()).inserted {
-                    _ = try verifyTrustedForAutoExecution(plugin: item.lastPathComponent, pluginDirectory: item)
-                }
+                _ = try verifyTrustedForAutoExecution(plugin: item.lastPathComponent, pluginDirectory: item)
             }
         }
     }

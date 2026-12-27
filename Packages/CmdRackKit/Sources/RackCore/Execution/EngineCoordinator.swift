@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 /// Single step in a `CommandSaga` transactional workflow with an optional rollback hook.
 public struct SagaStep: Sendable {
@@ -42,9 +43,14 @@ public enum CommandSaga: Sendable {
     }
 
     private static func runRollbacks(_ rollbacks: [@Sendable () async -> Void]) async {
-        for rollback in rollbacks.reversed() {
-            await rollback()
-        }
+        guard !rollbacks.isEmpty else { return }
+        let snapshot = rollbacks
+        // Unstructured Task avoids inheriting caller cancellation so LIFO rollbacks always finish.
+        await Task {
+            for rollback in snapshot.reversed() {
+                await rollback()
+            }
+        }.value
     }
 }
 
@@ -197,6 +203,10 @@ public actor EngineCoordinator: PTYSlotContract {
         let snapshot = try await acquireQueuedSlot(
             engine: engine, title: title, target: target, requiresElevation: requiresElevation
         )
+        if Task.isCancelled {
+            await endTask(snapshot)
+            throw .commandFailed(command: title, exitCode: -1, stderrSummary: "Queued write was cancelled.")
+        }
         do {
             let result = try await operation(snapshot)
             await endTask(snapshot)
@@ -213,6 +223,9 @@ public actor EngineCoordinator: PTYSlotContract {
         target: String?,
         requiresElevation: Bool
     ) async throws(RackError) -> ActiveTaskSnapshot {
+        if Task.isCancelled {
+            throw .commandFailed(command: title, exitCode: -1, stderrSummary: "Queued write was cancelled.")
+        }
         let snapshot = ActiveTaskSnapshot(
             engine: engine, title: title, target: target, requiresElevation: requiresElevation
         )
@@ -289,5 +302,102 @@ public actor EngineCoordinator: PTYSlotContract {
             }
         }
         broadcastWaiters = remaining
+    }
+}
+
+/// Coalesces concurrent identical read-only executions while allowing individual waiters
+/// to cancel immediately without aborting other active waiters.
+internal final class SingleFlightBox: @unchecked Sendable {
+    private struct State {
+        var activeWaiters: Set<UUID> = []
+        var continuations: [UUID: CheckedContinuation<Result<CommandOutput, any Error>, Never>] = [:]
+        var cancelledWaiters: Set<UUID> = []
+        var closedForJoin = false
+        var result: Result<CommandOutput, any Error>?
+    }
+
+    let id = UUID()
+    private let state: Mutex<State>
+    private let taskBox = Mutex<Task<CommandOutput, any Error>?>(nil)
+
+    init(initialWaiter: UUID) {
+        self.state = Mutex(State(activeWaiters: [initialWaiter]))
+    }
+
+    func setTask(_ task: Task<CommandOutput, any Error>) {
+        taskBox.withLock { $0 = task }
+    }
+
+    func cancelIfClosed() {
+        if state.withLock({ $0.closedForJoin }) {
+            taskBox.withLock { $0 }?.cancel()
+        }
+    }
+
+    func addWaiter(_ waiterID: UUID) -> Bool {
+        state.withLock { box in
+            guard box.result == nil, !box.closedForJoin else { return false }
+            box.activeWaiters.insert(waiterID)
+            return true
+        }
+    }
+
+    func awaitResult(
+        waiterID: UUID,
+        cancelledError: RackError,
+        onEmpty: @escaping @Sendable () -> Void
+    ) async -> Result<CommandOutput, any Error> {
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                let immediate: Result<CommandOutput, any Error>? = state.withLock { box in
+                    if box.cancelledWaiters.remove(waiterID) != nil {
+                        return .failure(cancelledError)
+                    }
+                    if let completed = box.result {
+                        box.activeWaiters.remove(waiterID)
+                        return completed
+                    }
+                    box.continuations[waiterID] = continuation
+                    return nil
+                }
+                if let immediate {
+                    continuation.resume(returning: immediate)
+                }
+            }
+        } onCancel: {
+            let outcome = self.state.withLock {
+                box -> (CheckedContinuation<Result<CommandOutput, any Error>, Never>?, Bool) in
+                guard box.result == nil else { return (nil, false) }
+                box.activeWaiters.remove(waiterID)
+                let continuation = box.continuations.removeValue(forKey: waiterID)
+                if continuation == nil {
+                    box.cancelledWaiters.insert(waiterID)
+                }
+                let shouldClose = box.activeWaiters.isEmpty
+                if shouldClose {
+                    box.closedForJoin = true
+                }
+                return (continuation, shouldClose)
+            }
+            outcome.0?.resume(returning: .failure(cancelledError))
+            if outcome.1 {
+                onEmpty()
+            }
+        }
+    }
+
+    func complete(with result: Result<CommandOutput, any Error>) {
+        let pending = state.withLock { box -> [CheckedContinuation<Result<CommandOutput, any Error>, Never>] in
+            guard box.result == nil else { return [] }
+            box.result = result
+            let list = Array(box.continuations.values)
+            box.continuations.removeAll()
+            box.activeWaiters.removeAll()
+            box.cancelledWaiters.removeAll()
+            return list
+        }
+        for continuation in pending {
+            continuation.resume(returning: result)
+        }
     }
 }

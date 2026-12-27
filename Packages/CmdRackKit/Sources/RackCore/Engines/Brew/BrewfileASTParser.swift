@@ -96,10 +96,22 @@ public enum BrewfileASTParser: Sendable {
         ";", "`", "{", "}", "$", "@", ".", "+", "|", "&", "!", "?", "%",
     ]
 
+    private static let allowedOptionKeysByDirective: [BrewfileDirectiveKind: Set<String>] = [
+        .brew: ["link", "restart_service", "start_service", "conflicts_with", "pin", "args"],
+        .cask: ["greedy", "pin", "args"],
+        .caskArgs: ["appdir", "require_sha", "fontdir", "language"],
+        .tap: [],
+    ]
+
     private struct ParseFailure: Error { let reason: String }
 
     public static func rubySingleQuoted(_ value: String) -> String {
-        let escaped = value.replacingOccurrences(of: "\\", with: "\\\\")
+        let filteredScalars = value.unicodeScalars.filter { scalar in
+            let v = scalar.value
+            return v >= 0x20 && v != 0x7F && v != 0x2028 && v != 0x2029
+        }
+        let cleaned = String(String.UnicodeScalarView(filteredScalars))
+        let escaped = cleaned.replacingOccurrences(of: "\\", with: "\\\\")
             .replacingOccurrences(of: "'", with: "\\'")
         return "'\(escaped)'"
     }
@@ -339,8 +351,8 @@ public enum BrewfileASTParser: Sendable {
             } else if case let .string(sKey) = tokens[idx], idx + 1 < tokens.count, tokens[idx + 1] == .fatArrow {
                 (key, idx) = (sKey, idx + 2)
             } else if kind == .tap, options["remote_url"] == nil, case let .string(url) = tokens[idx] {
-                guard url.hasPrefix("https://") || url.hasPrefix("http://") || url.hasPrefix("git://") else {
-                    throw ParseFailure(reason: "Unsupported tap remote URL scheme.")
+                guard isSafeTapRemoteURL(url) else {
+                    throw ParseFailure(reason: "Unsupported tap remote URL scheme (only https:// allowed).")
                 }
                 options["remote_url"] = .string(url)
                 idx += 1
@@ -349,8 +361,9 @@ public enum BrewfileASTParser: Sendable {
             } else {
                 throw ParseFailure(reason: "Unexpected token in '\(kind.rawValue)' arguments.")
             }
-            guard isSafeOptionKey(key), !blockKeywords.contains(key) else {
-                throw ParseFailure(reason: "Unsafe or forbidden option key '\(key)'.")
+            let allowedKeys = allowedOptionKeysByDirective[kind] ?? []
+            guard isSafeOptionKey(key), !blockKeywords.contains(key), allowedKeys.contains(key) else {
+                throw ParseFailure(reason: "Unsafe or disallowed option key '\(key)' for '\(kind.rawValue)'.")
             }
             options[key] = try parseValue(tokens, index: &idx)
             if idx < tokens.count && tokens[idx] == .comma { idx += 1 }
@@ -391,6 +404,14 @@ public enum BrewfileASTParser: Sendable {
         default:
             throw ParseFailure(reason: "Expected literal value (no expressions or method calls).")
         }
+    }
+
+    static func isSafeTapRemoteURL(_ raw: String) -> Bool {
+        guard raw.hasPrefix("https://"), !raw.contains("\0"), !raw.contains("\n"), !raw.contains("\r"),
+            let parsed = URL(string: raw), parsed.scheme?.lowercased() == "https",
+            let host = parsed.host, !host.isEmpty
+        else { return false }
+        return true
     }
 
     private static func isSafeDirectiveTarget(_ name: String, kind: BrewfileDirectiveKind) -> Bool {

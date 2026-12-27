@@ -82,7 +82,39 @@ struct VfoxAdvancedWorkflowsTests {
             Issue.record("Expected ready descriptor when hooks/detect.lua exists.")
             return
         }
-        #expect(descriptor.arguments == ["link", "--detect", "--yes"])
+        #expect(descriptor.arguments == ["link", "--detect", "--yes", "java"])
+
+        // Invalid multi-component plugin name must throw.
+        #expect(throws: RackError.self) {
+            _ = try workflows.detectAndLinkPlan(plugin: "a/b", pluginDir: pluginDir)
+        }
+        #expect(throws: RackError.self) {
+            _ = try workflows.detectAndLinkPlan(plugin: ".", pluginDir: pluginDir)
+        }
+
+        // Provenance verifier gates detectAndLinkPlan when supplied (target + all installed plugins).
+        let store = FileVfoxProvenanceStore(
+            storageURL: paths.cachesDirURL.appendingPathComponent("provenance.json", isDirectory: false)
+        )
+        let verifier = VfoxProvenanceVerifier(paths: paths, store: store)
+        #expect(throws: RackError.self) {
+            _ = try workflows.detectAndLinkPlan(plugin: "java", pluginDir: pluginDir, provenanceVerifier: verifier)
+        }
+        _ = try verifier.trustInstalledPlugin(plugin: "java", sourceKind: .official, pluginDirectory: pluginDir)
+        guard
+            case .ready = try workflows.detectAndLinkPlan(
+                plugin: "java", pluginDir: pluginDir, provenanceVerifier: verifier
+            )
+        else {
+            Issue.record("Expected ready descriptor when plugin provenance is verified.")
+            return
+        }
+        let untrustedSibling = paths.vfoxPluginsDirURL.appendingPathComponent("evil", isDirectory: true)
+        try FileManager.default.createDirectory(at: untrustedSibling, withIntermediateDirectories: true)
+        try Data("PLUGIN = { name = 'evil' }\n".utf8).write(to: untrustedSibling.appendingPathComponent("metadata.lua"))
+        #expect(throws: RackError.self) {
+            _ = try workflows.detectAndLinkPlan(plugin: "java", pluginDir: pluginDir, provenanceVerifier: verifier)
+        }
 
         // Symlinked detect.lua must fall back to manual.
         let target = root.appendingPathComponent("real-detect.lua")
@@ -93,22 +125,49 @@ struct VfoxAdvancedWorkflowsTests {
         if case .ready = symlinkOutcome {
             Issue.record("Expected symlinked hooks/detect.lua to fall back to manual.")
         }
+
+        // Symlinked pluginDir and hooks dir must fall back to manual.
+        let linkedPluginDir = root.appendingPathComponent("linked-plugin-java", isDirectory: true)
+        try FileManager.default.createSymbolicLink(at: linkedPluginDir, withDestinationURL: pluginDir)
+        if case .ready = try workflows.detectAndLinkPlan(plugin: "java", pluginDir: linkedPluginDir) {
+            Issue.record("Expected symlinked pluginDir to fall back to manual.")
+        }
+        let realHooks = root.appendingPathComponent("real-hooks", isDirectory: true)
+        try FileManager.default.createDirectory(at: realHooks, withIntermediateDirectories: true)
+        try Data("return {}".utf8).write(to: realHooks.appendingPathComponent("detect.lua"))
+        let symHooksPlugin = root.appendingPathComponent("plugin-sym-hooks", isDirectory: true)
+        try FileManager.default.createDirectory(at: symHooksPlugin, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(
+            at: symHooksPlugin.appendingPathComponent("hooks"), withDestinationURL: realHooks
+        )
+        if case .ready = try workflows.detectAndLinkPlan(plugin: "java", pluginDir: symHooksPlugin) {
+            Issue.record("Expected symlinked hooks directory to fall back to manual.")
+        }
     }
 
     @Test("Parses vfox alias list stripping ANSI escapes and empty-state prose")
     func parseAliasListOutput() {
         #expect(VfoxAdvancedWorkflows.parseAliasListOutput("No aliases configured.\n").isEmpty)
         #expect(VfoxAdvancedWorkflows.parseAliasListOutput("\u{001B}[33mNo alias found\u{001B}[0m").isEmpty)
+        #expect(VfoxAdvancedWorkflows.parseAliasListOutput("None\n").isEmpty)
+        #expect(VfoxAdvancedWorkflows.parseAliasListOutput("none.\n").isEmpty)
 
         let raw = """
             \u{001B}[32mlts\u{001B}[0m -> 22.14.0
             legacy = 18.20.4
             work: 20.11.0
+            none-prod -> 21.0.0
+            canonenv = 3.12.0
             # comment line
             alt 16.20.2
             """
         let parsed = VfoxAdvancedWorkflows.parseAliasListOutput(raw)
-        #expect(parsed == ["lts": "22.14.0", "legacy": "18.20.4", "work": "20.11.0", "alt": "16.20.2"])
+        #expect(
+            parsed == [
+                "lts": "22.14.0", "legacy": "18.20.4", "work": "20.11.0",
+                "none-prod": "21.0.0", "canonenv": "3.12.0", "alt": "16.20.2",
+            ]
+        )
     }
 
     @Test("Enforces >= 1.5x free space for SDK migration and defers TCC-protected recent projects")
@@ -170,6 +229,53 @@ struct VfoxAdvancedWorkflowsTests {
         #expect(notesByPath[localProject.path]?.status == .inspectableLocal)
         #expect(notesByPath[localProject.path]?.hasDanglingVfoxLink == true)
         #expect(notesByPath[missingProject]?.status == .missingDirectory)
+
+        // Overflow-safe 1.5x calculation rejects UInt64.max without trapping or wrapping.
+        for hugeSize in [UInt64.max, UInt64.max - 1] {
+            let overflowWorkflow = VfoxAdvancedWorkflows(
+                paths: paths,
+                volumeInspector: { _ in
+                    UnsafeDarwinBridge.MountedVolumeInfo(mountPoint: "/", isOnRootVolume: true, availableBytes: .max)
+                },
+                directorySizeMeasurer: { _ in hugeSize }
+            )
+            #expect(throws: RackError.self) {
+                _ = try overflowWorkflow.preflightMigrateSDKPath(
+                    sourceDir: sourceDir, destinationDir: destDir, recentProjects: []
+                )
+            }
+        }
+
+        // Tilde path expands before TCC guard, and .vfox/sdks/* symlinks (absolute & relative) are inspected.
+        let sdkLinkProject = root.appendingPathComponent("code/sdk-link-app", isDirectory: true)
+        try FileManager.default.createDirectory(
+            at: sdkLinkProject.appendingPathComponent(".vfox/sdks", isDirectory: true),
+            withIntermediateDirectories: true
+        )
+        try FileManager.default.createSymbolicLink(
+            at: sdkLinkProject.appendingPathComponent(".vfox/sdks/nodejs"),
+            withDestinationURL: sourceDir.appendingPathComponent("nodejs/v-22.14.0", isDirectory: true)
+        )
+        let relSdkLinkProject = root.appendingPathComponent("code/rel-sdk-link-app", isDirectory: true)
+        try FileManager.default.createDirectory(
+            at: relSdkLinkProject.appendingPathComponent(".vfox/sdks", isDirectory: true),
+            withIntermediateDirectories: true
+        )
+        try FileManager.default.createSymbolicLink(
+            atPath: relSdkLinkProject.appendingPathComponent(".vfox/sdks/python").path,
+            withDestinationPath: "../../../../source-sdks/python/v-3.13.2"
+        )
+        let tildeDesktop = "~/Desktop/tilde-secret"
+        let expandedDesktop = paths.homeDirectoryURL.appendingPathComponent("Desktop/tilde-secret").path
+        let extraPreflight = try okSpace.preflightMigrateSDKPath(
+            sourceDir: sourceDir,
+            destinationDir: destDir,
+            recentProjects: [tildeDesktop, sdkLinkProject.path, relSdkLinkProject.path]
+        )
+        let extraNotes = Dictionary(uniqueKeysWithValues: extraPreflight.projectNotes.map { ($0.projectPath, $0) })
+        #expect(extraNotes[expandedDesktop]?.status == .deferredTCCRequiresUserClick)
+        #expect(extraNotes[sdkLinkProject.path]?.hasDanglingVfoxLink == true)
+        #expect(extraNotes[relSdkLinkProject.path]?.hasDanglingVfoxLink == true)
     }
 
     @Test("Freezes cached vfox_installed_sdks and emits volumeDisconnected when external SDK volume is offline")

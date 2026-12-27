@@ -72,6 +72,7 @@ public struct BrewBundleOrchestrator: Sendable {
         var formulae: [BrewfileEntry] = []
         var casks: [BrewfileEntry] = []
         var vfoxRedirects: [OwnershipClassification] = []
+        var rejections = parsed.rejections
 
         for entry in parsed.entries {
             switch entry.kind {
@@ -90,18 +91,29 @@ public struct BrewBundleOrchestrator: Sendable {
                     formulae.append(entry)
                 }
             case .cask:
-                casks.append(entry)
+                let token = (entry.name.split(separator: "/").last.map(String.init) ?? entry.name).lowercased()
+                if token == "cmdrack" {
+                    rejections.append(
+                        BrewfileSecurityRejection(
+                            reason: "In-place self-upgrade of cask 'cmdrack' is blocked (ADR-5).",
+                            lineNumber: entry.lineNumber,
+                            snippet: CredentialRedactor.sanitizeUntrustedText("cask \"\(entry.name)\"", maxLength: 120)
+                        )
+                    )
+                } else {
+                    casks.append(entry)
+                }
             }
         }
 
         let sanitizedText =
-            parsed.isSafe
+            rejections.isEmpty
             ? Self.renderSanitizedBrewfile(taps: taps, caskArgs: caskArgs, formulae: formulae, casks: casks)
             : ""
         return BrewBundlePlan(
             taps: taps, caskArgs: caskArgs, formulae: formulae, casks: casks,
             vfoxRedirects: vfoxRedirects, strippedExtensions: parsed.strippedExtensions,
-            rejections: parsed.rejections, sanitizedBrewfileText: sanitizedText
+            rejections: rejections, sanitizedBrewfileText: sanitizedText
         )
     }
 
@@ -165,7 +177,9 @@ public struct BrewBundleOrchestrator: Sendable {
         var lines: [String] = []
         for entry in taps {
             var line = "tap \(BrewfileASTParser.rubySingleQuoted(entry.name))"
-            if case let .string(remote)? = entry.options["remote_url"] {
+            if case let .string(remote)? = entry.options["remote_url"],
+                BrewfileASTParser.isSafeTapRemoteURL(remote)
+            {
                 line += ", \(BrewfileASTParser.rubySingleQuoted(remote))"
             }
             lines.append(line)
@@ -210,7 +224,7 @@ public struct BrewBundleOrchestrator: Sendable {
         case let .bool(b): b ? "true" : "false"
         case let .int(n): String(n)
         case let .array(items): "[" + items.map(renderLiteral).joined(separator: ", ") + "]"
-        case let .hash(dict): renderOptions(dict)
+        case let .hash(dict): "{ \(renderOptions(dict)) }"
         }
     }
 }

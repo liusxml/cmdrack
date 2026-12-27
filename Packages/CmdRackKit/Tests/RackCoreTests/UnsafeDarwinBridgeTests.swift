@@ -545,4 +545,20 @@ struct UnsafeDarwinBridgeTests {
             ) == false
         )
     }
+
+    @Test("measureDirectoryAllocatedBytes handles >300 subdirectories without hitting EMFILE")
+    func measureDirectoryAllocatedBytesDeepFanout() throws {
+        let root = try makeTempDir(prefix: "bulk-fanout")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        for i in 0..<300 {
+            let sub = root.appendingPathComponent("dir-\(i)", isDirectory: true)
+            try FileManager.default.createDirectory(at: sub, withIntermediateDirectories: true)
+            if i == 0 || i == 299 {
+                try Data(repeating: 0x42, count: 4_096).write(to: sub.appendingPathComponent("f.bin"))
+            }
+        }
+        let bytes = try UnsafeDarwinBridge.measureDirectoryAllocatedBytes(atPath: root.path)
+        #expect(bytes >= 8_192)
+    }
 }

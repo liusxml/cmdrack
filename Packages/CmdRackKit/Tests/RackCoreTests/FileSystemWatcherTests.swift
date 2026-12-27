@@ -218,4 +218,121 @@ struct FileSystemWatcherTests {
         await watcher.stop()
         await bus.finishAll()
     }
+
+    @Test(
+        "P0-4: never registers $HOME in FSEvents, watches dotfiles via VNODE, and checks TCC before resolving symlinks")
+    func homeExcludedVnodeDotfilesAndTCCBeforeSymlink() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("cmdrack-fsw-p04-\(UUID().uuidString.lowercased())", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let paths = AppPaths.isolated(root: root)
+        let configRoots = FileSystemWatcher.configWatchRoots(for: paths)
+        let canonicalHome = root.resolvingSymlinksInPath().standardizedFileURL.path
+        #expect(!configRoots.contains(canonicalHome))
+        #expect(configRoots.contains(paths.managedShellDirURL.resolvingSymlinksInPath().standardizedFileURL.path))
+        let dotfiles = FileSystemWatcher.dotfileWatchPaths(for: paths)
+        #expect(dotfiles.contains(paths.targetZshrcURL.path))
+        #expect(dotfiles.contains(paths.targetZshenvURL.path))
+        #expect(dotfiles.contains(paths.targetZprofileURL.path))
+
+        // TCC check runs on raw path BEFORE resolving symlinks (both directions blocked).
+        let desktopDir = root.appendingPathComponent("Desktop", isDirectory: true)
+        let safeDir = root.appendingPathComponent("safe-dir", isDirectory: true)
+        try FileManager.default.createDirectory(at: desktopDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: safeDir, withIntermediateDirectories: true)
+        let desktopLinkToSafe = desktopDir.appendingPathComponent("link-to-safe")
+        try FileManager.default.createSymbolicLink(at: desktopLinkToSafe, withDestinationURL: safeDir)
+        let safeLinkToDesktop = root.appendingPathComponent("safe-link-to-desktop")
+        try FileManager.default.createSymbolicLink(at: safeLinkToDesktop, withDestinationURL: desktopDir)
+        #expect(FileSystemWatcher.isForbiddenTCCPath(desktopLinkToSafe.path, homePath: root.path))
+        #expect(FileSystemWatcher.isForbiddenTCCPath(safeLinkToDesktop.path, homePath: root.path))
+
+        // VNODE watcher observes direct edits to .zshrc when ZDOTDIR == HOME.
+        try Data("# initial\n".utf8).write(to: paths.targetZshrcURL)
+        let bus = RackEventBus()
+        let hub = StubFSEventStreamHub()
+        let watcher = FileSystemWatcher(paths: paths, eventBus: bus, eventStreamFactory: hub.makeFactory())
+        let stream = await bus.subscribeRackEvents()
+        await watcher.start()
+        try await Task.sleep(for: .milliseconds(50))
+        try Data("# updated\n".utf8).write(to: paths.targetZshrcURL, options: [])
+
+        let dotfileEvent = await withTaskGroup(of: RackEvent?.self) { group in
+            group.addTask {
+                for await item in stream {
+                    if case let .configChanged(eventPaths, _) = item,
+                        eventPaths.contains(where: { $0.hasSuffix(".zshrc") })
+                    {
+                        return item
+                    }
+                }
+                return nil
+            }
+            group.addTask {
+                try? await Task.sleep(for: .seconds(5))
+                return nil
+            }
+            let first = await group.next() ?? nil
+            group.cancelAll()
+            return first
+        }
+        #expect(dotfileEvent != nil)
+        await watcher.stop()
+        hub.finishAll()
+        await bus.finishAll()
+    }
+
+    @Test(
+        "P2-12/P3: Stream 2 strict allowlist excludes vfox tmp/cache, Caches, Logs and routes var/homebrew root safely")
+    func stream2AllowlistAndVarHomebrewRoot() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("cmdrack-fsw-p212-\(UUID().uuidString.lowercased())", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let paths = AppPaths.isolated(root: root)
+        let bus = RackEventBus()
+        let hub = StubFSEventStreamHub()
+        let watcher = FileSystemWatcher(paths: paths, eventBus: bus, eventStreamFactory: hub.makeFactory())
+        let stream = await bus.subscribeRackEvents()
+        await watcher.start()
+        for _ in 0..<50 where hub.registrationCount < 2 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        let collector = Task { await collectRackEvents(from: stream, count: 1) }
+        try await Task.sleep(for: .milliseconds(20))
+
+        hub.emit(
+            fileLevel: true,
+            events: [
+                .init(
+                    path: paths.vfoxConfigRootDirURL.appendingPathComponent("tmp/hook").path, flags: 0,
+                    mustScanSubDirs: false),
+                .init(
+                    path: paths.vfoxConfigRootDirURL.appendingPathComponent("cache/node").path, flags: 0,
+                    mustScanSubDirs: false),
+                .init(
+                    path: paths.cachesDirURL.appendingPathComponent("catalog.db").path, flags: 0, mustScanSubDirs: false
+                ),
+                .init(
+                    path: paths.logsDirURL.appendingPathComponent("mcp.jsonl").path, flags: 0, mustScanSubDirs: false),
+                .init(path: paths.varHomebrewDirURL.path + "/", flags: 0, mustScanSubDirs: false),
+            ]
+        )
+
+        let events = await collector.value
+        #expect(events.count == 1)
+        guard case let .brewInventoryChanged(brewPaths, _) = events[0] else {
+            Issue.record("Expected brewInventoryChanged for var/homebrew root, got \(events)")
+            return
+        }
+        #expect(brewPaths == [paths.varHomebrewDirURL.resolvingSymlinksInPath().standardizedFileURL.path])
+
+        await watcher.stop()
+        hub.finishAll()
+        await bus.finishAll()
+    }
 }

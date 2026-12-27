@@ -1683,6 +1683,158 @@ struct EphemeralHTTPFetcherTests {
             #expect(error == .rateLimited(source: host, retryAfter: 90))
         }
     }
+
+    @Test(
+        "P0-5/P0-6/P1-13/P2-12: ref-counted eviction, retry re-acquire, clamped Retry-After, proxy key, and redirect/symlink safety"
+    )
+    func httpSecurityAndPoolingRegressions() async throws {
+        // P0-6: Extreme floating-point deltas clamp to [1, 86_400] without SIGTRAP.
+        let fixedNow = Date(timeIntervalSince1970: 1_700_000_000)
+        #expect(
+            EphemeralHTTPFetcher.parseRetryAfterSeconds(headers: ["X-RateLimit-Reset": "1e20"], now: fixedNow) == 86_400
+        )
+        #expect(
+            EphemeralHTTPFetcher.parseRetryAfterSeconds(headers: ["X-RateLimit-Reset": "1e308"], now: fixedNow)
+                == 86_400
+        )
+        #expect(
+            EphemeralHTTPFetcher.parseRetryAfterSeconds(headers: ["Retry-After": "999999"], now: fixedNow) == 86_400
+        )
+
+        // P1-13: Whitespace-only httpProxy/httpsProxy fall through to allProxy; non-manual modes ignore stale URLs.
+        let wsDict = EphemeralHTTPFetcher.buildProxyDictionary(
+            from: ProxyConfig(
+                mode: .manual, httpProxy: "   ", httpsProxy: "\t\n", allProxy: "http://proxy.local:8080"
+            )
+        )
+        #expect(wsDict?[kCFNetworkProxiesHTTPProxy as String] as? String == "proxy.local")
+        #expect(wsDict?[kCFNetworkProxiesHTTPPort as String] as? Int == 8080)
+        #expect(wsDict?[kCFNetworkProxiesHTTPSProxy as String] as? String == "proxy.local")
+        #expect(wsDict?[kCFNetworkProxiesHTTPSPort as String] as? Int == 8080)
+        let keyWS = EphemeralHTTPFetcher.NormalizedProxyKey(
+            ProxyConfig(mode: .manual, httpProxy: "   ", allProxy: "http://proxy.local:8080")
+        )
+        let keyClean = EphemeralHTTPFetcher.NormalizedProxyKey(
+            ProxyConfig(mode: .manual, httpProxy: nil, allProxy: "http://proxy.local:8080")
+        )
+        #expect(keyWS == keyClean)
+        let keyDisabledA = EphemeralHTTPFetcher.NormalizedProxyKey(
+            ProxyConfig(mode: .disabled, httpProxy: "http://stale:1234")
+        )
+        let keyDisabledB = EphemeralHTTPFetcher.NormalizedProxyKey(ProxyConfig(mode: .disabled))
+        #expect(keyDisabledA == keyDisabledB)
+
+        // P2-12: DownloadTransportError surfaces underlyingMessage via LocalizedError.
+        let transportError = DownloadTransportError(code: .timedOut, underlyingMessage: "TLS handshake timed out")
+        #expect(transportError.errorDescription == "TLS handshake timed out")
+        #expect(transportError.localizedDescription == "TLS handshake timed out")
+
+        // P2-12: Missing/cancelled task in willPerformHTTPRedirection calls completionHandler(nil).
+        let mux = HTTPDownloadDelegateMultiplexer()
+        let dummyConfig = URLSessionConfiguration.ephemeral
+        let dummySession = URLSession(configuration: dummyConfig)
+        defer { dummySession.finishTasksAndInvalidate() }
+        let unregisteredTask = dummySession.downloadTask(with: URL(string: "https://example.invalid/a")!)
+        let redirectURL = try #require(URL(string: "https://evil.invalid/b"))
+        let redirectResponse = try #require(
+            HTTPURLResponse(url: redirectURL, statusCode: 302, httpVersion: "HTTP/1.1", headerFields: nil)
+        )
+        let allowedRedirect = OSAllocatedUnfairLock(
+            initialState: Optional<URLRequest>.some(URLRequest(url: redirectURL)))
+        mux.urlSession(
+            dummySession, task: unregisteredTask, willPerformHTTPRedirection: redirectResponse,
+            newRequest: URLRequest(url: redirectURL)
+        ) { request in
+            allowedRedirect.withLock { $0 = request }
+        }
+        #expect(allowedRedirect.withLock { $0 } == nil)
+
+        // P2-12: commitStagedFile rejects symlinked parent directory.
+        let root = try makeIsolatedTempDir(prefix: "http-parent-sym")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let realDir = root.appendingPathComponent("real", isDirectory: true)
+        let linkDir = root.appendingPathComponent("link-dir", isDirectory: true)
+        let tempFile = root.appendingPathComponent("payload.tmp")
+        try FileManager.default.createDirectory(at: realDir, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: linkDir, withDestinationURL: realDir)
+        try Data("ok".utf8).write(to: tempFile)
+        let commitResult = EphemeralHTTPFetcher.commitStagedFile(
+            from: tempFile, to: linkDir.appendingPathComponent("out.bin"), statusCode: 200, etag: nil, fallbackBytes: 2
+        )
+        if case let .failure(error) = commitResult, let rackError = error as? RackError,
+            case .configSymlinkDetected = rackError
+        {
+            // Expected.
+        } else {
+            Issue.record("Expected configSymlinkDetected for symlinked parent dir, got \(commitResult)")
+        }
+
+        // P0-5: Active checkout defers invalidation on eviction and Attempt 2 re-acquires fresh session.
+        let host = "refcnt-\(UUID().uuidString.lowercased()).cmdrack.invalid"
+        defer { MockHTTPProtocol.unregister(host: host) }
+        let proxyA = ProxyConfig(mode: .manual, httpProxy: "http://127.0.0.1:7890")
+        let proxyB = ProxyConfig(mode: .manual, httpProxy: "http://127.0.0.1:7891")
+        let proxyBox = OSAllocatedUnfairLock(initialState: proxyA)
+        let holdStarted = AsyncGate()
+        let retryAttempt = OSAllocatedUnfairLock(initialState: 0)
+
+        MockHTTPProtocol.register(host: host) { request in
+            let url = request.url!
+            if url.path == "/held.bin" {
+                let response = HTTPURLResponse(
+                    url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Length": "1024"]
+                )!
+                return .holdUntilCancelled(response, [Data(repeating: 0x41, count: 64)]) {
+                    Task { await holdStarted.open() }
+                }
+            }
+            if url.path == "/switch-on-drop.bin" {
+                let n = retryAttempt.withLock { count -> Int in
+                    count += 1
+                    return count
+                }
+                if n == 1 {
+                    proxyBox.withLock { $0 = proxyB }
+                    throw URLError(.networkConnectionLost)
+                }
+                let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: nil)!
+                return .immediate(response, [Data("switched".utf8)])
+            }
+            let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: nil)!
+            return .immediate(response, [Data("ok".utf8)])
+        }
+
+        let fetcher = EphemeralHTTPFetcher(
+            defaultProxyProvider: { proxyBox.withLock { $0 } },
+            configurationMutator: { $0.protocolClasses = [MockHTTPProtocol.self] }
+        )
+        let heldTask = Task { () throws -> HTTPDownloadResult in
+            try await fetcher.download(
+                url: try #require(URL(string: "https://\(host)/held.bin")),
+                to: realDir.appendingPathComponent("held.bin")
+            )
+        }
+        await holdStarted.wait()
+        proxyBox.withLock { $0 = proxyB }
+        _ = try await fetcher.fetch(url: try #require(URL(string: "https://\(host)/ping")), timeoutTier: .probe)
+        #expect(fetcher.activeCheckoutCount == 1)
+        #expect(fetcher.pendingInvalidationCount == 1)
+        heldTask.cancel()
+        await #expect(throws: RackError.self) { _ = try await heldTask.value }
+        #expect(fetcher.activeCheckoutCount == 0)
+        #expect(fetcher.pendingInvalidationCount == 0)
+
+        proxyBox.withLock { $0 = proxyA }
+        let switchDest = realDir.appendingPathComponent("switch.bin")
+        let switched = try await fetcher.download(
+            url: try #require(URL(string: "https://\(host)/switch-on-drop.bin")),
+            to: switchDest, etag: "\"old\"", timeoutTier: .apiMetadata
+        )
+        #expect(switched.statusCode == 200)
+        #expect(fetcher.downloadSessionID(for: .apiMetadata, proxyConfig: proxyB) != nil)
+        #expect(fetcher.downloadSessionID(for: .apiMetadata, proxyConfig: proxyA) == nil)
+        #expect(fetcher.activeCheckoutCount == 0)
+    }
 }
 
 // MARK: - 5. RackEventBus & EngineCoordinator Tests

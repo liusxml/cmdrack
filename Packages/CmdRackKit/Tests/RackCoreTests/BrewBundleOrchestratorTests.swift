@@ -80,6 +80,44 @@ struct BrewBundleOrchestratorTests {
         )
         #expect(emitted == #"brew 'jq', 'x: 1, }; system(\'id\'); { y' => :'a\'); system(\'id'"# + "\n")
         #expect(!emitted.contains(", x: 1, };"))
+
+        // Strict per-directive allowlists, tap URL protocol restriction, ADR-5 cmdrack block, hash braces, control strip.
+        let disallowed = [
+            "brew \"jq\", postinstall: \"id\"",
+            "brew \"jq\", version_file: true",
+            "brew \"jq\", trusted: true",
+            "brew \"jq\", greedy: true",
+            "cask \"coteditor\", no_quarantine: true",
+            "cask \"coteditor\", link: true",
+            "cask_args postinstall: \"id\"",
+            "tap \"owner/repo\", remote_url: \"ext::sh -c id\"",
+            "tap \"owner/repo\", \"http://example.com/tap.git\"",
+            "tap \"owner/repo\", \"git://example.com/tap.git\"",
+            "cask \"cmdrack\"",
+            "cask \"homebrew/cask/cmdrack\"",
+        ]
+        for line in disallowed {
+            let plan = orchestrator.plan(brewfileContent: line)
+            #expect(!plan.isSafe, "Expected rejection for: \(line)")
+            #expect(plan.sanitizedBrewfileText.isEmpty)
+        }
+        let hashEntry = BrewfileEntry(
+            kind: .cask, name: "foo",
+            options: ["args": .hash(["appdir": .string("/Applications")])], lineNumber: 1
+        )
+        #expect(
+            BrewBundleOrchestrator.renderSanitizedBrewfile(taps: [], caskArgs: [], formulae: [], casks: [hashEntry])
+                == "cask 'foo', args: { appdir: '/Applications' }\n"
+        )
+        #expect(BrewfileASTParser.rubySingleQuoted("a\0b\nc\rd\u{2028}e") == "'abcde'")
+        let badTap = BrewfileEntry(
+            kind: .tap, name: "owner/repo",
+            options: ["remote_url": .string("ext::sh -c id")], lineNumber: 1
+        )
+        #expect(
+            BrewBundleOrchestrator.renderSanitizedBrewfile(taps: [badTap], caskArgs: [], formulae: [], casks: [])
+                == "tap 'owner/repo'\n"
+        )
     }
 
     @Test("Strips all 10 non-Brew extensions, diverts runtimes to vfox, escapes quotes, and omits --formula")

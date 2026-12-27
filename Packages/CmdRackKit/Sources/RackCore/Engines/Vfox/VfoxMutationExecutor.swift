@@ -46,6 +46,9 @@ extension VfoxService {
                     completedSteps.append(.addPlugin)
                 }
 
+                // Fail-closed provenance gate BEFORE plugin-loading `list`, `install`, or `use -g`.
+                try self.provenanceVerifier.verifyTrustedForAutoExecution(plugin: plugin)
+
                 // Detect whether this will be the plugin's first installed version (or a pending retry of `use -g`).
                 let matchesPendingFirstGlobal =
                     self.pendingGlobalRegistry.pendingVersion(for: plugin) == version
@@ -105,6 +108,7 @@ extension VfoxService {
                 // Step 3: Automatically set global default on first install (persisting pending marker on retryable failure).
                 var didSetGlobalDefault = false
                 if shouldAutoSelectGlobal {
+                    try self.provenanceVerifier.verifyTrustedForAutoExecution(plugin: plugin)
                     self.pendingGlobalRegistry.setPending(plugin: plugin, version: version)
                     let descriptor = TypedCommandDescriptor.vfoxUse(
                         paths: self.paths,
@@ -145,6 +149,7 @@ extension VfoxService {
             title: "vfox use -g \(sdkSpec)",
             target: sdkSpec
         ) { _ throws(RackError) in
+            try self.provenanceVerifier.verifyTrustedForAutoExecution(plugin: plugin)
             _ = try await self.runVfoxScopedHookMutation(descriptor: descriptor)
         }
         pendingGlobalRegistry.clearPending(plugin: plugin)
@@ -180,6 +185,7 @@ extension VfoxService {
             title: "vfox use -p \(sdkSpec)",
             target: sdkSpec
         ) { _ throws(RackError) in
+            try self.provenanceVerifier.verifyTrustedForAutoExecution(plugin: plugin)
             _ = try await self.runVfoxScopedHookMutation(descriptor: descriptor)
         }
 
@@ -204,6 +210,7 @@ extension VfoxService {
             title: "vfox uninstall \(sdkSpec)",
             target: sdkSpec
         ) { _ throws(RackError) in
+            try self.provenanceVerifier.verifyTrustedForAutoExecution(plugin: plugin)
             _ = try await self.runVfoxCommand(arguments: ["uninstall", sdkSpec])
         }
         if pendingGlobalRegistry.pendingVersion(for: plugin) == version {
@@ -222,6 +229,7 @@ extension VfoxService {
             title: "vfox unuse -g \(plugin)",
             target: plugin
         ) { _ throws(RackError) in
+            try self.provenanceVerifier.verifyTrustedForAutoExecution(plugin: plugin)
             _ = try await self.runVfoxScopedHookMutation(descriptor: descriptor)
         }
         pendingGlobalRegistry.clearPending(plugin: plugin)
@@ -250,6 +258,7 @@ extension VfoxService {
             title: "vfox unuse -p \(plugin)",
             target: plugin
         ) { _ throws(RackError) in
+            try self.provenanceVerifier.verifyTrustedForAutoExecution(plugin: plugin)
             _ = try await self.runVfoxScopedHookMutation(descriptor: descriptor)
         }
         await eventBus.publish(.vfoxInventoryChanged(plugin: plugin, timestamp: nowProvider()))
@@ -366,6 +375,8 @@ extension VfoxService {
             )
         }
 
+        try provenanceVerifier.verifyAllInstalledPlugins()
+
         let result = try await runExclusiveBatchCommand(
             title: "vfox install --all",
             target: normalizedProject.lastPathComponent,
@@ -393,6 +404,7 @@ extension VfoxService {
         try Self.validateIdentifier(plugin, label: "plugin")
         try Self.validateIdentifier(version, label: "version")
         let sdkSpec = "\(plugin)@\(version)"
+        try provenanceVerifier.verifyTrustedForAutoExecution(plugin: plugin)
         return try await runExclusiveBatchCommand(
             title: "vfox install --reinstall \(sdkSpec)",
             target: sdkSpec,

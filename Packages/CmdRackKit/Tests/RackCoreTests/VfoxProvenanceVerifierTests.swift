@@ -233,6 +233,53 @@ struct VfoxProvenanceVerifierTests {
         #expect(throws: RackError.self) { try badVerifier.verifyAllInstalledPlugins() }
     }
 
+    @Test(
+        "verifyAllInstalledPlugins catches tampered legacy duplicate and resolvePluginDirectory enforces single component + non-symlink root"
+    )
+    func legacyDuplicateTamperAndResolvePluginGuards() throws {
+        let root = try makeTempDir(prefix: "vfox-dup-root")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let paths = AppPaths.isolated(root: root)
+        let store = FileVfoxProvenanceStore(
+            storageURL: paths.cachesDirURL.appendingPathComponent("vfox_plugin_provenance.json")
+        )
+        let verifier = VfoxProvenanceVerifier(paths: paths, store: store)
+
+        // Single-component validation rejects `/`, `\`, `.`, and `..`.
+        for invalid in ["a/b", "a\\b", ".", "..", "../evil"] {
+            #expect(throws: RackError.self) { _ = try verifier.resolvePluginDirectory(for: invalid) }
+        }
+
+        // Identical plugin name in primary (trusted) and legacy (tampered) MUST fail closed!
+        let primaryNode = paths.vfoxPluginsDirURL.appendingPathComponent("nodejs", isDirectory: true)
+        let legacyNode = paths.vfoxLegacyPluginsDirURL.appendingPathComponent("nodejs", isDirectory: true)
+        try copyTamperedFixture(to: primaryNode)
+        try copyTamperedFixture(to: legacyNode)
+        _ = try verifier.trustInstalledPlugin(plugin: "nodejs", sourceKind: .official, pluginDirectory: primaryNode)
+        try verifier.verifyAllInstalledPlugins()
+
+        try Data("PLUGIN = { name = 'tampered-legacy' }\n".utf8)
+            .write(to: legacyNode.appendingPathComponent("metadata.lua"))
+        #expect(throws: RackError.self) { try verifier.verifyAllInstalledPlugins() }
+
+        // Symlinked plugin candidate fails closed in resolvePluginDirectory.
+        let extPlug = root.appendingPathComponent("ext-node", isDirectory: true)
+        try copyTamperedFixture(to: extPlug)
+        let symPlug = paths.vfoxPluginsDirURL.appendingPathComponent("symplug", isDirectory: true)
+        try FileManager.default.createSymbolicLink(at: symPlug, withDestinationURL: extPlug)
+        #expect(throws: RackError.self) { _ = try verifier.resolvePluginDirectory(for: "symplug") }
+
+        // Symlinked plugin root fails closed in resolvePluginDirectory.
+        let badHome = root.appendingPathComponent("bad-resolve-home", isDirectory: true)
+        try FileManager.default.createDirectory(at: badHome, withIntermediateDirectories: true)
+        let badPaths = AppPaths.isolated(root: badHome)
+        try FileManager.default.createDirectory(at: badPaths.vfoxConfigRootDirURL, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: badPaths.vfoxPluginsDirURL, withDestinationURL: extPlug)
+        let badVerifier = VfoxProvenanceVerifier(paths: badPaths, store: store)
+        #expect(throws: RackError.self) { _ = try badVerifier.resolvePluginDirectory(for: "nodejs") }
+    }
+
     @Test("VfoxService gates Available, current, info, doctor and pre-writes custom provenance before add")
     func vfoxServiceUniversalGateAndCustomPreWrite() async throws {
         let root = try makeTempDir(prefix: "vfox-gate")

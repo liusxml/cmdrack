@@ -705,51 +705,55 @@ public enum UnsafeDarwinBridge: Sendable {
                 box.continuation.yield(records)
             }
 
-            guard
-                let stream = unsafe FSEventStreamCreate(
-                    kCFAllocatorDefault,
-                    callback,
-                    &context,
-                    pathsCF,
-                    FSEventStreamEventId(kFSEventStreamEventIdSinceNow),
-                    clampedLatency,
-                    createFlags
-                )
-            else {
+            let callbackStarted = withExtendedLifetime(callbackBox) { () -> Bool in
+                guard
+                    let stream = unsafe FSEventStreamCreate(
+                        kCFAllocatorDefault,
+                        callback,
+                        &context,
+                        pathsCF,
+                        FSEventStreamEventId(kFSEventStreamEventIdSinceNow),
+                        clampedLatency,
+                        createFlags
+                    )
+                else {
+                    return false
+                }
+
+                unsafe FSEventStreamSetDispatchQueue(stream, queue)
+
+                let handle = unsafe FSEventStreamHandle(raw: stream)
+                let started = unsafe FSEventStreamStart(stream)
+                guard started else {
+                    queue.async {
+                        unsafe FSEventStreamInvalidate(handle.raw)
+                        unsafe FSEventStreamRelease(handle.raw)
+                    }
+                    return false
+                }
+
+                let alreadyTerminated = unsafe stateBox.install(handle)
+                if alreadyTerminated {
+                    queue.async {
+                        unsafe FSEventStreamStop(handle.raw)
+                        unsafe FSEventStreamInvalidate(handle.raw)
+                        unsafe FSEventStreamRelease(handle.raw)
+                    }
+                    return true
+                }
+
+                continuation.onTermination = { _ in
+                    guard let ownedHandle = unsafe stateBox.takeForTermination() else { return }
+                    queue.async {
+                        unsafe FSEventStreamStop(ownedHandle.raw)
+                        unsafe FSEventStreamInvalidate(ownedHandle.raw)
+                        unsafe FSEventStreamRelease(ownedHandle.raw)
+                    }
+                }
+                return true
+            }
+            if !callbackStarted {
                 continuation.finish()
-                return
-            }
-
-            unsafe FSEventStreamSetDispatchQueue(stream, queue)
-
-            let handle = unsafe FSEventStreamHandle(raw: stream)
-            let started = unsafe FSEventStreamStart(stream)
-            guard started else {
-                queue.async {
-                    unsafe FSEventStreamInvalidate(handle.raw)
-                    unsafe FSEventStreamRelease(handle.raw)
-                }
-                continuation.finish()
-                return
-            }
-
-            let alreadyTerminated = unsafe stateBox.install(handle)
-            if alreadyTerminated {
-                queue.async {
-                    unsafe FSEventStreamStop(handle.raw)
-                    unsafe FSEventStreamInvalidate(handle.raw)
-                    unsafe FSEventStreamRelease(handle.raw)
-                }
-                return
-            }
-
-            continuation.onTermination = { _ in
-                guard let ownedHandle = unsafe stateBox.takeForTermination() else { return }
-                queue.async {
-                    unsafe FSEventStreamStop(ownedHandle.raw)
-                    unsafe FSEventStreamInvalidate(ownedHandle.raw)
-                    unsafe FSEventStreamRelease(ownedHandle.raw)
-                }
             }
         }
     }
@@ -856,14 +860,6 @@ public enum UnsafeDarwinBridge: Sendable {
     /// skips per-entry errors and unreadable subdirectories, deduplicates `VREG` hardlinks (`linkCount > 1`)
     /// by `(devID, fileID)`, and never follows symbolic links.
     public static func measureDirectoryAllocatedBytes(atPath path: String) throws(RackError) -> UInt64 {
-        let rootFD = unsafe Darwin.open(
-            path,
-            Darwin.O_RDONLY | Darwin.O_DIRECTORY | Darwin.O_NOFOLLOW | Darwin.O_CLOEXEC
-        )
-        guard rootFD >= 0 else {
-            throw .ioError(path: path, detail: posixErrorMessage(Darwin.errno))
-        }
-
         var attrList = Darwin.attrlist()
         attrList.bitmapcount = u_short(ATTR_BIT_MAP_COUNT)
         attrList.commonattr =
@@ -876,50 +872,49 @@ public enum UnsafeDarwinBridge: Sendable {
         attrList.fileattr = attrgroup_t(ATTR_FILE_LINKCOUNT) | attrgroup_t(ATTR_FILE_ALLOCSIZE)
 
         var buffer = [UInt64](repeating: 0, count: 8192)  // 64 KiB, 8-byte aligned
-        var stack: [(path: String, fd: Int32)] = [(path, rootFD)]
+        // Path-only DFS stack keeps strictly 1 open directory FD at a time (no EMFILE on >256 subdirs).
+        var stack: [String] = [path]
         var seenDirectories: Set<FileObjectKey> = []
         var seenHardlinks: Set<FileObjectKey> = []
         var totalAllocatedBytes: UInt64 = 0
+        var isRoot = true
 
-        defer {
-            for item in stack {
-                _ = Darwin.close(item.fd)
-            }
-        }
-
-        var rootStat = Darwin.stat()
-        if unsafe Darwin.fstat(rootFD, &rootStat) == 0 {
-            seenDirectories.insert(
-                FileObjectKey(
-                    deviceID: UInt32(bitPattern: rootStat.st_dev),
-                    fileID: UInt64(rootStat.st_ino)
-                )
+        while let currentPath = stack.popLast() {
+            let fd = unsafe Darwin.open(
+                currentPath,
+                Darwin.O_RDONLY | Darwin.O_DIRECTORY | Darwin.O_NOFOLLOW | Darwin.O_CLOEXEC
             )
-        }
+            guard fd >= 0 else {
+                if isRoot {
+                    throw .ioError(path: path, detail: posixErrorMessage(Darwin.errno))
+                }
+                continue
+            }
+            defer { _ = Darwin.close(fd) }
 
-        while let current = stack.popLast() {
-            defer { _ = Darwin.close(current.fd) }
+            if isRoot {
+                isRoot = false
+                var rootStat = Darwin.stat()
+                if unsafe Darwin.fstat(fd, &rootStat) == 0 {
+                    seenDirectories.insert(
+                        FileObjectKey(
+                            deviceID: UInt32(bitPattern: rootStat.st_dev),
+                            fileID: UInt64(rootStat.st_ino)
+                        )
+                    )
+                }
+            }
 
             let scanResult = scanDirectoryBulk(
-                fd: current.fd,
-                directoryPath: current.path,
+                fd: fd,
+                directoryPath: currentPath,
                 attrList: &attrList,
                 buffer: &buffer,
                 seenDirectories: &seenDirectories,
                 seenHardlinks: &seenHardlinks
             )
             totalAllocatedBytes &+= scanResult.allocatedBytes
-
-            for subPath in scanResult.subdirectories {
-                let subFD = unsafe Darwin.open(
-                    subPath,
-                    Darwin.O_RDONLY | Darwin.O_DIRECTORY | Darwin.O_NOFOLLOW | Darwin.O_CLOEXEC
-                )
-                guard subFD >= 0 else {
-                    continue
-                }
-                stack.append((subPath, subFD))
-            }
+            stack.append(contentsOf: scanResult.subdirectories)
         }
 
         return totalAllocatedBytes
@@ -1242,8 +1237,11 @@ public enum UnsafeDarwinBridge: Sendable {
     }
 
     private static func posixErrorMessage(_ code: Int32) -> String {
-        if let cString = unsafe Darwin.strerror(code) {
-            return unsafe String(cString: cString)
+        var buffer = [CChar](repeating: 0, count: 128)
+        let rc = unsafe Darwin.strerror_r(code, &buffer, buffer.count)
+        if rc == 0 {
+            let bytes = buffer.prefix(while: { $0 != 0 }).map { UInt8(bitPattern: $0) }
+            return String(decoding: bytes, as: UTF8.self)
         }
         return "POSIX error \(code)"
     }

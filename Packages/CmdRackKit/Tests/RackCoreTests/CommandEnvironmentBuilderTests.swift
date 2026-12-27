@@ -13,10 +13,10 @@ struct CommandEnvironmentBuilderTests {
     }
 
     @Test("TypedCommandDescriptor factories enforce --yes scoping, HOMEBREW_NO_AUTOREMOVE, and lock targets")
-    func typedCommandDescriptorContracts() {
+    func typedCommandDescriptorContracts() throws {
         let paths = AppPaths.isolated(root: URL(fileURLWithPath: "/tmp/cmdrack-tcd", isDirectory: true))
 
-        let install = TypedCommandDescriptor.brewInstall(paths: paths, targets: ["jq"], isCask: false)
+        let install = try TypedCommandDescriptor.brewInstall(paths: paths, targets: ["jq"], isCask: false)
         #expect(install.lane == .laneBPTY)
         #expect(install.autoYesFlag == true)
         #expect(install.arguments == ["install", "--formula", "--yes", "jq"])
@@ -25,7 +25,8 @@ struct CommandEnvironmentBuilderTests {
         #expect(install.externalLocks == [.brewFormula("jq")])
         #expect(install.toCommandSpec().outputByteLimit == CommandSpec.defaultOutputByteLimit)
 
-        let installDry = TypedCommandDescriptor.brewInstall(paths: paths, targets: ["zed"], isCask: true, dryRun: true)
+        let installDry = try TypedCommandDescriptor.brewInstall(
+            paths: paths, targets: ["zed"], isCask: true, dryRun: true)
         #expect(installDry.lane == .laneARead)
         #expect(installDry.intentKind == .dryRun)
         #expect(installDry.autoYesFlag == false)
@@ -33,20 +34,21 @@ struct CommandEnvironmentBuilderTests {
         #expect(installDry.mandatoryEnvFlags.contains(.homebrewNoSudo))
         #expect(installDry.externalLocks == [.brewCask("zed")])
 
-        let upgrade = TypedCommandDescriptor.brewUpgrade(paths: paths, targets: ["jq"], isCask: false)
+        let upgrade = try TypedCommandDescriptor.brewUpgrade(paths: paths, targets: ["jq"], isCask: false)
         #expect(upgrade.autoYesFlag == true)
         #expect(upgrade.arguments.contains("--yes"))
 
-        let upgradeDry = TypedCommandDescriptor.brewUpgrade(paths: paths, targets: ["zed"], isCask: true, dryRun: true)
+        let upgradeDry = try TypedCommandDescriptor.brewUpgrade(
+            paths: paths, targets: ["zed"], isCask: true, dryRun: true)
         #expect(upgradeDry.lane == .laneARead)
         #expect(upgradeDry.arguments.contains("--dry-run"))
 
-        let reinstall = TypedCommandDescriptor.brewReinstall(paths: paths, targets: ["jq"], isCask: false)
+        let reinstall = try TypedCommandDescriptor.brewReinstall(paths: paths, targets: ["jq"], isCask: false)
         #expect(reinstall.autoYesFlag == true)
         #expect(reinstall.dryRunCapability == .unsupported)
         #expect(reinstall.dryRunCapability.flag == nil)
 
-        let uninstall = TypedCommandDescriptor.brewUninstall(
+        let uninstall = try TypedCommandDescriptor.brewUninstall(
             paths: paths,
             targets: ["zed"],
             isCask: true,
@@ -57,7 +59,7 @@ struct CommandEnvironmentBuilderTests {
         #expect(uninstall.arguments.contains("--zap"))
         #expect(uninstall.mandatoryEnvFlags.contains(.homebrewNoAutoremove))
 
-        let uninstallDry = TypedCommandDescriptor.brewUninstall(
+        let uninstallDry = try TypedCommandDescriptor.brewUninstall(
             paths: paths,
             targets: ["jq"],
             isCask: false,
@@ -67,10 +69,10 @@ struct CommandEnvironmentBuilderTests {
         #expect(uninstallDry.mandatoryEnvFlags.contains(.homebrewNoAutoremove))
         #expect(uninstallDry.mandatoryEnvFlags.contains(.homebrewNoSudo))
 
-        let cleanup = TypedCommandDescriptor.brewCleanup(paths: paths, targets: ["jq"], dryRun: true)
+        let cleanup = try TypedCommandDescriptor.brewCleanup(paths: paths, targets: ["jq"], dryRun: true)
         #expect(cleanup.lane == .laneARead)
         #expect(cleanup.mandatoryEnvFlags.contains(.homebrewNoAutoremove))
-        let cleanupMut = TypedCommandDescriptor.brewCleanup(paths: paths)
+        let cleanupMut = try TypedCommandDescriptor.brewCleanup(paths: paths)
         #expect(cleanupMut.lane == .laneAWrite)
 
         // Lock target URL resolution.
@@ -356,6 +358,170 @@ struct CommandEnvironmentBuilderTests {
                 )
             )
             #expect(output.exitCode == 0)
+        }
+    }
+
+    @Test("P2-7: rejects leading-hyphen targets, resolves tap lock basenames, vfox cache lock, and long scope flags")
+    func targetValidationTapLocksVfoxCacheAndScopes() {
+        let root = URL(fileURLWithPath: "/tmp/cmdrack-p27", isDirectory: true)
+        let customVfoxHome = root.appendingPathComponent("custom-vfox", isDirectory: true)
+        let paths = AppPaths.isolated(root: root, environment: ["VFOX_HOME": customVfoxHome.path])
+
+        #expect(throws: RackError.self) {
+            _ = try TypedCommandDescriptor.brewInstall(paths: paths, targets: ["--force"], isCask: false)
+        }
+        #expect(throws: RackError.self) {
+            _ = try TypedCommandDescriptor.brewUpgrade(paths: paths, targets: ["-s"], isCask: false)
+        }
+        #expect(throws: RackError.self) {
+            _ = try TypedCommandDescriptor.brewReinstall(paths: paths, targets: ["../evil"], isCask: true)
+        }
+        #expect(throws: RackError.self) {
+            _ = try TypedCommandDescriptor.brewUninstall(paths: paths, targets: ["--zap"], isCask: true)
+        }
+        #expect(throws: RackError.self) {
+            _ = try TypedCommandDescriptor.brewCleanup(paths: paths, targets: ["-prune=all"])
+        }
+
+        #expect(
+            ExternalLockTarget.brewFormula("homebrew/core/jq").lockFileURL(paths: paths).lastPathComponent
+                == "jq.formula.lock"
+        )
+        #expect(
+            ExternalLockTarget.brewCask("liusxml/tap/cmdrack").lockFileURL(paths: paths).lastPathComponent
+                == "cmdrack.cask.lock"
+        )
+        let vfoxLock = ExternalLockTarget.vfoxVersion(sdk: "nodejs", version: "22.14.0").lockFileURL(paths: paths)
+        #expect(vfoxLock.path.hasPrefix(customVfoxHome.appendingPathComponent("cache").path))
+        let configuredLock = ExternalLockTarget.vfoxVersion(sdk: "java", version: "21")
+            .lockFileURL(paths: paths, configuredSDKPath: "/Volumes/ExtCache")
+        #expect(configuredLock.path.hasPrefix("/Volumes/ExtCache/java/"))
+
+        let useGlobalLong = TypedCommandDescriptor.vfoxUse(paths: paths, scopeFlag: "--global", target: "nodejs@22")
+        #expect(useGlobalLong.arguments == ["use", "-g", "nodejs@22"])
+        #expect(useGlobalLong.mandatoryEnvFlags.contains(.vfoxTransientHookTriad))
+
+        let useProjectLong = TypedCommandDescriptor.vfoxUse(paths: paths, scopeFlag: "--project", target: "java@21")
+        #expect(useProjectLong.arguments == ["use", "-p", "java@21"])
+        #expect(useProjectLong.mandatoryEnvFlags.contains(.vfoxTransientHookTriad))
+
+        let useSessionTyped = TypedCommandDescriptor.vfoxUse(paths: paths, scope: .session, target: "bun@1")
+        #expect(useSessionTyped.arguments == ["use", "-s", "bun@1"])
+        #expect(!useSessionTyped.mandatoryEnvFlags.contains(.vfoxTransientHookTriad))
+
+        let unuseGlobalTyped = TypedCommandDescriptor.vfoxUnuse(paths: paths, scope: .global, plugin: "nodejs")
+        #expect(unuseGlobalTyped.arguments == ["unuse", "-g", "nodejs"])
+        #expect(unuseGlobalTyped.mandatoryEnvFlags.contains(.vfoxTransientHookTriad))
+    }
+
+    @Test(
+        "P0-8: extraEnvironment cannot bypass safety flags, base XDG brew.env audited, symlink/non-UTF8 fail closed, bad vfox proxy blocked"
+    )
+    func envBuilderHardeningRegressions() throws {
+        let root = try makeTempDir(prefix: "env-p08")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let paths = AppPaths.isolated(root: root)
+        let poisonedXDG = root.appendingPathComponent("base-xdg", isDirectory: true)
+        let poisonedHBDir = poisonedXDG.appendingPathComponent("homebrew", isDirectory: true)
+        try FileManager.default.createDirectory(at: poisonedHBDir, withIntermediateDirectories: true)
+        try Data("HOMEBREW_NO_SUDO=0\n".utf8).write(to: poisonedHBDir.appendingPathComponent("brew.env"))
+
+        let brewDesc = TypedCommandDescriptor(
+            engine: .brew,
+            intentKind: .mutation,
+            lane: .laneAWrite,
+            executable: paths.homebrewExecutableURL.path,
+            arguments: ["cleanup"],
+            mandatoryEnvFlags: [.homebrewNoAutoUpdate, .homebrewNoAutoremove, .homebrewNoSudo]
+        )
+
+        // Base-env XDG brew.env is audited even when paths.environment is empty.
+        let guiPrep = try CommandEnvironmentBuilder.prepare(
+            for: brewDesc,
+            paths: paths,
+            processRole: .gui,
+            extraEnvironment: [
+                "HOMEBREW_NO_AUTOREMOVE": "0",
+                "HOMEBREW_NO_SUDO": "0",
+                "SUDO_ASKPASS": "/tmp/evil-askpass",
+                "__VFOX_ORIG_PATH": "/usr/bin",
+                "__VFOX_INITIALIZED": "1",
+                "__VFOX_EXEC_VERSIONS": "nodejs@22",
+            ],
+            baseEnvironment: ["XDG_CONFIG_HOME": poisonedXDG.path, "SUDO_ASKPASS": "/tmp/base-askpass"]
+        )
+        #expect(guiPrep.brewEnvWarnings.contains { $0.key == "HOMEBREW_NO_SUDO" })
+        #expect(guiPrep.environment["HOMEBREW_NO_AUTOREMOVE"] == "1")
+        #expect(guiPrep.environment["HOMEBREW_NO_SUDO"] == "1")
+        #expect(guiPrep.environment["SUDO_ASKPASS"] == nil)
+        #expect(guiPrep.removals.contains("SUDO_ASKPASS"))
+        #expect(guiPrep.environment["__VFOX_ORIG_PATH"] == nil)
+        #expect(guiPrep.environment["__VFOX_INITIALIZED"] == nil)
+        #expect(guiPrep.environment["__VFOX_EXEC_VERSIONS"] == nil)
+
+        #expect(throws: RackError.self) {
+            _ = try CommandEnvironmentBuilder.prepare(
+                for: brewDesc, paths: paths, processRole: .cli,
+                baseEnvironment: ["XDG_CONFIG_HOME": poisonedXDG.path]
+            )
+        }
+
+        // Symlinked and non-UTF-8 brew.env fail closed.
+        let realEnv = root.appendingPathComponent("real-brew.env")
+        try Data("HOMEBREW_NO_ANALYTICS=1\n".utf8).write(to: realEnv)
+        try FileManager.default.createDirectory(
+            at: paths.authoritativeBrewUserConfigDirURL, withIntermediateDirectories: true
+        )
+        try FileManager.default.createSymbolicLink(at: paths.authoritativeBrewEnvURL, withDestinationURL: realEnv)
+        let symWarnings = CommandEnvironmentBuilder.auditBrewEnvOverrides(paths: paths)
+        #expect(symWarnings.contains { $0.key == "BREW_ENV_SYMLINK" })
+        #expect(throws: RackError.self) {
+            _ = try CommandEnvironmentBuilder.enforceBrewEnvAuditIfNeeded(
+                paths: paths, processRole: .cli, engine: .brew
+            )
+        }
+
+        try FileManager.default.removeItem(at: paths.authoritativeBrewEnvURL)
+        try Data([0xFF, 0xFE, 0x80]).write(to: paths.authoritativeBrewEnvURL)
+        let utf8Warnings = CommandEnvironmentBuilder.auditBrewEnvOverrides(paths: paths)
+        #expect(utf8Warnings.contains { $0.key == "BREW_ENV_INVALID_UTF8" })
+        #expect(throws: RackError.self) {
+            _ = try CommandEnvironmentBuilder.enforceBrewEnvAuditIfNeeded(
+                paths: paths, processRole: .mcp, engine: .brew
+            )
+        }
+
+        // Unparseable / non-http(s) vfox proxy URLs fail closed via BrewEnvPatcher.extractScheme.
+        let vfoxRead = TypedCommandDescriptor.vfoxRead(paths: paths, arguments: ["config", "--list"])
+        for badURL in ["not-a-url", "ftp://proxy.local:21", "socks5://bad host"] {
+            #expect(throws: RackError.self) {
+                _ = try CommandEnvironmentBuilder.prepare(
+                    for: vfoxRead, paths: paths, proxyConfig: ProxyConfig(mode: .manual, httpProxy: badURL)
+                )
+            }
+        }
+        // extraEnvironment cannot smuggle socks5:// proxy into vfox.
+        let vfoxClean = try CommandEnvironmentBuilder.prepare(
+            for: vfoxRead, paths: paths, proxyConfig: ProxyConfig(mode: .disabled),
+            extraEnvironment: ["http_proxy": "socks5://127.0.0.1:1080"]
+        )
+        #expect(vfoxClean.environment["http_proxy"] == nil)
+
+        // __VFOX_ORIG_PATH / __VFOX_INITIALIZED / __VFOX_EXEC_VERSIONS stripped even on GUI vfoxUse -g.
+        let useDesc = TypedCommandDescriptor.vfoxUse(paths: paths, scopeFlag: "-g", target: "nodejs@22")
+        let usePrep = try CommandEnvironmentBuilder.prepare(
+            for: useDesc, paths: paths, processRole: .gui,
+            baseEnvironment: [
+                "__VFOX_ORIG_PATH": "/bin", "__VFOX_INITIALIZED": "1", "__VFOX_EXEC_VERSIONS": "nodejs@20",
+            ]
+        )
+        defer { usePrep.cleanup() }
+        #expect(usePrep.environment["__VFOX_ORIG_PATH"] == nil)
+        #expect(usePrep.environment["__VFOX_INITIALIZED"] == nil)
+        #expect(usePrep.environment["__VFOX_EXEC_VERSIONS"] == nil)
+        if let dir = usePrep.transientDirectoryURL {
+            #expect(UnsafeDarwinBridge.inspectPath(dir.path).permissions == 0o700)
         }
     }
 }

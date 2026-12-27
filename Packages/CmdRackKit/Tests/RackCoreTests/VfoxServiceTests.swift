@@ -690,6 +690,10 @@ struct VfoxServiceTests {
 
         let failOnInstallLock = OSAllocatedUnfairLock(initialState: false)
         let runner = VfoxStubCommandRunner { spec throws(RackError) in
+            if spec.arguments.first == "add", let added = spec.arguments.last {
+                _ = try? createFakeInstalledPlugin(named: added, under: paths.vfoxPluginsDirURL)
+                return CommandOutput(exitCode: 0, stdout: Data("ok\n".utf8), stderr: Data(), durationMS: 5)
+            }
             if spec.arguments == ["config", "--list"] {
                 return CommandOutput(
                     exitCode: 0, stdout: Data("storage.sdkPath = \n".utf8), stderr: Data(), durationMS: 5)
@@ -1343,6 +1347,10 @@ struct VfoxServiceTests {
 
         let paths = AppPaths.isolated(root: tempDir)
         let rwDB = try DatabaseManager(paths: paths, readonly: false)
+        let rwStateStore = StateStore(databaseManager: rwDB)
+        _ = try createFakeInstalledPlugin(
+            named: "nodejs", under: paths.vfoxPluginsDirURL, trustIn: paths, stateStore: rwStateStore
+        )
         try rwDB.closeAll()
         let roDB = try DatabaseManager(paths: paths, readonly: true)
         defer { try? roDB.closeAll() }
@@ -1972,5 +1980,75 @@ struct VfoxServiceTests {
         }
         #expect(inventoryEvents.count >= 5)
         #expect(doctorEvents.count == 1)
+    }
+
+    @Test("Provenance fail-closed blocks ls, list, install, use, unuse, uninstall, install --all, and reinstall")
+    func provenanceFailClosedAcrossMutationsAndInventoryFallbacks() async throws {
+        let tempDir = try makeVfoxTempDir(prefix: "vfox-p03-gate")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let paths = AppPaths.isolated(root: tempDir)
+        let dbManager = try DatabaseManager(paths: paths, readonly: false)
+        defer { try? dbManager.closeAll() }
+        let catalogStore = CatalogStore(databaseManager: dbManager)
+        let stateStore = StateStore(databaseManager: dbManager)
+
+        let projectDir = tempDir.appendingPathComponent("proj", isDirectory: true)
+        try FileManager.default.createDirectory(at: projectDir, withIntermediateDirectories: true)
+        _ = try createFakeInstalledPlugin(named: "untrusted", under: paths.vfoxPluginsDirURL)
+
+        let runner = VfoxStubCommandRunner { spec in
+            if spec.arguments == ["config", "--list"] {
+                return CommandOutput(
+                    exitCode: 0, stdout: Data("storage.sdkPath = \n".utf8), stderr: Data(), durationMS: 5
+                )
+            }
+            Issue.record("Unexpected plugin-loading subprocess: \(spec.arguments)")
+            return CommandOutput(exitCode: 0, stdout: Data(), stderr: Data(), durationMS: 0)
+        }
+        let service = VfoxService(
+            paths: paths,
+            commandRunner: runner,
+            httpFetcher: VfoxStubHTTPFetcher(),
+            catalogStore: catalogStore,
+            stateStore: stateStore
+        )
+
+        // localSDKMatrix skips both `current --json` and `vfox ls` when any plugin is untrusted.
+        _ = try await service.localSDKMatrix()
+        #expect(!runner.recordedSpecs.contains { $0.arguments == ["ls"] })
+        #expect(!runner.recordedSpecs.contains { $0.arguments == ["current", "--json"] })
+
+        // hasConfirmedZeroInstalledVersions skips `vfox list <plugin>` and returns false conservatively.
+        let confirmedZero = await service.hasConfirmedZeroInstalledVersions(for: "untrusted")
+        #expect(confirmedZero == false)
+        #expect(!runner.recordedSpecs.contains { $0.arguments.first == "list" })
+
+        // All per-plugin and batch plugin-loading mutations fail closed with ZERO plugin-loading subprocesses.
+        await #expect(throws: RackError.self) {
+            _ = try await service.installVersion(plugin: "untrusted", version: "1.0.0")
+        }
+        await #expect(throws: RackError.self) {
+            try await service.useGlobalVersion(plugin: "untrusted", version: "1.0.0")
+        }
+        await #expect(throws: RackError.self) {
+            try await service.useProjectVersion(plugin: "untrusted", version: "1.0.0", projectDirectory: projectDir)
+        }
+        await #expect(throws: RackError.self) {
+            try await service.uninstallVersion(plugin: "untrusted", version: "1.0.0")
+        }
+        await #expect(throws: RackError.self) {
+            try await service.unuseGlobalVersion(plugin: "untrusted")
+        }
+        await #expect(throws: RackError.self) {
+            try await service.unuseProjectVersion(plugin: "untrusted", projectDirectory: projectDir)
+        }
+        await #expect(throws: RackError.self) {
+            _ = try await service.installProjectSDKs(projectDirectory: projectDir)
+        }
+        await #expect(throws: RackError.self) {
+            _ = try await service.reinstallVersion(plugin: "untrusted", version: "1.0.0")
+        }
+        #expect(runner.recordedSpecs.allSatisfy { $0.arguments == ["config", "--list"] })
     }
 }

@@ -1,9 +1,11 @@
 import Foundation
 import Synchronization
 
-struct DownloadTransportError: Error, Sendable {
+struct DownloadTransportError: Error, LocalizedError, Sendable {
     let code: URLError.Code
     let underlyingMessage: String
+
+    var errorDescription: String? { underlyingMessage }
 }
 
 /// Multiplexes `URLSessionDownloadDelegate` callbacks across concurrent tasks sharing a pooled HTTP/2 `URLSession`.
@@ -60,8 +62,15 @@ final class HTTPDownloadDelegateMultiplexer: NSObject, URLSessionDownloadDelegat
         newRequest request: URLRequest,
         completionHandler: @escaping @Sendable (URLRequest?) -> Void
     ) {
-        let validator = tasks.withLock { $0[task.taskIdentifier]?.redirectValidator }
-        guard let validator else {
+        let entrySnapshot = tasks.withLock { map -> (Bool, (@Sendable (URL) throws(RackError) -> Void)?) in
+            guard let entry = map[task.taskIdentifier] else { return (true, nil) }
+            return (entry.cancelled, entry.redirectValidator)
+        }
+        if entrySnapshot.0 {
+            completionHandler(nil)
+            return
+        }
+        guard let validator = entrySnapshot.1 else {
             completionHandler(request)
             return
         }

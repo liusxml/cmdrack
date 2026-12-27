@@ -56,17 +56,20 @@ public struct VfoxSDKMigrationPreflight: Sendable, Equatable {
 /// TCC-safe SDK storage migration preflight for advanced `vfox 1.1.x` workflows.
 public struct VfoxAdvancedWorkflows: Sendable {
     public let paths: AppPaths
+    private let provenanceVerifier: VfoxProvenanceVerifier?
     private let volumeInspector: @Sendable (String) -> UnsafeDarwinBridge.MountedVolumeInfo?
     private let directorySizeMeasurer: @Sendable (String) throws(RackError) -> UInt64
 
     public init(
         paths: AppPaths = .live(),
+        provenanceVerifier: VfoxProvenanceVerifier? = nil,
         volumeInspector: @escaping @Sendable (String) -> UnsafeDarwinBridge.MountedVolumeInfo? =
             UnsafeDarwinBridge.inspectMountedVolume(atPath:),
         directorySizeMeasurer: @escaping @Sendable (String) throws(RackError) -> UInt64 =
             UnsafeDarwinBridge.measureDirectoryAllocatedBytes(atPath:)
     ) {
         self.paths = paths
+        self.provenanceVerifier = provenanceVerifier
         self.volumeInspector = volumeInspector
         self.directorySizeMeasurer = directorySizeMeasurer
     }
@@ -96,27 +99,44 @@ public struct VfoxAdvancedWorkflows: Sendable {
         )
     }
 
-    /// Checks `<pluginDir>/hooks/detect.lua` existence before authorizing `vfox link --detect --yes`,
-    /// falling back to `.requiresManualPath` when the plugin ships no `detect` hook.
-    public func detectAndLinkPlan(plugin: String, pluginDir: URL) throws(RackError) -> VfoxDetectLinkOutcome {
+    /// Checks `<pluginDir>/hooks/detect.lua` existence (rejecting symlinked `pluginDir`, `hooks`, or `detect.lua`)
+    /// and verifies provenance when a `VfoxProvenanceVerifier` is supplied before authorizing
+    /// `vfox link --detect --yes <plugin>`.
+    public func detectAndLinkPlan(
+        plugin: String,
+        pluginDir: URL,
+        provenanceVerifier: VfoxProvenanceVerifier? = nil
+    ) throws(RackError) -> VfoxDetectLinkOutcome {
         let safePlugin = try Self.validateToken(plugin, label: "plugin")
-        let detectHookURL =
-            pluginDir
-            .appendingPathComponent("hooks", isDirectory: true)
-            .appendingPathComponent("detect.lua", isDirectory: false)
-        let status = UnsafeDarwinBridge.inspectPath(detectHookURL.path)
-        guard status.exists && !status.isSymlink else {
+        guard VfoxProvenanceVerifier.isValidSingleComponentPluginName(safePlugin) else {
+            throw .commandFailed(
+                command: "vfox link", exitCode: 2, stderrSummary: "Invalid plugin identifier '\(safePlugin)'."
+            )
+        }
+        let pluginStatus = UnsafeDarwinBridge.inspectPath(pluginDir.path)
+        let hooksURL = pluginDir.appendingPathComponent("hooks", isDirectory: true)
+        let hooksStatus = UnsafeDarwinBridge.inspectPath(hooksURL.path)
+        let detectHookURL = hooksURL.appendingPathComponent("detect.lua", isDirectory: false)
+        let detectStatus = UnsafeDarwinBridge.inspectPath(detectHookURL.path)
+        guard pluginStatus.exists, !pluginStatus.isSymlink,
+            hooksStatus.exists, !hooksStatus.isSymlink,
+            detectStatus.exists, !detectStatus.isSymlink
+        else {
             return .requiresManualPath(
                 plugin: safePlugin,
                 reason: "Plugin '\(safePlugin)' does not ship hooks/detect.lua; specify the local SDK path manually."
             )
+        }
+        if let verifier = provenanceVerifier ?? self.provenanceVerifier {
+            _ = try verifier.verifyTrustedForAutoExecution(plugin: safePlugin, pluginDirectory: pluginDir)
+            try verifier.verifyAllInstalledPlugins()
         }
         let descriptor = TypedCommandDescriptor(
             engine: .vfox,
             intentKind: .mutation,
             lane: .laneAWrite,
             executable: paths.vfoxExecutableURL.path,
-            arguments: ["link", "--detect", "--yes"],
+            arguments: ["link", "--detect", "--yes", safePlugin],
             dryRunCapability: .unsupported,
             externalLocks: [.vfoxRoot],
             mandatoryEnvFlags: [.vfoxTransientHookTriad],
@@ -252,8 +272,14 @@ public struct VfoxAdvancedWorkflows: Sendable {
         recentProjects: [String]
     ) throws(RackError) -> VfoxSDKMigrationPreflight {
         let sourceBytes = try directorySizeMeasurer(sourceDir.standardizedFileURL.path)
-        let extraHalf = (sourceBytes + 1) / 2
-        let requiredBytes = sourceBytes &+ extraHalf
+        let extraHalf = (sourceBytes / 2) + (sourceBytes % 2)
+        let (requiredBytes, overflowed) = sourceBytes.addingReportingOverflow(extraHalf)
+        guard !overflowed else {
+            throw .ioError(
+                path: destinationDir.path,
+                detail: "SDK source size exceeds supported space calculation bounds."
+            )
+        }
 
         guard let destInfo = resolveVolumeInfo(for: destinationDir) else {
             throw .ioError(
@@ -276,7 +302,7 @@ public struct VfoxAdvancedWorkflows: Sendable {
         for rawPath in recentProjects {
             let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { continue }
-            let projectURL = URL(fileURLWithPath: trimmed, isDirectory: true).standardizedFileURL
+            let projectURL = AppPaths.expandTilde(trimmed, homeDirectoryURL: paths.homeDirectoryURL)
             guard visited.insert(projectURL.path).inserted else { continue }
 
             // Strictly skip TCC-protected directories without touching the filesystem.
@@ -344,20 +370,49 @@ public struct VfoxAdvancedWorkflows: Sendable {
     }
 
     private static func projectHasReferenceUnderSource(projectURL: URL, sourcePath: String) -> Bool {
-        let candidateLinks = [
-            projectURL.appendingPathComponent(".vfox/sdks", isDirectory: true),
-            projectURL.appendingPathComponent(".vfox", isDirectory: true),
-        ]
-        for linkURL in candidateLinks {
-            let st = UnsafeDarwinBridge.inspectPath(linkURL.path)
-            if st.exists, st.isSymlink,
-                let dest = try? UnsafeDarwinBridge.readSymlinkDestination(atPath: linkURL.path),
-                dest == sourcePath || dest.hasPrefix(sourcePath + "/")
-            {
-                return true
-            }
+        let vfoxDirURL = projectURL.appendingPathComponent(".vfox", isDirectory: true)
+        if linkPointsIntoSource(linkURL: vfoxDirURL, sourcePath: sourcePath) {
+            return true
         }
-        return false
+        let vfoxStatus = UnsafeDarwinBridge.inspectPath(vfoxDirURL.path)
+        guard vfoxStatus.exists, !vfoxStatus.isSymlink else { return false }
+
+        let sdksDirURL = vfoxDirURL.appendingPathComponent("sdks", isDirectory: true)
+        if linkPointsIntoSource(linkURL: sdksDirURL, sourcePath: sourcePath) {
+            return true
+        }
+        let sdksStatus = UnsafeDarwinBridge.inspectPath(sdksDirURL.path)
+        guard sdksStatus.exists, !sdksStatus.isSymlink,
+            (try? sdksDirURL.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true,
+            let entries = try? FileManager.default.contentsOfDirectory(
+                at: sdksDirURL, includingPropertiesForKeys: nil, options: []
+            )
+        else { return false }
+
+        return entries.contains { linkPointsIntoSource(linkURL: $0, sourcePath: sourcePath) }
+    }
+
+    private static func linkPointsIntoSource(linkURL: URL, sourcePath: String) -> Bool {
+        let st = UnsafeDarwinBridge.inspectPath(linkURL.path)
+        guard st.exists, st.isSymlink,
+            let rawDest = try? UnsafeDarwinBridge.readSymlinkDestination(atPath: linkURL.path)
+        else { return false }
+        let targetURL =
+            rawDest.hasPrefix("/")
+            ? URL(fileURLWithPath: rawDest)
+            : linkURL.deletingLastPathComponent().appendingPathComponent(rawDest)
+        let dest = normalizePrivatePrefix(targetURL.resolvingSymlinksInPath().standardizedFileURL.path)
+        let src = normalizePrivatePrefix(
+            URL(fileURLWithPath: sourcePath).resolvingSymlinksInPath().standardizedFileURL.path
+        )
+        return dest == src || dest.hasPrefix(src + "/")
+    }
+
+    private static func normalizePrivatePrefix(_ path: String) -> String {
+        for prefix in ["/private/var/", "/private/tmp/", "/private/etc/"] where path.hasPrefix(prefix) {
+            return String(path.dropFirst("/private".count))
+        }
+        return path
     }
 
     private static func validateToken(_ raw: String, label: String) throws(RackError) -> String {
@@ -377,13 +432,14 @@ public struct VfoxAdvancedWorkflows: Sendable {
     }
 
     private static func isEmptyAliasProse(_ line: String) -> Bool {
-        let lowered = line.lowercased()
+        let lowered = line.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if lowered == "none" || lowered == "none." || lowered == "(empty)" {
+            return true
+        }
         let emptyMarkers = [
             "no alias",
             "no aliases",
             "aliases configured",
-            "none",
-            "(empty)",
         ]
         return emptyMarkers.contains { lowered.contains($0) }
     }

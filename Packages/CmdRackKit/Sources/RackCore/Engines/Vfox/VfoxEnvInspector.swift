@@ -44,6 +44,12 @@ public struct VfoxEnvSnapshot: Codable, Sendable, Equatable {
 ///
 /// Every subprocess call is gated behind `VfoxProvenanceVerifier` before `vfox` executes plugin Lua hooks.
 public struct VfoxEnvInspector: Sendable {
+    private static let strippedVfoxEnvKeys: Set<String> = [
+        "__VFOX_ORIG_PATH",
+        "__VFOX_INITIALIZED",
+        "__VFOX_EXEC_VERSIONS",
+    ]
+
     public let paths: AppPaths
     public let provenanceVerifier: VfoxProvenanceVerifier
     public let processRole: ProcessRole
@@ -74,8 +80,25 @@ public struct VfoxEnvInspector: Sendable {
         }
         // Fail-closed provenance check BEFORE any plugin-loading subprocess runs.
         try provenanceVerifier.verifyTrustedForAutoExecution(plugin: plugin)
+        try provenanceVerifier.verifyAllInstalledPlugins()
 
-        let envSnapshot = try await runEnvJSON(workingDirectory: workingDirectory, full: full)
+        let envWorkingDir: URL
+        let transientDir: URL?
+        if let version {
+            let dir = try Self.createTransientVersionDirectory(plugin: plugin, version: version)
+            envWorkingDir = dir
+            transientDir = dir
+        } else {
+            envWorkingDir = workingDirectory ?? paths.homeDirectoryURL
+            transientDir = nil
+        }
+        defer {
+            if let transientDir {
+                try? FileManager.default.removeItem(at: transientDir)
+            }
+        }
+
+        let envSnapshot = try await runEnvJSON(workingDirectory: envWorkingDir, full: full)
         let includePaths = try await runPathQuery(
             subcommand: "include-path",
             plugin: plugin,
@@ -107,9 +130,8 @@ public struct VfoxEnvInspector: Sendable {
         if let plugin {
             try VfoxService.validateIdentifier(plugin, label: "plugin")
             try provenanceVerifier.verifyTrustedForAutoExecution(plugin: plugin)
-        } else {
-            try provenanceVerifier.verifyAllInstalledPlugins()
         }
+        try provenanceVerifier.verifyAllInstalledPlugins()
         return try await runEnvJSON(workingDirectory: workingDirectory, full: full)
     }
 
@@ -204,9 +226,28 @@ public struct VfoxEnvInspector: Sendable {
         defer { prepared.cleanup() }
         let spec = descriptor.toCommandSpec(
             environmentAdditions: prepared.environment,
-            environmentRemovals: prepared.removals
+            environmentRemovals: prepared.removals.union(Self.strippedVfoxEnvKeys)
         )
         return try await commandRunner.run(spec)
+    }
+
+    private static func createTransientVersionDirectory(plugin: String, version: String) throws(RackError) -> URL {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("cmdrack-vfox-env-\(UUID().uuidString.lowercased())", isDirectory: true)
+        try ConfigSnapshotStore.ensureNonSymlinkDirectory(at: tempDir, permissions: 0o700)
+        do throws(RackError) {
+            let tomlURL = tempDir.appendingPathComponent(".vfox.toml", isDirectory: false)
+            let content = VfoxTerminalSessionBuilder.renderTransientVfoxTOML(plugin: plugin, version: version)
+            try UnsafeDarwinBridge.createSecureFileAtomically(
+                atPath: tomlURL.path,
+                permissions: 0o600,
+                contents: Data(content.utf8)
+            )
+            return tempDir
+        } catch {
+            try? FileManager.default.removeItem(at: tempDir)
+            throw error
+        }
     }
 
     // MARK: - Parsers (Internal/Public for Deterministic Unit Testing)
@@ -236,9 +277,9 @@ public struct VfoxEnvInspector: Sendable {
         var envVars: [String: String] = [:]
         var activeSDKs: [String: String] = [:]
 
-        extractEnvMappings(from: root["env"], into: &envVars)
-        extractEnvMappings(from: root["env_vars"], into: &envVars)
-        extractEnvKeyArray(from: root["env_keys"], into: &envVars)
+        extractEnvMappings(from: root["env"], pathEntries: &pathEntries, envVars: &envVars)
+        extractEnvMappings(from: root["env_vars"], pathEntries: &pathEntries, envVars: &envVars)
+        extractEnvKeyArray(from: root["env_keys"], pathEntries: &pathEntries, envVars: &envVars)
 
         if let sdks = root["sdks"] as? [String: Any] {
             for sdkName in sdks.keys.sorted() {
@@ -249,19 +290,14 @@ public struct VfoxEnvInspector: Sendable {
                     if let version = obj["version"] as? String, !version.isEmpty {
                         activeSDKs[sdkName] = version
                     }
-                    extractEnvMappings(from: obj["env"], into: &envVars)
-                    extractEnvMappings(from: obj["env_vars"], into: &envVars)
-                    extractEnvKeyArray(from: obj["env_keys"], into: &envVars)
+                    extractEnvMappings(from: obj["env"], pathEntries: &pathEntries, envVars: &envVars)
+                    extractEnvMappings(from: obj["env_vars"], pathEntries: &pathEntries, envVars: &envVars)
+                    extractEnvKeyArray(from: obj["env_keys"], pathEntries: &pathEntries, envVars: &envVars)
                     // vfox `env --json` commonly maps each SDK directly to its exported env key/value dict.
                     let metadataKeys: Set<String> = ["name", "version", "path", "env", "env_vars", "env_keys"]
                     for (k, v) in obj where !metadataKeys.contains(k) {
-                        if let str = v as? String, isSafePOSIXEnvKey(k) {
-                            if k == "PATH" {
-                                let parts = str.split(separator: ":").map(String.init).filter { !$0.isEmpty }
-                                pathEntries = VfoxService.mergeUniqueOrdered(pathEntries, parts)
-                            } else {
-                                envVars[k] = str
-                            }
+                        if let str = v as? String {
+                            applyEnvEntry(key: k, value: str, pathEntries: &pathEntries, envVars: &envVars)
                         }
                     }
                 }
@@ -301,25 +337,43 @@ public struct VfoxEnvInspector: Sendable {
         }
     }
 
-    private static func extractEnvMappings(from raw: Any?, into target: inout [String: String]) {
+    private static func applyEnvEntry(
+        key: String,
+        value: String,
+        pathEntries: inout [String],
+        envVars: inout [String: String]
+    ) {
+        guard isSafePOSIXEnvKey(key), !strippedVfoxEnvKeys.contains(key), !key.hasPrefix("__VFOX_") else { return }
+        if key == "PATH" {
+            let parts = value.split(separator: ":").map(String.init).filter { !$0.isEmpty }
+            pathEntries = VfoxService.mergeUniqueOrdered(pathEntries, parts)
+        } else {
+            envVars[key] = value
+        }
+    }
+
+    private static func extractEnvMappings(
+        from raw: Any?,
+        pathEntries: inout [String],
+        envVars: inout [String: String]
+    ) {
         guard let dict = raw as? [String: Any] else { return }
-        for (key, value) in dict where isSafePOSIXEnvKey(key) {
-            if let str = value as? String {
-                target[key] = str
+        for key in dict.keys.sorted() {
+            if let str = dict[key] as? String {
+                applyEnvEntry(key: key, value: str, pathEntries: &pathEntries, envVars: &envVars)
             }
         }
     }
 
-    private static func extractEnvKeyArray(from raw: Any?, into target: inout [String: String]) {
+    private static func extractEnvKeyArray(
+        from raw: Any?,
+        pathEntries: inout [String],
+        envVars: inout [String: String]
+    ) {
         guard let items = raw as? [[String: Any]] else { return }
         for item in items {
-            guard let key = item["key"] as? String,
-                let value = item["value"] as? String,
-                isSafePOSIXEnvKey(key)
-            else {
-                continue
-            }
-            target[key] = value
+            guard let key = item["key"] as? String, let value = item["value"] as? String else { continue }
+            applyEnvEntry(key: key, value: value, pathEntries: &pathEntries, envVars: &envVars)
         }
     }
 }

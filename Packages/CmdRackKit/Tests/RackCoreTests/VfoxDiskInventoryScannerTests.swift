@@ -124,6 +124,26 @@ struct VfoxDiskInventoryScannerTests {
         let safeSnap = scanner.scan(projectDirectory: safeProject)
         #expect(safeSnap.skippedTCCProjectPath == nil)
         #expect(safeSnap.projectBindings == ["nodejs": "22.14.0", "python": "3.13.2"])
+
+        // Quoted keys in .vfox.toml are unquoted cleanly.
+        let quotedProject = root.appendingPathComponent("code/quoted-toml", isDirectory: true)
+        try FileManager.default.createDirectory(at: quotedProject, withIntermediateDirectories: true)
+        try Data("[tools]\n\"nodejs\" = \"22.0.0\"\n'python' = '3.12.8'\n".utf8)
+            .write(to: quotedProject.appendingPathComponent(".vfox.toml"))
+        let quotedSnap = scanner.scan(projectDirectory: quotedProject)
+        #expect(quotedSnap.projectBindings == ["nodejs": "22.0.0", "python": "3.12.8"])
+
+        // Case-insensitive raw TCC check catches lowercase/uppercase variants without symlink resolution.
+        for variant in ["desktop/case-proj", "DOCUMENTS/case-repo", "downloads/case-tmp", "library/cloudstorage/z"] {
+            let variantURL = root.appendingPathComponent(variant, isDirectory: true)
+            #expect(VfoxDiskInventoryScanner.isTCCProtectedPath(variantURL, homeDirectoryURL: paths.homeDirectoryURL))
+        }
+        // Symlink outside TCC pointing into Desktop is also blocked by resolved fallback.
+        let desktopReal = root.appendingPathComponent("Desktop/real-target", isDirectory: true)
+        let outsideLink = root.appendingPathComponent("code/link-to-desktop", isDirectory: true)
+        try FileManager.default.createDirectory(at: desktopReal, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: outsideLink, withDestinationURL: desktopReal)
+        #expect(VfoxDiskInventoryScanner.isTCCProtectedPath(outsideLink, homeDirectoryURL: paths.homeDirectoryURL))
     }
 
     @Test("Pure-Swift YAML parser ignores symlinked config.yaml and handles single/double quotes")

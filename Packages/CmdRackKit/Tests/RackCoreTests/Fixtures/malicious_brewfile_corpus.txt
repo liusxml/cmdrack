@@ -26,3 +26,12 @@ if true
 end
 brew "jq", "x: 1, }; system('id'); { y" => true
 mas "Xcode", id: system("id")
+brew "jq", postinstall: "id"
+brew "jq", version_file: true
+brew "jq", trusted: true
+cask "coteditor", no_quarantine: true
+tap "owner/repo", remote_url: "ext::sh -c id"
+tap "owner/repo", "http://example.com/tap.git"
+tap "owner/repo", "git://example.com/tap.git"
+cask "cmdrack"
+cask "homebrew/cask/cmdrack"

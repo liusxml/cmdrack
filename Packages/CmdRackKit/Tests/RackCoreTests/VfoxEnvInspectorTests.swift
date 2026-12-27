@@ -170,4 +170,97 @@ struct VfoxEnvInspectorTests {
         #expect(VfoxEnvInspector.isSafePOSIXEnvKey("BAD-KEY") == false)
         #expect(VfoxEnvInspector.isSafePOSIXEnvKey("") == false)
     }
+
+    @Test(
+        "Evaluates versioned inspect in 0o700 transient .vfox.toml dir, cleans up, strips internal keys, and routes PATH"
+    )
+    func versionedTransientTomlCleanupAndEnvNormalization() async throws {
+        let (root, paths, verifier, _) = try makeEnvInspectorTestContext(pluginName: "java", trustPlugin: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let capturedDir = Mutex<URL?>(nil)
+        let capturedTOML = Mutex<String?>(nil)
+        let capturedDirPerms = Mutex<UInt16?>(nil)
+        let capturedTOMLPerms = Mutex<UInt16?>(nil)
+
+        let runner = EnvMockCommandRunner { spec in
+            if spec.arguments.first == "env", let workDir = spec.workingDirectory {
+                let cwd = URL(fileURLWithPath: workDir, isDirectory: true)
+                capturedDir.withLock { $0 = cwd }
+                capturedDirPerms.withLock { $0 = UnsafeDarwinBridge.inspectPath(cwd.path).permissions }
+                let tomlURL = cwd.appendingPathComponent(".vfox.toml", isDirectory: false)
+                capturedTOMLPerms.withLock { $0 = UnsafeDarwinBridge.inspectPath(tomlURL.path).permissions }
+                capturedTOML.withLock { $0 = try? String(contentsOf: tomlURL, encoding: .utf8) }
+                #expect(spec.environmentRemovals.contains("__VFOX_ORIG_PATH"))
+                #expect(spec.environmentRemovals.contains("__VFOX_INITIALIZED"))
+                #expect(spec.environmentRemovals.contains("__VFOX_EXEC_VERSIONS"))
+                let json = """
+                    {
+                      "env": {
+                        "PATH": "/from/env/bin:/from/env/sbin",
+                        "__VFOX_ORIG_PATH": "/orig",
+                        "__VFOX_INITIALIZED": "1",
+                        "__VFOX_EXEC_VERSIONS": "java=21.0.2"
+                      },
+                      "env_vars": { "PATH": "/from/env-vars/bin", "KEEP_ME": "yes" },
+                      "env_keys": [
+                        { "key": "PATH", "value": "/from/env-keys/bin" },
+                        { "key": "__VFOX_ORIG_PATH", "value": "/nope" }
+                      ]
+                    }
+                    """
+                return CommandOutput(exitCode: 0, stdout: Data(json.utf8), stderr: Data(), durationMS: 3)
+            }
+            return CommandOutput(exitCode: 0, stdout: Data(), stderr: Data(), durationMS: 2)
+        }
+
+        let inspector = VfoxEnvInspector(paths: paths, provenanceVerifier: verifier, commandRunner: runner)
+        let snapshot = try await inspector.inspect(plugin: "java", version: "21.0.2", full: false)
+
+        let dirURL = try #require(capturedDir.withLock { $0 })
+        #expect(capturedDirPerms.withLock { $0 } == 0o700)
+        #expect(capturedTOMLPerms.withLock { $0 } == 0o600)
+        #expect(capturedTOML.withLock { $0 } == "[tools]\n\"java\" = \"21.0.2\"\n")
+        #expect(!FileManager.default.fileExists(atPath: dirURL.path))
+        #expect(
+            snapshot.pathEntries == [
+                "/from/env/bin", "/from/env/sbin", "/from/env-vars/bin", "/from/env-keys/bin",
+            ]
+        )
+        #expect(snapshot.envVars["PATH"] == nil)
+        #expect(snapshot.envVars["__VFOX_ORIG_PATH"] == nil)
+        #expect(snapshot.envVars["__VFOX_INITIALIZED"] == nil)
+        #expect(snapshot.envVars["__VFOX_EXEC_VERSIONS"] == nil)
+        #expect(snapshot.envVars["KEEP_ME"] == "yes")
+
+        // Cleanup still runs when vfox env --json throws.
+        let failingDir = Mutex<URL?>(nil)
+        let failingRunner = EnvMockCommandRunner { spec throws(RackError) in
+            if let workDir = spec.workingDirectory {
+                failingDir.withLock { $0 = URL(fileURLWithPath: workDir, isDirectory: true) }
+            }
+            throw .commandFailed(command: "vfox env", exitCode: 1, stderrSummary: "boom")
+        }
+        let failingInspector = VfoxEnvInspector(
+            paths: paths, provenanceVerifier: verifier, commandRunner: failingRunner
+        )
+        await #expect(throws: RackError.self) {
+            _ = try await failingInspector.inspect(plugin: "java", version: "21.0.2")
+        }
+        let failedDirURL = try #require(failingDir.withLock { $0 })
+        #expect(!FileManager.default.fileExists(atPath: failedDirURL.path))
+
+        // Untrusted sibling plugin blocks inspect(plugin: "java") and inspectEnvJSON(plugin: "java").
+        let evilDir = paths.vfoxPluginsDirURL.appendingPathComponent("evil", isDirectory: true)
+        try FileManager.default.createDirectory(at: evilDir, withIntermediateDirectories: true)
+        try Data("PLUGIN = { name = 'evil' }\n".utf8).write(to: evilDir.appendingPathComponent("metadata.lua"))
+        let zeroRunner = EnvMockCommandRunner { _ in
+            Issue.record("Untrusted sibling plugin must block env --json")
+            return CommandOutput(exitCode: 0, stdout: Data(), stderr: Data(), durationMS: 0)
+        }
+        let blockedInspector = VfoxEnvInspector(paths: paths, provenanceVerifier: verifier, commandRunner: zeroRunner)
+        await #expect(throws: RackError.self) { _ = try await blockedInspector.inspect(plugin: "java") }
+        await #expect(throws: RackError.self) { _ = try await blockedInspector.inspectEnvJSON(plugin: "java") }
+        #expect(zeroRunner.specs.isEmpty)
+    }
 }

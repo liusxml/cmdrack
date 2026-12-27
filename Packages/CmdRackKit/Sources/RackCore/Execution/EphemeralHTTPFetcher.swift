@@ -9,7 +9,7 @@ public final class EphemeralHTTPFetcher: HTTPFetching, Sendable {
     public typealias DiskSpaceChecker = @Sendable (URL) throws -> Int64
     public typealias ProxyConfigProvider = @Sendable () -> ProxyConfig?
 
-    private struct PooledDataSession: @unchecked Sendable {
+    internal struct PooledDataSession: @unchecked Sendable {
         let id: UInt64
         let session: URLSession
     }
@@ -20,20 +20,22 @@ public final class EphemeralHTTPFetcher: HTTPFetching, Sendable {
         let multiplexer: HTTPDownloadDelegateMultiplexer
     }
 
-    private struct SessionPoolState: @unchecked Sendable {
+    internal struct SessionPoolState: @unchecked Sendable {
         var activeProxyKey: NormalizedProxyKey?
         var hasActiveProxyKey = false
         var nextSessionID: UInt64 = 1
         var dataSessions: [SessionPoolKey: PooledDataSession] = [:]
         var downloadSessions: [SessionPoolKey: PooledDownloadSession] = [:]
+        var activeCheckouts: [UInt64: Int] = [:]
+        var pendingInvalidations: [UInt64: URLSession] = [:]
         var evictedSessionCount = 0
     }
 
-    private let defaultProxyProvider: ProxyConfigProvider?
-    private let configurationMutator: ConfigurationMutator?
+    internal let defaultProxyProvider: ProxyConfigProvider?
+    internal let configurationMutator: ConfigurationMutator?
     private let diskSpaceChecker: DiskSpaceChecker
     private let nowProvider: @Sendable () -> Date
-    private let sessionPool = Mutex(SessionPoolState())
+    internal let sessionPool = Mutex(SessionPoolState())
 
     public init(
         defaultProxyProvider: ProxyConfigProvider? = nil,
@@ -49,14 +51,89 @@ public final class EphemeralHTTPFetcher: HTTPFetching, Sendable {
 
     deinit {
         let sessionsToInvalidate = sessionPool.withLock { state -> [URLSession] in
-            let drained = state.dataSessions.values.map(\.session) + state.downloadSessions.values.map(\.session)
-            state.dataSessions.removeAll()
-            state.downloadSessions.removeAll()
-            return drained
+            Self.drainSessionsForDeinit(in: &state)
         }
-        for session in sessionsToInvalidate {
-            session.finishTasksAndInvalidate()
+        for session in sessionsToInvalidate { session.finishTasksAndInvalidate() }
+    }
+
+    func releaseCheckout(sessionID: UInt64, transientSession: URLSession?) {
+        if let transientSession {
+            transientSession.finishTasksAndInvalidate()
+            return
         }
+        guard sessionID != 0 else { return }
+        let toInvalidate = sessionPool.withLock { state -> URLSession? in
+            let remaining = (state.activeCheckouts[sessionID] ?? 1) - 1
+            if remaining > 0 {
+                state.activeCheckouts[sessionID] = remaining
+                return nil
+            }
+            state.activeCheckouts.removeValue(forKey: sessionID)
+            return state.pendingInvalidations.removeValue(forKey: sessionID)
+        }
+        toInvalidate?.finishTasksAndInvalidate()
+    }
+
+    static func drainSessionsForDeinit(in state: inout SessionPoolState) -> [URLSession] {
+        var drained: [URLSession] = []
+        for pooled in state.dataSessions.values {
+            if let ready = scheduleInvalidation(pooled.id, session: pooled.session, in: &state) {
+                drained.append(ready)
+            }
+        }
+        for pooled in state.downloadSessions.values {
+            if let ready = scheduleInvalidation(pooled.id, session: pooled.session, in: &state) {
+                drained.append(ready)
+            }
+        }
+        for (id, session) in state.pendingInvalidations where state.activeCheckouts[id, default: 0] == 0 {
+            drained.append(session)
+            state.pendingInvalidations.removeValue(forKey: id)
+        }
+        state.dataSessions.removeAll()
+        state.downloadSessions.removeAll()
+        return drained
+    }
+
+    static func scheduleInvalidation(
+        _ sessionID: UInt64,
+        session: URLSession,
+        in state: inout SessionPoolState
+    ) -> URLSession? {
+        if state.activeCheckouts[sessionID, default: 0] == 0 {
+            state.pendingInvalidations.removeValue(forKey: sessionID)
+            return session
+        }
+        state.pendingInvalidations[sessionID] = session
+        return nil
+    }
+
+    static func evictStaleSessions(
+        in state: inout SessionPoolState,
+        matching proxyKey: NormalizedProxyKey
+    ) -> [URLSession] {
+        var readyToInvalidate: [URLSession] = []
+        var evictedCount = 0
+        if state.hasActiveProxyKey && state.activeProxyKey != proxyKey {
+            for (key, pooled) in state.dataSessions where key.proxyKey != proxyKey {
+                state.dataSessions.removeValue(forKey: key)
+                evictedCount += 1
+                if let ready = scheduleInvalidation(pooled.id, session: pooled.session, in: &state) {
+                    readyToInvalidate.append(ready)
+                }
+            }
+            for (key, pooled) in state.downloadSessions where key.proxyKey != proxyKey {
+                state.downloadSessions.removeValue(forKey: key)
+                evictedCount += 1
+                if let ready = scheduleInvalidation(pooled.id, session: pooled.session, in: &state) {
+                    readyToInvalidate.append(ready)
+                }
+            }
+            state.evictedSessionCount += evictedCount
+        }
+        state.activeProxyKey = proxyKey
+        state.hasActiveProxyKey = true
+        return readyToInvalidate
     }
 
     /// Builds an isolated `URLSessionConfiguration.ephemeral` configured for `timeoutTier` and `proxyConfig`.
@@ -75,6 +152,8 @@ public final class EphemeralHTTPFetcher: HTTPFetching, Sendable {
     internal var cachedDataSessionCount: Int { sessionPool.withLock { $0.dataSessions.count } }
     internal var cachedDownloadSessionCount: Int { sessionPool.withLock { $0.downloadSessions.count } }
     internal var evictedSessionCount: Int { sessionPool.withLock { $0.evictedSessionCount } }
+    internal var activeCheckoutCount: Int { sessionPool.withLock { $0.activeCheckouts.values.reduce(0, +) } }
+    internal var pendingInvalidationCount: Int { sessionPool.withLock { $0.pendingInvalidations.count } }
 
     internal func dataSessionID(for timeoutTier: HTTPTimeoutTier, proxyConfig: ProxyConfig?) -> UInt64? {
         let key = SessionPoolKey(timeoutTier: timeoutTier, proxyKey: NormalizedProxyKey(proxyConfig))
@@ -204,11 +283,8 @@ public final class EphemeralHTTPFetcher: HTTPFetching, Sendable {
         redirectValidator: (@Sendable (URL) throws(RackError) -> Void)?,
         onProgress: (@Sendable (HTTPDownloadProgress) -> Void)?
     ) async throws(RackError) -> HTTPDownloadResult {
-        let destStatus = UnsafeDarwinBridge.inspectPath(destinationURL.path)
-        if destStatus.exists, destStatus.isSymlink {
-            let target = (try? UnsafeDarwinBridge.readSymlinkDestination(atPath: destinationURL.path)) ?? "<unknown>"
-            throw .configSymlinkDetected(path: destinationURL.path, target: target)
-        }
+        try Self.rejectSymlinkIfPresent(at: destinationURL.deletingLastPathComponent())
+        try Self.rejectSymlinkIfPresent(at: destinationURL)
         if let minimumRequiredBytes, minimumRequiredBytes > 0 {
             try Self.verifyDiskSpace(
                 for: destinationURL,
@@ -220,23 +296,15 @@ public final class EphemeralHTTPFetcher: HTTPFetching, Sendable {
         let conditionalETag =
             Self.nonEmptyTrimmed(etag) ?? Self.nonEmptyTrimmed(Self.headerValue("If-None-Match", in: headers))
         let baseHeaders = headers.filter { $0.key.lowercased() != "if-none-match" }
-        let acquired = acquireDownloadSession(timeoutTier: timeoutTier, proxyConfig: proxyConfig)
-        defer {
-            if acquired.transient {
-                acquired.pooled.session.finishTasksAndInvalidate()
-            }
-        }
 
         do {
-            return try await performStreamingDownload(
-                using: acquired.pooled,
+            return try await runSingleDownloadAttempt(
                 url: url,
                 to: destinationURL,
                 headers: baseHeaders,
                 ifNoneMatch: conditionalETag,
                 timeoutTier: timeoutTier,
-                diskSpaceChecker: diskSpaceChecker,
-                nowProvider: nowProvider,
+                proxyConfig: proxyConfig,
                 redirectValidator: redirectValidator,
                 onProgress: onProgress
             )
@@ -245,15 +313,13 @@ public final class EphemeralHTTPFetcher: HTTPFetching, Sendable {
             && Self.isConditionalRetryableTransportError(transportError.code)
         {
             do {
-                return try await performStreamingDownload(
-                    using: acquired.pooled,
+                return try await runSingleDownloadAttempt(
                     url: url,
                     to: destinationURL,
                     headers: baseHeaders,
                     ifNoneMatch: nil,
                     timeoutTier: timeoutTier,
-                    diskSpaceChecker: diskSpaceChecker,
-                    nowProvider: nowProvider,
+                    proxyConfig: proxyConfig,
                     redirectValidator: redirectValidator,
                     onProgress: onProgress
                 )
@@ -267,6 +333,37 @@ public final class EphemeralHTTPFetcher: HTTPFetching, Sendable {
         } catch {
             throw .networkError(detail: CredentialRedactor.redact(error.localizedDescription))
         }
+    }
+
+    private func runSingleDownloadAttempt(
+        url: URL,
+        to destinationURL: URL,
+        headers: [String: String],
+        ifNoneMatch: String?,
+        timeoutTier: HTTPTimeoutTier,
+        proxyConfig: ProxyConfig?,
+        redirectValidator: (@Sendable (URL) throws(RackError) -> Void)?,
+        onProgress: (@Sendable (HTTPDownloadProgress) -> Void)?
+    ) async throws -> HTTPDownloadResult {
+        let acquired = acquireDownloadSession(timeoutTier: timeoutTier, proxyConfig: proxyConfig)
+        defer {
+            releaseCheckout(
+                sessionID: acquired.pooled.id,
+                transientSession: acquired.transient ? acquired.pooled.session : nil
+            )
+        }
+        return try await performStreamingDownload(
+            using: acquired.pooled,
+            url: url,
+            to: destinationURL,
+            headers: headers,
+            ifNoneMatch: ifNoneMatch,
+            timeoutTier: timeoutTier,
+            diskSpaceChecker: diskSpaceChecker,
+            nowProvider: nowProvider,
+            redirectValidator: redirectValidator,
+            onProgress: onProgress
+        )
     }
 
     // MARK: - Execution & Session Pooling
@@ -290,15 +387,16 @@ public final class EphemeralHTTPFetcher: HTTPFetching, Sendable {
 
         let acquired = acquireDataSession(timeoutTier: timeoutTier, proxyConfig: proxyConfig)
         defer {
-            if acquired.transient {
-                acquired.session.finishTasksAndInvalidate()
-            }
+            releaseCheckout(
+                sessionID: acquired.pooled.id,
+                transientSession: acquired.transient ? acquired.pooled.session : nil
+            )
         }
 
         let data: Data
         let rawResponse: URLResponse
         do {
-            (data, rawResponse) = try await acquired.session.data(for: request)
+            (data, rawResponse) = try await acquired.pooled.session.data(for: request)
         } catch {
             throw .networkError(detail: CredentialRedactor.redact(error.localizedDescription))
         }
@@ -331,86 +429,4 @@ public final class EphemeralHTTPFetcher: HTTPFetching, Sendable {
         )
     }
 
-    private func acquireDataSession(
-        timeoutTier: HTTPTimeoutTier,
-        proxyConfig: ProxyConfig?
-    ) -> (session: URLSession, transient: Bool) {
-        let resolvedProxy = proxyConfig ?? defaultProxyProvider?()
-        let proxyKey = NormalizedProxyKey(resolvedProxy)
-        let key = SessionPoolKey(timeoutTier: timeoutTier, proxyKey: proxyKey)
-        let existing = sessionPool.withLock { state -> (URLSession?, [URLSession]) in
-            let evicted = Self.evictStaleSessions(in: &state, matching: proxyKey)
-            return (state.dataSessions[key]?.session, evicted)
-        }
-        for session in existing.1 { session.finishTasksAndInvalidate() }
-        if let cached = existing.0 { return (cached, false) }
-
-        let config = Self.buildEphemeralConfiguration(timeoutTier: timeoutTier, proxyConfig: resolvedProxy)
-        configurationMutator?(config)
-        let candidate = URLSession(configuration: config)
-        let result = sessionPool.withLock { state -> (URLSession, Bool, URLSession?) in
-            if state.activeProxyKey != proxyKey { return (candidate, true, nil) }
-            if let raced = state.dataSessions[key]?.session { return (raced, false, candidate) }
-            let sessionID = state.nextSessionID
-            state.nextSessionID &+= 1
-            state.dataSessions[key] = PooledDataSession(id: sessionID, session: candidate)
-            return (candidate, false, nil)
-        }
-        result.2?.finishTasksAndInvalidate()
-        return (result.0, result.1)
-    }
-
-    private func acquireDownloadSession(
-        timeoutTier: HTTPTimeoutTier,
-        proxyConfig: ProxyConfig?
-    ) -> (pooled: PooledDownloadSession, transient: Bool) {
-        let resolvedProxy = proxyConfig ?? defaultProxyProvider?()
-        let proxyKey = NormalizedProxyKey(resolvedProxy)
-        let key = SessionPoolKey(timeoutTier: timeoutTier, proxyKey: proxyKey)
-        let existing = sessionPool.withLock { state -> (PooledDownloadSession?, [URLSession]) in
-            let evicted = Self.evictStaleSessions(in: &state, matching: proxyKey)
-            return (state.downloadSessions[key], evicted)
-        }
-        for session in existing.1 { session.finishTasksAndInvalidate() }
-        if let cached = existing.0 { return (cached, false) }
-
-        let config = Self.buildEphemeralConfiguration(timeoutTier: timeoutTier, proxyConfig: resolvedProxy)
-        configurationMutator?(config)
-        let multiplexer = HTTPDownloadDelegateMultiplexer()
-        let session = URLSession(configuration: config, delegate: multiplexer, delegateQueue: nil)
-        let result = sessionPool.withLock { state -> (PooledDownloadSession, Bool, URLSession?) in
-            if state.activeProxyKey != proxyKey {
-                return (PooledDownloadSession(id: 0, session: session, multiplexer: multiplexer), true, nil)
-            }
-            if let raced = state.downloadSessions[key] { return (raced, false, session) }
-            let sessionID = state.nextSessionID
-            state.nextSessionID &+= 1
-            let pooled = PooledDownloadSession(id: sessionID, session: session, multiplexer: multiplexer)
-            state.downloadSessions[key] = pooled
-            return (pooled, false, nil)
-        }
-        result.2?.finishTasksAndInvalidate()
-        return (result.0, result.1)
-    }
-
-    private static func evictStaleSessions(
-        in state: inout SessionPoolState,
-        matching proxyKey: NormalizedProxyKey
-    ) -> [URLSession] {
-        var evicted: [URLSession] = []
-        if state.hasActiveProxyKey && state.activeProxyKey != proxyKey {
-            for (key, pooled) in state.dataSessions where key.proxyKey != proxyKey {
-                evicted.append(pooled.session)
-                state.dataSessions.removeValue(forKey: key)
-            }
-            for (key, pooled) in state.downloadSessions where key.proxyKey != proxyKey {
-                evicted.append(pooled.session)
-                state.downloadSessions.removeValue(forKey: key)
-            }
-            state.evictedSessionCount += evicted.count
-        }
-        state.activeProxyKey = proxyKey
-        state.hasActiveProxyKey = true
-        return evicted
-    }
 }

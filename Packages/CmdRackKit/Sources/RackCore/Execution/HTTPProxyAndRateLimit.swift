@@ -1,5 +1,6 @@
 import CFNetwork
 public import Foundation
+import Synchronization
 
 extension EphemeralHTTPFetcher {
     struct NormalizedProxyKey: Hashable, Sendable {
@@ -11,10 +12,17 @@ extension EphemeralHTTPFetcher {
 
         init(_ config: ProxyConfig?) {
             self.mode = config?.mode
-            self.httpProxy = config?.httpProxy.flatMap(EphemeralHTTPFetcher.nonEmptyTrimmed)
-            self.httpsProxy = config?.httpsProxy.flatMap(EphemeralHTTPFetcher.nonEmptyTrimmed)
-            self.allProxy = config?.allProxy.flatMap(EphemeralHTTPFetcher.nonEmptyTrimmed)
-            self.noProxy = config?.noProxy.flatMap(EphemeralHTTPFetcher.nonEmptyTrimmed)
+            if config?.mode == .manual {
+                self.httpProxy = config?.httpProxy.flatMap(EphemeralHTTPFetcher.nonEmptyTrimmed)
+                self.httpsProxy = config?.httpsProxy.flatMap(EphemeralHTTPFetcher.nonEmptyTrimmed)
+                self.allProxy = config?.allProxy.flatMap(EphemeralHTTPFetcher.nonEmptyTrimmed)
+                self.noProxy = config?.noProxy.flatMap(EphemeralHTTPFetcher.nonEmptyTrimmed)
+            } else {
+                self.httpProxy = nil
+                self.httpsProxy = nil
+                self.allProxy = nil
+                self.noProxy = nil
+            }
         }
     }
 
@@ -45,6 +53,14 @@ extension EphemeralHTTPFetcher {
         }
     }
 
+    static func rejectSymlinkIfPresent(at url: URL) throws(RackError) {
+        let status = try UnsafeDarwinBridge.inspectPathStrict(url.path)
+        if status.exists, status.isSymlink {
+            let target = (try? UnsafeDarwinBridge.readSymlinkDestination(atPath: url.path)) ?? "<unknown>"
+            throw .configSymlinkDetected(path: url.path, target: target)
+        }
+    }
+
     static func commitStagedFile(
         from location: URL,
         to destinationURL: URL,
@@ -54,13 +70,10 @@ extension EphemeralHTTPFetcher {
     ) -> Result<HTTPDownloadResult, any Error> {
         let parentDir = destinationURL.deletingLastPathComponent()
         do {
+            try rejectSymlinkIfPresent(at: parentDir)
             try FileManager.default.createDirectory(at: parentDir, withIntermediateDirectories: true)
-            let existingStatus = UnsafeDarwinBridge.inspectPath(destinationURL.path)
-            if existingStatus.exists, existingStatus.isSymlink {
-                let target =
-                    (try? UnsafeDarwinBridge.readSymlinkDestination(atPath: destinationURL.path)) ?? "<unknown>"
-                throw RackError.configSymlinkDetected(path: destinationURL.path, target: target)
-            }
+            try rejectSymlinkIfPresent(at: parentDir)
+            try rejectSymlinkIfPresent(at: destinationURL)
 
             // Stage on the destination volume so replacement is atomic even across volumes.
             let stagingDir = try FileManager.default.url(
@@ -75,10 +88,22 @@ extension EphemeralHTTPFetcher {
             try FileManager.default.moveItem(at: location, to: stagedURL)
             try UnsafeDarwinBridge.setPermissionsOrThrow(0o600, atPath: stagedURL.path)
 
+            try rejectSymlinkIfPresent(at: parentDir)
+            let existingStatus = try UnsafeDarwinBridge.inspectPathStrict(destinationURL.path)
+            if existingStatus.exists, existingStatus.isSymlink {
+                let target =
+                    (try? UnsafeDarwinBridge.readSymlinkDestination(atPath: destinationURL.path)) ?? "<unknown>"
+                throw RackError.configSymlinkDetected(path: destinationURL.path, target: target)
+            }
             if existingStatus.exists {
                 _ = try FileManager.default.replaceItemAt(destinationURL, withItemAt: stagedURL)
             } else {
-                try FileManager.default.moveItem(at: stagedURL, to: destinationURL)
+                do {
+                    try FileManager.default.moveItem(at: stagedURL, to: destinationURL)
+                } catch CocoaError.fileWriteFileExists {
+                    try rejectSymlinkIfPresent(at: destinationURL)
+                    _ = try FileManager.default.replaceItemAt(destinationURL, withItemAt: stagedURL)
+                }
             }
             let attrs = try FileManager.default.attributesOfItem(atPath: destinationURL.path)
             let fileSize = (attrs[.size] as? NSNumber)?.int64Value ?? fallbackBytes
@@ -122,21 +147,22 @@ extension EphemeralHTTPFetcher {
             return nil
         case .manual:
             var dict: [AnyHashable: Any] = [:]
-            let effectiveHTTP = proxyConfig.httpProxy ?? proxyConfig.allProxy
+            let effectiveAll = nonEmptyTrimmed(proxyConfig.allProxy)
+            let effectiveHTTP = nonEmptyTrimmed(proxyConfig.httpProxy) ?? effectiveAll
             if let httpEndpoint = parseProxyEndpoint(effectiveHTTP, allowedSchemes: ["http", "https"]) {
                 dict[kCFNetworkProxiesHTTPEnable as String] = 1
                 dict[kCFNetworkProxiesHTTPProxy as String] = httpEndpoint.host
                 dict[kCFNetworkProxiesHTTPPort as String] = httpEndpoint.port
             }
 
-            let effectiveHTTPS = proxyConfig.httpsProxy ?? proxyConfig.allProxy
+            let effectiveHTTPS = nonEmptyTrimmed(proxyConfig.httpsProxy) ?? effectiveAll
             if let httpsEndpoint = parseProxyEndpoint(effectiveHTTPS, allowedSchemes: ["http", "https"]) {
                 dict[kCFNetworkProxiesHTTPSEnable as String] = 1
                 dict[kCFNetworkProxiesHTTPSProxy as String] = httpsEndpoint.host
                 dict[kCFNetworkProxiesHTTPSPort as String] = httpsEndpoint.port
             }
 
-            for candidate in [effectiveHTTP, effectiveHTTPS, proxyConfig.allProxy] {
+            for candidate in [effectiveHTTP, effectiveHTTPS, effectiveAll] {
                 if let socksEndpoint = parseProxyEndpoint(candidate, allowedSchemes: ["socks5", "socks5h"]) {
                     dict[kCFNetworkProxiesSOCKSEnable as String] = 1
                     dict[kCFNetworkProxiesSOCKSProxy as String] = socksEndpoint.host
@@ -210,22 +236,32 @@ extension EphemeralHTTPFetcher {
         }
     }
 
+    private static let minRetryAfterSeconds: Double = 1.0
+    private static let maxRetryAfterSeconds: Double = 86_400.0
+
     internal static func parseRetryAfterSeconds(headers: [String: String], now: Date = Date()) -> Int? {
         if let rawRetryAfter = nonEmptyTrimmed(headerValue("Retry-After", in: headers)) {
             if let seconds = Int(rawRetryAfter), seconds >= 0 {
-                return max(1, seconds)
+                return min(Int(maxRetryAfterSeconds), max(Int(minRetryAfterSeconds), seconds))
             }
             if let targetDate = parseHTTPDate(rawRetryAfter) {
-                return max(1, Int(ceil(targetDate.timeIntervalSince(now))))
+                return clampRetryAfterDelta(targetDate.timeIntervalSince(now))
             }
         }
         if let rawReset = nonEmptyTrimmed(headerValue("X-RateLimit-Reset", in: headers)),
             let epoch = Double(rawReset),
             epoch.isFinite, epoch > 0
         {
-            return max(1, Int(ceil(epoch - now.timeIntervalSince1970)))
+            return clampRetryAfterDelta(epoch - now.timeIntervalSince1970)
         }
         return nil
+    }
+
+    private static func clampRetryAfterDelta(_ delta: TimeInterval) -> Int {
+        guard delta.isFinite else {
+            return delta > 0 ? Int(maxRetryAfterSeconds) : Int(minRetryAfterSeconds)
+        }
+        return Int(min(maxRetryAfterSeconds, max(minRetryAfterSeconds, ceil(delta))))
     }
 
     static func validateHTTPStatus(
@@ -284,5 +320,86 @@ extension EphemeralHTTPFetcher {
         let port = components.port ?? defaultPort
         guard (1...65535).contains(port) else { return nil }
         return (host: host, port: port)
+    }
+
+    // MARK: - Pooled Session Ref-Counting & Eviction
+
+    func acquireDataSession(
+        timeoutTier: HTTPTimeoutTier,
+        proxyConfig: ProxyConfig?
+    ) -> (pooled: PooledDataSession, transient: Bool) {
+        let resolvedProxy = proxyConfig ?? defaultProxyProvider?()
+        let proxyKey = NormalizedProxyKey(resolvedProxy)
+        let key = SessionPoolKey(timeoutTier: timeoutTier, proxyKey: proxyKey)
+        let existing = sessionPool.withLock { state -> (PooledDataSession?, [URLSession]) in
+            let evicted = Self.evictStaleSessions(in: &state, matching: proxyKey)
+            if let hit = state.dataSessions[key] {
+                state.activeCheckouts[hit.id, default: 0] += 1
+                return (hit, evicted)
+            }
+            return (nil, evicted)
+        }
+        for session in existing.1 { session.finishTasksAndInvalidate() }
+        if let cached = existing.0 { return (cached, false) }
+
+        let config = Self.buildEphemeralConfiguration(timeoutTier: timeoutTier, proxyConfig: resolvedProxy)
+        configurationMutator?(config)
+        let candidate = URLSession(configuration: config)
+        let result = sessionPool.withLock { state -> (PooledDataSession, Bool, URLSession?) in
+            if state.activeProxyKey != proxyKey { return (PooledDataSession(id: 0, session: candidate), true, nil) }
+            if let raced = state.dataSessions[key] {
+                state.activeCheckouts[raced.id, default: 0] += 1
+                return (raced, false, candidate)
+            }
+            let sessionID = state.nextSessionID
+            state.nextSessionID &+= 1
+            let pooled = PooledDataSession(id: sessionID, session: candidate)
+            state.dataSessions[key] = pooled
+            state.activeCheckouts[sessionID] = 1
+            return (pooled, false, nil)
+        }
+        result.2?.finishTasksAndInvalidate()
+        return (result.0, result.1)
+    }
+
+    func acquireDownloadSession(
+        timeoutTier: HTTPTimeoutTier,
+        proxyConfig: ProxyConfig?
+    ) -> (pooled: PooledDownloadSession, transient: Bool) {
+        let resolvedProxy = proxyConfig ?? defaultProxyProvider?()
+        let proxyKey = NormalizedProxyKey(resolvedProxy)
+        let key = SessionPoolKey(timeoutTier: timeoutTier, proxyKey: proxyKey)
+        let existing = sessionPool.withLock { state -> (PooledDownloadSession?, [URLSession]) in
+            let evicted = Self.evictStaleSessions(in: &state, matching: proxyKey)
+            if let hit = state.downloadSessions[key] {
+                state.activeCheckouts[hit.id, default: 0] += 1
+                return (hit, evicted)
+            }
+            return (nil, evicted)
+        }
+        for session in existing.1 { session.finishTasksAndInvalidate() }
+        if let cached = existing.0 { return (cached, false) }
+
+        let config = Self.buildEphemeralConfiguration(timeoutTier: timeoutTier, proxyConfig: resolvedProxy)
+        configurationMutator?(config)
+        let multiplexer = HTTPDownloadDelegateMultiplexer()
+        let session = URLSession(configuration: config, delegate: multiplexer, delegateQueue: nil)
+        let result = sessionPool.withLock { state -> (PooledDownloadSession, Bool, URLSession?) in
+            if state.activeProxyKey != proxyKey {
+                return (PooledDownloadSession(id: 0, session: session, multiplexer: multiplexer), true, nil)
+            }
+            if let raced = state.downloadSessions[key] {
+                state.activeCheckouts[raced.id, default: 0] += 1
+                return (raced, false, session)
+            }
+            let sessionID = state.nextSessionID
+            state.nextSessionID &+= 1
+            let pooled = PooledDownloadSession(id: sessionID, session: session, multiplexer: multiplexer)
+            state.downloadSessions[key] = pooled
+            state.activeCheckouts[sessionID] = 1
+            return (pooled, false, nil)
+        }
+        result.2?.finishTasksAndInvalidate()
+        return (result.0, result.1)
     }
 }

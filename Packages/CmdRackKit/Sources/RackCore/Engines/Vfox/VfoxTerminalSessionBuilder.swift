@@ -183,7 +183,14 @@ public struct VfoxTerminalSessionBuilder: Sendable {
                 additions["__CMDRACK_ORIG_ZDOTDIR"] = origZDOTDIR
             }
 
-            var removals: Set<String> = ["__VFOX_CURTMPPATH", "__VFOX_PID", "__VFOX_SHELL"]
+            var removals: Set<String> = [
+                "__VFOX_CURTMPPATH",
+                "__VFOX_PID",
+                "__VFOX_SHELL",
+                "__VFOX_ORIG_PATH",
+                "__VFOX_INITIALIZED",
+                "__VFOX_EXEC_VERSIONS",
+            ]
             for key in baseEnvironment.keys where key.hasPrefix("__VFOX_") {
                 removals.insert(key)
             }
@@ -263,6 +270,7 @@ public struct VfoxTerminalSessionBuilder: Sendable {
             "if (( ${+precmd_functions} )); then precmd_functions=(${precmd_functions:#_vfox_hook}); fi",
             "if (( ${+chpwd_functions} )); then chpwd_functions=(${chpwd_functions:#_vfox_hook}); fi",
             "unfunction _vfox_hook 2>/dev/null || true",
+            "trap - EXIT 2>/dev/null || true",
             "if [[ -n \"${__VFOX_CURTMPPATH:-}\" ]]; then",
             "  typeset -a _cmdrack_filtered_path",
             "  _cmdrack_filtered_path=()",
@@ -275,7 +283,7 @@ public struct VfoxTerminalSessionBuilder: Sendable {
             "  path=(\"${_cmdrack_filtered_path[@]}\")",
             "  unset _cmdrack_filtered_path _cmdrack_seg",
             "fi",
-            "unset __VFOX_CURTMPPATH __VFOX_PID __VFOX_SHELL",
+            "unset __VFOX_CURTMPPATH __VFOX_PID __VFOX_SHELL __VFOX_ORIG_PATH __VFOX_INITIALIZED __VFOX_EXEC_VERSIONS",
         ]
         for key in evaluatedEnv.envVars.keys.sorted() {
             guard VfoxEnvInspector.isSafePOSIXEnvKey(key), !excludedEnvKeys.contains(key),
@@ -293,7 +301,7 @@ public struct VfoxTerminalSessionBuilder: Sendable {
     }
 
     private func createSessionDirectoryAndLock(sessionDir: URL, lockURL: URL) throws(RackError) -> VfoxSessionLock {
-        try ConfigSnapshotStore.ensureNonSymlinkDirectory(at: paths.cachesDirURL)
+        try ConfigSnapshotStore.ensureNonSymlinkDirectory(at: paths.appSupportDirURL)
         try ConfigSnapshotStore.ensureNonSymlinkDirectory(at: paths.ptySessionsDirURL, permissions: 0o700)
         try ConfigSnapshotStore.ensureNonSymlinkDirectory(at: sessionDir, permissions: 0o700)
         let options: FileDescriptor.OpenOptions = [

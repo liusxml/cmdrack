@@ -250,4 +250,121 @@ struct VfoxTerminalSessionBuilderTests {
         #expect(!transcript.contains("_vfox_hook: function"))
         #expect(!transcript.contains("R_HOOK=_vfox_hook"))
     }
+
+    @Test("Rejects symlinked appSupportDirURL, unsets internal vfox keys, and clears EXIT cleanup trap")
+    func checksAppSupportSymlinkUnsetsInternalKeysAndClearsExitTrap() async throws {
+        let (root, paths, verifier) = try makeSessionTestContext(trustPlugin: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let envJSON = """
+            {
+              "is_hook_env": true,
+              "paths": ["/opt/test-jdk-21/bin"],
+              "sdks": { "java": { "version": "21.0.2", "JAVA_HOME": "/opt/test-jdk-21" } }
+            }
+            """
+        let runner = SessionMockRunner(jsonPayload: envJSON)
+        let builder = VfoxTerminalSessionBuilder(paths: paths, provenanceVerifier: verifier, commandRunner: runner)
+        let prepared = try await builder.buildSession(
+            target: .explicitSDK(plugin: "java", version: "21.0.2", projectDirectory: nil),
+            baseEnvironment: [
+                "HOME": paths.homeDirectoryURL.path,
+                "__VFOX_ORIG_PATH": "/orig",
+                "__VFOX_INITIALIZED": "1",
+                "__VFOX_EXEC_VERSIONS": "java=21",
+            ]
+        )
+        defer { prepared.lock.release(removeSessionDirectory: true) }
+
+        #expect(prepared.spec.environmentRemovals.contains("__VFOX_ORIG_PATH"))
+        #expect(prepared.spec.environmentRemovals.contains("__VFOX_INITIALIZED"))
+        #expect(prepared.spec.environmentRemovals.contains("__VFOX_EXEC_VERSIONS"))
+        let zshrc = try String(contentsOf: prepared.spec.zdotdirURL.appendingPathComponent(".zshrc"), encoding: .utf8)
+        #expect(zshrc.contains("trap - EXIT 2>/dev/null || true"))
+        #expect(
+            zshrc.contains(
+                "unset __VFOX_CURTMPPATH __VFOX_PID __VFOX_SHELL __VFOX_ORIG_PATH __VFOX_INITIALIZED __VFOX_EXEC_VERSIONS"
+            )
+        )
+
+        // Real zsh verifies user `.zshrc` EXIT trap (e.g., vfox env --cleanup) does not fire on exit.
+        let homeDir = paths.homeDirectoryURL
+        try Data("trap 'print R_TRAP_FIRED' EXIT\n".utf8).write(
+            to: homeDir.appendingPathComponent(".zshrc", isDirectory: false)
+        )
+        let trapScript = """
+            import os, pty, select, subprocess, time
+            master, slave = pty.openpty()
+            env = {
+                "HOME": os.environ["CMDRACK_TEST_HOME"],
+                "PATH": "/usr/bin:/bin",
+                "ZDOTDIR": os.environ["CMDRACK_TEST_ZDOTDIR"],
+                "__CMDRACK_ORIG_ZDOTDIR_SET": "0",
+                "TERM": "xterm-256color",
+            }
+            proc = subprocess.Popen(
+                ["/bin/zsh", "-i"],
+                stdin=slave, stdout=slave, stderr=slave,
+                env=env, close_fds=True, start_new_session=True,
+            )
+            os.close(slave)
+            time.sleep(0.25)
+            os.write(master, b'print "R_DONE"\\nexit 0\\n')
+            chunks = []
+            deadline = time.time() + 5.0
+            while time.time() < deadline:
+                r, _, _ = select.select([master], [], [], 0.2)
+                if r:
+                    try:
+                        data = os.read(master, 8192)
+                    except OSError:
+                        break
+                    if not data:
+                        break
+                    chunks.append(data)
+                elif proc.poll() is not None:
+                    break
+            proc.wait(timeout=3.0)
+            os.close(master)
+            print(b"".join(chunks).decode("utf-8", errors="replace"))
+            """
+        let output = try await StructuredPipeRunner(processRole: .gui, paths: paths).run(
+            CommandSpec(
+                executablePath: "/usr/bin/python3",
+                arguments: ["-c", trapScript],
+                environmentAdditions: [
+                    "CMDRACK_TEST_HOME": homeDir.path,
+                    "CMDRACK_TEST_ZDOTDIR": prepared.spec.zdotdirURL.path,
+                ],
+                workingDirectory: homeDir.path,
+                timeout: .seconds(15)
+            )
+        )
+        #expect(output.stdoutString.contains("R_DONE"))
+        #expect(!output.stdoutString.contains("R_TRAP_FIRED"))
+
+        // Symlinked appSupportDirURL (parent of ptySessionsDirURL) MUST fail closed.
+        let badHome = root.appendingPathComponent("sym-appsupport-home", isDirectory: true)
+        let badPaths = AppPaths.isolated(root: badHome)
+        let extDir = root.appendingPathComponent("ext-appsupport", isDirectory: true)
+        try FileManager.default.createDirectory(at: extDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(
+            at: badPaths.appSupportDirURL.deletingLastPathComponent(), withIntermediateDirectories: true
+        )
+        try FileManager.default.createSymbolicLink(at: badPaths.appSupportDirURL, withDestinationURL: extDir)
+        let badBuilder = VfoxTerminalSessionBuilder(
+            paths: badPaths, provenanceVerifier: verifier, commandRunner: runner
+        )
+        do throws(RackError) {
+            _ = try await badBuilder.buildSession(
+                target: .explicitSDK(plugin: "java", version: "21.0.2", projectDirectory: nil)
+            )
+            Issue.record("Expected configSymlinkDetected for symlinked appSupportDirURL")
+        } catch {
+            if case .configSymlinkDetected = error {
+            } else {
+                Issue.record("Unexpected error: \(error)")
+            }
+        }
+    }
 }

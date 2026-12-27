@@ -51,7 +51,11 @@ public enum CommandEnvironmentBuilder: Sendable {
     public typealias SystemProxyProvider = @Sendable () -> UnsafeDarwinBridge.SystemProxySettings?
 
     private static let falsyValues: Set<String> = ["0", "false", "no", "off"]
-    private static let blockedVfoxProxySchemes: Set<String> = ["socks", "socks4", "socks4a", "socks5", "socks5h"]
+    private static let inheritedVfoxSessionKeys: [String] = [
+        "__VFOX_ORIG_PATH",
+        "__VFOX_INITIALIZED",
+        "__VFOX_EXEC_VERSIONS",
+    ]
 
     /// Prepares a scoped command environment and guarantees cleanup of any transient `0o700`
     /// `__VFOX_CURTMPPATH` directory on normal return, thrown error, or cancellation.
@@ -92,23 +96,34 @@ public enum CommandEnvironmentBuilder: Sendable {
         correlationID: UUID = UUID(),
         systemProxyProvider: SystemProxyProvider = UnsafeDarwinBridge.readSystemProxySettings
     ) throws(RackError) -> PreparedCommandEnvironment {
-        let warnings = try enforceBrewEnvAuditIfNeeded(
-            paths: paths,
-            processRole: processRole,
-            engine: descriptor.engine
-        )
-
         var env = baseEnvironment
         for (key, value) in paths.environment {
             env[key] = value
         }
+        // Merge caller extras BEFORE brew.env auditing, proxy enforcement, and mandatory safety flags.
+        for (key, value) in extraEnvironment {
+            env[key] = value
+        }
 
-        // Preserve XDG config roots explicitly so child tools match user terminal config discovery.
+        // Preserve XDG config roots explicitly so audit & child tools match user terminal config discovery.
         for xdgKey in ["XDG_CONFIG_HOME", "HOMEBREW_XDG_CONFIG_HOME"] {
-            if let value = nonEmptyTrimmed(paths.environment[xdgKey] ?? baseEnvironment[xdgKey]) {
+            if let value = nonEmptyTrimmed(env[xdgKey]) {
                 env[xdgKey] = value
             }
         }
+
+        let auditPaths = AppPaths(
+            homeDirectoryURL: paths.homeDirectoryURL,
+            homebrewPrefixURL: paths.homebrewPrefixURL,
+            defaultApplicationsDirectoryURL: paths.defaultApplicationsDirectoryURL,
+            systemEtcBrewEnvURL: paths.systemEtcBrewEnvURL,
+            environment: env
+        )
+        let warnings = try enforceBrewEnvAuditIfNeeded(
+            paths: auditPaths,
+            processRole: processRole,
+            engine: descriptor.engine
+        )
 
         // Deterministic Homebrew PATH ordering without duplicates.
         env["PATH"] = buildOrderedPATH(prefixURL: paths.homebrewPrefixURL, existing: env["PATH"])
@@ -150,11 +165,16 @@ public enum CommandEnvironmentBuilder: Sendable {
             {
                 env["HOMEBREW_NO_SUDO"] = "1"
             }
+            if env["HOMEBREW_NO_SUDO"] == "1" {
+                env.removeValue(forKey: "SUDO_ASKPASS")
+                removals.insert("SUDO_ASKPASS")
+            }
         }
 
-        // Apply caller extras before enforcing __VFOX_* hook hygiene.
-        for (key, value) in extraEnvironment {
-            env[key] = value
+        // Always strip parent-shell vfox activation state variables.
+        for key in inheritedVfoxSessionKeys {
+            env.removeValue(forKey: key)
+            removals.insert(key)
         }
 
         var transientDir: URL?
@@ -263,12 +283,13 @@ public enum CommandEnvironmentBuilder: Sendable {
 
     private static func rejectUnsupportedVfoxSchemes(in candidates: [String?]) throws(RackError) {
         for raw in candidates {
-            guard let value = nonEmptyTrimmed(raw),
-                let scheme = URL(string: value)?.scheme?.lowercased()
-            else {
+            guard let value = nonEmptyTrimmed(raw) else {
                 continue
             }
-            if blockedVfoxProxySchemes.contains(scheme) {
+            guard let scheme = BrewEnvPatcher.extractScheme(from: value) else {
+                throw .proxyProtocolUnsupported(scheme: "unknown", target: "vfox")
+            }
+            if scheme != "http" && scheme != "https" {
                 throw .proxyProtocolUnsupported(scheme: scheme, target: "vfox")
             }
         }
@@ -304,7 +325,11 @@ public enum CommandEnvironmentBuilder: Sendable {
         let dirURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("cmdrack-vfox-hook-\(UUID().uuidString)", isDirectory: true)
         do {
-            try FileManager.default.createDirectory(at: dirURL, withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(
+                at: dirURL,
+                withIntermediateDirectories: true,
+                attributes: [.posixPermissions: 0o700]
+            )
         } catch {
             throw .ioError(path: dirURL.path, detail: error.localizedDescription)
         }
@@ -313,12 +338,30 @@ public enum CommandEnvironmentBuilder: Sendable {
     }
 
     private static func scanBrewEnvFile(at url: URL, scope: BrewEnvOverrideScope) -> [BrewEnvOverrideFinding] {
-        let status = UnsafeDarwinBridge.inspectPath(url.path)
-        guard status.exists, !status.isSymlink,
-            let data = try? Data(contentsOf: url),
-            let content = String(data: data, encoding: .utf8)
-        else {
+        let status: UnsafeDarwinBridge.SymlinkStatus
+        do {
+            status = try UnsafeDarwinBridge.inspectPathStrict(url.path)
+        } catch {
+            return [
+                BrewEnvOverrideFinding(
+                    scope: scope, fileURL: url, key: "BREW_ENV_UNREADABLE", value: error.localizedDescription
+                )
+            ]
+        }
+        guard status.exists else {
             return []
+        }
+        if status.isSymlink {
+            let target = (try? UnsafeDarwinBridge.readSymlinkDestination(atPath: url.path)) ?? "<unknown>"
+            return [BrewEnvOverrideFinding(scope: scope, fileURL: url, key: "BREW_ENV_SYMLINK", value: target)]
+        }
+        guard let data = try? Data(contentsOf: url) else {
+            return [BrewEnvOverrideFinding(scope: scope, fileURL: url, key: "BREW_ENV_UNREADABLE", value: "unreadable")]
+        }
+        guard let content = String(data: data, encoding: .utf8) else {
+            return [
+                BrewEnvOverrideFinding(scope: scope, fileURL: url, key: "BREW_ENV_INVALID_UTF8", value: "non-utf8")
+            ]
         }
 
         let entries = BrewEnvPatcher.parse(content: content)

@@ -38,7 +38,7 @@ public actor CommandExecutionRouter {
     private let proxyConfigProvider: (@Sendable () -> ProxyConfig?)?
     private let nowProvider: @Sendable () -> Date
 
-    private var inFlightReads: [String: Task<CommandOutput, any Error>] = [:]
+    private var inFlightReads: [String: SingleFlightBox] = [:]
 
     public init(
         paths: AppPaths,
@@ -67,32 +67,34 @@ public actor CommandExecutionRouter {
         extraEnvironment: [String: String] = [:],
         onPTYEvent: (@Sendable (InteractiveCommandEvent) async -> Void)? = nil
     ) async throws(RackError) -> RoutedCommandResult {
+        try enforceSelfUpgradeGuardIfNeeded(descriptor)
         if descriptor.lane == .laneARead || descriptor.intentKind != .mutation {
             return try await executeReadFastLane(descriptor, extraEnvironment: extraEnvironment)
         }
-        try probeExternalLocks(for: descriptor, configuredSDKPath: configuredSDKPath)
-        let title = taskTitle ?? Self.defaultTaskTitle(for: descriptor)
-        let proxyConfig = proxyConfigProvider?()
-
-        switch descriptor.lane {
-        case .laneARead:
-            return try await executeReadFastLane(descriptor, extraEnvironment: extraEnvironment)
-        case .laneAWrite:
-            return try await executeLaneAWrite(
-                descriptor, title: title, proxyConfig: proxyConfig, extraEnvironment: extraEnvironment
-            )
-        case .laneBPTY:
+        let title = taskTitle ?? "\(descriptor.engine.rawValue) \(descriptor.arguments.first ?? "command")"
+        if descriptor.lane == .laneBPTY {
             return try await executeLaneBPTY(
-                descriptor, title: title, proxyConfig: proxyConfig,
+                descriptor, title: title, configuredSDKPath: configuredSDKPath,
                 extraEnvironment: extraEnvironment, onPTYEvent: onPTYEvent
             )
         }
+        return try await executeLaneAWrite(
+            descriptor, title: title, configuredSDKPath: configuredSDKPath, extraEnvironment: extraEnvironment
+        )
     }
 
     /// Probes every declared `ExternalLockTarget` non-blockingly without creating or mutating lock files.
     public func probeExternalLocks(
         for descriptor: TypedCommandDescriptor,
         configuredSDKPath: String? = nil
+    ) throws(RackError) {
+        try Self.probeExternalLocks(for: descriptor, paths: paths, configuredSDKPath: configuredSDKPath)
+    }
+
+    private static func probeExternalLocks(
+        for descriptor: TypedCommandDescriptor,
+        paths: AppPaths,
+        configuredSDKPath: String?
     ) throws(RackError) {
         for target in descriptor.externalLocks {
             let lockURL = target.lockFileURL(paths: paths, configuredSDKPath: configuredSDKPath)
@@ -107,13 +109,25 @@ public actor CommandExecutionRouter {
 
     public static func descriptorFingerprint(
         for descriptor: TypedCommandDescriptor,
-        extraEnvironment: [String: String] = [:]
+        extraEnvironment: [String: String] = [:],
+        proxyConfig: ProxyConfig? = nil
     ) -> String {
         let joinedArgs = descriptor.arguments.joined(separator: "\u{1F}")
         let envPart = extraEnvironment.keys.sorted().map { "\($0)=\(extraEnvironment[$0] ?? "")" }
             .joined(separator: "\u{1E}")
+        let exitCodesPart = descriptor.acceptedExitCodes.sorted().map(String.init).joined(separator: ",")
+        let flagsPart = String(descriptor.mandatoryEnvFlags.rawValue)
+        let timeoutPart = "\(descriptor.timeout.components.seconds).\(descriptor.timeout.components.attoseconds)"
+        let proxyPart: String
+        if let proxyConfig {
+            let key = EphemeralHTTPFetcher.NormalizedProxyKey(proxyConfig)
+            proxyPart =
+                "\(key.mode?.rawValue ?? "nil")|\(key.httpProxy ?? "")|\(key.httpsProxy ?? "")|\(key.allProxy ?? "")|\(key.noProxy ?? "")"
+        } else {
+            proxyPart = "nil"
+        }
         return
-            "\(descriptor.engine.rawValue)|\(descriptor.intentKind.rawValue)|\(descriptor.executable)|\(joinedArgs)|\(descriptor.workingDirectory ?? "")|\(envPart)"
+            "\(descriptor.engine.rawValue)|\(descriptor.intentKind.rawValue)|\(descriptor.executable)|\(joinedArgs)|\(descriptor.workingDirectory ?? "")|\(exitCodesPart)|\(flagsPart)|\(timeoutPart)|\(proxyPart)|\(envPart)"
     }
 
     // MARK: - Lane Implementations
@@ -122,74 +136,109 @@ public actor CommandExecutionRouter {
         _ descriptor: TypedCommandDescriptor,
         extraEnvironment: [String: String]
     ) async throws(RackError) -> RoutedCommandResult {
-        let warnings = try CommandEnvironmentBuilder.enforceBrewEnvAuditIfNeeded(
-            paths: paths, processRole: processRole, engine: descriptor.engine
+        if Task.isCancelled {
+            throw .commandFailed(
+                command: descriptor.executable, exitCode: -1, stderrSummary: "Read command was cancelled."
+            )
+        }
+        let sanitizedBase = Self.sanitizedBaseEnvironment()
+        let auditPaths = Self.mergedAuditPaths(
+            paths: paths, baseEnvironment: sanitizedBase, extraEnvironment: extraEnvironment
         )
-        let fingerprint = Self.descriptorFingerprint(for: descriptor, extraEnvironment: extraEnvironment)
-        if let existing = inFlightReads[fingerprint] {
-            do {
-                let output = try await existing.value
-                return RoutedCommandResult(
-                    lane: .laneARead, pipeOutput: output, brewEnvWarnings: warnings, deduplicatedSingleFlight: true
-                )
-            } catch let rackError as RackError {
-                throw rackError
-            } catch {
-                throw .commandFailed(
-                    command: descriptor.executable, exitCode: -1, stderrSummary: error.localizedDescription
-                )
+        let warnings = try CommandEnvironmentBuilder.enforceBrewEnvAuditIfNeeded(
+            paths: auditPaths, processRole: processRole, engine: descriptor.engine
+        )
+        let proxy = proxyConfigProvider?()
+        let fingerprint = Self.descriptorFingerprint(
+            for: descriptor, extraEnvironment: extraEnvironment, proxyConfig: proxy
+        )
+        let waiterID = UUID()
+        let cancelledError = RackError.commandFailed(
+            command: descriptor.executable, exitCode: -1, stderrSummary: "Read command was cancelled."
+        )
+        let box: SingleFlightBox
+        let deduplicated: Bool
+        if let existing = inFlightReads[fingerprint], existing.addWaiter(waiterID) {
+            box = existing
+            deduplicated = true
+        } else {
+            let runner = pipeRunner
+            let pathsCopy = paths
+            let role = processRole
+            let createdBox = SingleFlightBox(initialWaiter: waiterID)
+            let createdTask = Task<CommandOutput, any Error> {
+                let outcome: Result<CommandOutput, any Error>
+                do {
+                    let output = try await CommandEnvironmentBuilder.withPreparedEnvironment(
+                        for: descriptor, paths: pathsCopy, processRole: role, proxyConfig: proxy,
+                        extraEnvironment: extraEnvironment, baseEnvironment: sanitizedBase
+                    ) { prepared async throws(RackError) -> CommandOutput in
+                        let spec = descriptor.toCommandSpec(
+                            environmentAdditions: prepared.environment, environmentRemovals: prepared.removals
+                        )
+                        return try await runner.run(spec)
+                    }
+                    outcome = .success(output)
+                } catch {
+                    outcome = .failure(error)
+                }
+                self.finishInFlightRead(fingerprint: fingerprint, entryID: createdBox.id)
+                createdBox.complete(with: outcome)
+                return try outcome.get()
             }
+            createdBox.setTask(createdTask)
+            inFlightReads[fingerprint] = createdBox
+            box = createdBox
+            deduplicated = false
         }
 
-        let runner = pipeRunner
-        let pathsCopy = paths
-        let role = processRole
-        let proxy = proxyConfigProvider?()
-        let task = Task<CommandOutput, any Error> {
-            try await CommandEnvironmentBuilder.withPreparedEnvironment(
-                for: descriptor, paths: pathsCopy, processRole: role, proxyConfig: proxy,
-                extraEnvironment: extraEnvironment
-            ) { prepared async throws(RackError) -> CommandOutput in
-                let spec = descriptor.toCommandSpec(
-                    environmentAdditions: prepared.environment, environmentRemovals: prepared.removals
-                )
-                return try await runner.run(spec)
-            }
+        let result = await box.awaitResult(waiterID: waiterID, cancelledError: cancelledError) { [weak self] in
+            Task { await self?.cancelInFlightRead(fingerprint: fingerprint, entryID: box.id) }
         }
-        inFlightReads[fingerprint] = task
-        do {
-            let output = try await task.value
-            inFlightReads.removeValue(forKey: fingerprint)
+        switch result {
+        case let .success(output):
             return RoutedCommandResult(
-                lane: .laneARead, pipeOutput: output, brewEnvWarnings: warnings, deduplicatedSingleFlight: false
+                lane: .laneARead, pipeOutput: output, brewEnvWarnings: warnings, deduplicatedSingleFlight: deduplicated
             )
-        } catch let rackError as RackError {
-            inFlightReads.removeValue(forKey: fingerprint)
-            throw rackError
-        } catch {
-            inFlightReads.removeValue(forKey: fingerprint)
+        case let .failure(error):
+            if let rackError = error as? RackError { throw rackError }
             throw .commandFailed(
                 command: descriptor.executable, exitCode: -1, stderrSummary: error.localizedDescription
             )
         }
     }
 
+    private func cancelInFlightRead(fingerprint: String, entryID: UUID) {
+        guard let box = inFlightReads[fingerprint], box.id == entryID else { return }
+        inFlightReads.removeValue(forKey: fingerprint)
+        box.cancelIfClosed()
+    }
+
+    private func finishInFlightRead(fingerprint: String, entryID: UUID) {
+        guard inFlightReads[fingerprint]?.id == entryID else { return }
+        inFlightReads.removeValue(forKey: fingerprint)
+    }
+
     private func executeLaneAWrite(
         _ descriptor: TypedCommandDescriptor,
         title: String,
-        proxyConfig: ProxyConfig?,
+        configuredSDKPath: String?,
         extraEnvironment: [String: String]
     ) async throws(RackError) -> RoutedCommandResult {
         let runner = pipeRunner
         let pathsCopy = paths
         let role = processRole
+        let proxyProvider = proxyConfigProvider
+        let sanitizedBase = Self.sanitizedBaseEnvironment()
         let outcome = try await coordinator.enqueueWrite(
             engine: descriptor.engine, title: title, target: descriptor.arguments.last,
             requiresElevation: descriptor.requiresElevationHint
         ) { _ async throws(RackError) -> (CommandOutput, [BrewEnvOverrideFinding]) in
-            try await CommandEnvironmentBuilder.withPreparedEnvironment(
+            try Self.probeExternalLocks(for: descriptor, paths: pathsCopy, configuredSDKPath: configuredSDKPath)
+            let proxyConfig = proxyProvider?()
+            return try await CommandEnvironmentBuilder.withPreparedEnvironment(
                 for: descriptor, paths: pathsCopy, processRole: role, proxyConfig: proxyConfig,
-                extraEnvironment: extraEnvironment
+                extraEnvironment: extraEnvironment, baseEnvironment: sanitizedBase
             ) { prepared async throws(RackError) -> (CommandOutput, [BrewEnvOverrideFinding]) in
                 let spec = descriptor.toCommandSpec(
                     environmentAdditions: prepared.environment, environmentRemovals: prepared.removals
@@ -199,15 +248,13 @@ public actor CommandExecutionRouter {
             }
         }
         await emitReconcileHints(for: descriptor.reconcileTargets)
-        return RoutedCommandResult(
-            lane: .laneAWrite, pipeOutput: outcome.0, brewEnvWarnings: outcome.1
-        )
+        return RoutedCommandResult(lane: .laneAWrite, pipeOutput: outcome.0, brewEnvWarnings: outcome.1)
     }
 
     private func executeLaneBPTY(
         _ descriptor: TypedCommandDescriptor,
         title: String,
-        proxyConfig: ProxyConfig?,
+        configuredSDKPath: String?,
         extraEnvironment: [String: String],
         onPTYEvent: (@Sendable (InteractiveCommandEvent) async -> Void)?
     ) async throws(RackError) -> RoutedCommandResult {
@@ -219,15 +266,19 @@ public actor CommandExecutionRouter {
         let pathsCopy = paths
         let role = processRole
         let coordinatorCopy = coordinator
+        let proxyProvider = proxyConfigProvider
+        let sanitizedBase = Self.sanitizedBaseEnvironment()
         let outcome = try await coordinator.enqueueWrite(
             engine: descriptor.engine, title: title, target: descriptor.arguments.last,
             requiresElevation: descriptor.requiresElevationHint
         ) { _ async throws(RackError) -> (InteractiveCommandResult, [BrewEnvOverrideFinding]) in
-            try await coordinatorCopy.runOnPTYSlot(engine: descriptor.engine, taskTitle: title) {
+            try Self.probeExternalLocks(for: descriptor, paths: pathsCopy, configuredSDKPath: configuredSDKPath)
+            let proxyConfig = proxyProvider?()
+            return try await coordinatorCopy.runOnPTYSlot(engine: descriptor.engine, taskTitle: title) {
                 _ async throws(RackError) -> (InteractiveCommandResult, [BrewEnvOverrideFinding]) in
                 try await CommandEnvironmentBuilder.withPreparedEnvironment(
                     for: descriptor, paths: pathsCopy, processRole: role, proxyConfig: proxyConfig,
-                    extraEnvironment: extraEnvironment
+                    extraEnvironment: extraEnvironment, baseEnvironment: sanitizedBase
                 ) { prepared async throws(RackError) -> (InteractiveCommandResult, [BrewEnvOverrideFinding]) in
                     let spec = InteractiveCommandSpec(
                         engine: descriptor.engine, taskTitle: title, executablePath: descriptor.executable,
@@ -240,11 +291,94 @@ public actor CommandExecutionRouter {
                 }
             }
         }
-        if outcome.0.exitCode == 0 {
-            await emitReconcileHints(for: descriptor.reconcileTargets)
+        await emitReconcileHints(for: descriptor.reconcileTargets)
+        return RoutedCommandResult(lane: .laneBPTY, interactiveResult: outcome.0, brewEnvWarnings: outcome.1)
+    }
+
+    private func enforceSelfUpgradeGuardIfNeeded(_ descriptor: TypedCommandDescriptor) throws(RackError) {
+        guard descriptor.engine == .brew, descriptor.intentKind == .mutation else { return }
+        let args = descriptor.arguments
+        guard let subIndex = args.firstIndex(where: { !$0.hasPrefix("-") }) else { return }
+        let subcommand = args[subIndex].lowercased()
+        guard subcommand == "upgrade" || subcommand == "reinstall" || subcommand == "install" else { return }
+
+        var hasCaskFlag = false
+        var hasFormulaFlag = false
+        var hasAdoptFlag = false
+        var afterDoubleDash = false
+        var targets: [String] = []
+        for token in args[(subIndex + 1)...] {
+            if !afterDoubleDash {
+                if token == "--" {
+                    afterDoubleDash = true
+                    continue
+                }
+                if token == "--cask" || token == "--casks" {
+                    hasCaskFlag = true
+                    continue
+                }
+                if token == "--formula" || token == "--formulae" {
+                    hasFormulaFlag = true
+                    continue
+                }
+                if token == "--adopt" {
+                    hasAdoptFlag = true
+                    continue
+                }
+                if token.hasPrefix("-") { continue }
+            }
+            targets.append(token)
         }
-        return RoutedCommandResult(
-            lane: .laneBPTY, interactiveResult: outcome.0, brewEnvWarnings: outcome.1
+        if hasFormulaFlag && !hasCaskFlag { return }
+        let targetsCmdRack = targets.contains { BrewService.isCmdRackCaskIdentifier($0) }
+        if subcommand == "upgrade", targets.isEmpty || targetsCmdRack {
+            throw BrewService.makeSelfUpgradeBlockedError(action: .upgrade, target: BrewService.selfUpgradeCaskToken)
+        }
+        if subcommand == "reinstall", targetsCmdRack {
+            throw BrewService.makeSelfUpgradeBlockedError(action: .reinstall, target: BrewService.selfUpgradeCaskToken)
+        }
+        if subcommand == "install", targetsCmdRack {
+            let entry = paths.homebrewCaskroomURL
+                .appendingPathComponent(BrewService.selfUpgradeCaskToken, isDirectory: true)
+            if hasAdoptFlag || UnsafeDarwinBridge.inspectPath(entry.path).exists {
+                throw BrewService.makeSelfUpgradeBlockedError(
+                    action: .install, target: BrewService.selfUpgradeCaskToken)
+            }
+        }
+    }
+
+    private static func sanitizedBaseEnvironment(
+        _ raw: [String: String] = ProcessInfo.processInfo.environment
+    ) -> [String: String] {
+        var sanitized: [String: String] = [:]
+        for (key, value) in raw {
+            if key.hasPrefix("__VFOX_")
+                || key.hasPrefix("DYLD_")
+                || key.hasPrefix("LD_")
+                || ProxySyncService.managedProxyEnvironmentKeys.contains(key)
+                || key == "SUDO_ASKPASS"
+            {
+                continue
+            }
+            sanitized[key] = value
+        }
+        return sanitized
+    }
+
+    private static func mergedAuditPaths(
+        paths: AppPaths,
+        baseEnvironment: [String: String],
+        extraEnvironment: [String: String]
+    ) -> AppPaths {
+        var env = baseEnvironment
+        for (key, value) in paths.environment { env[key] = value }
+        for (key, value) in extraEnvironment { env[key] = value }
+        return AppPaths(
+            homeDirectoryURL: paths.homeDirectoryURL,
+            homebrewPrefixURL: paths.homebrewPrefixURL,
+            defaultApplicationsDirectoryURL: paths.defaultApplicationsDirectoryURL,
+            systemEtcBrewEnvURL: paths.systemEtcBrewEnvURL,
+            environment: env
         )
     }
 
@@ -261,10 +395,5 @@ public actor CommandExecutionRouter {
         if set.contains(.brewTapsAndTrust) || set.contains(.environmentSnapshot) {
             await eventBus.publish(.configChanged(paths: [], timestamp: now))
         }
-    }
-
-    private static func defaultTaskTitle(for descriptor: TypedCommandDescriptor) -> String {
-        let sub = descriptor.arguments.first ?? "command"
-        return "\(descriptor.engine.rawValue) \(sub)"
     }
 }

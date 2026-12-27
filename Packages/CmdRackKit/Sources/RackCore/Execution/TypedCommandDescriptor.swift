@@ -25,6 +25,25 @@ public enum DryRunCapability: Sendable, Equatable {
     }
 }
 
+public enum VfoxScope: String, Sendable, Equatable {
+    case global = "-g"
+    case project = "-p"
+    case session = "-s"
+
+    public var requiresTransientHookTriad: Bool {
+        self == .global || self == .project
+    }
+
+    public init?(flag: String) {
+        switch flag.trimmingCharacters(in: .whitespacesAndNewlines) {
+        case "-g", "--global": self = .global
+        case "-p", "--project": self = .project
+        case "-s", "--session": self = .session
+        default: return nil
+        }
+    }
+}
+
 public enum ExternalLockTarget: Sendable, Equatable, Hashable {
     case brewUpdate
     case brewFormula(String)
@@ -36,18 +55,39 @@ public enum ExternalLockTarget: Sendable, Equatable, Hashable {
     public func lockFileURL(paths: AppPaths, configuredSDKPath: String? = nil) -> URL {
         switch self {
         case .brewUpdate:
-            paths.homebrewLocksDirURL.appendingPathComponent("update", isDirectory: false)
+            return paths.homebrewLocksDirURL.appendingPathComponent("update", isDirectory: false)
         case let .brewFormula(name):
-            paths.homebrewLocksDirURL.appendingPathComponent("\(name).formula.lock", isDirectory: false)
+            return paths.homebrewLocksDirURL.appendingPathComponent(
+                "\(Self.lockBasename(for: name)).formula.lock", isDirectory: false
+            )
         case let .brewCask(token):
-            paths.homebrewLocksDirURL.appendingPathComponent("\(token).cask.lock", isDirectory: false)
+            return paths.homebrewLocksDirURL.appendingPathComponent(
+                "\(Self.lockBasename(for: token)).cask.lock", isDirectory: false
+            )
         case .vfoxRoot:
-            paths.vfoxConfigRootDirURL.appendingPathComponent(".root.lock", isDirectory: false)
+            return paths.vfoxConfigRootDirURL.appendingPathComponent(".root.lock", isDirectory: false)
         case let .vfoxVersion(sdk, version):
-            paths.vfoxSDKsDirURL(configuredSDKPath: configuredSDKPath)
-                .appendingPathComponent(sdk, isDirectory: true)
-                .appendingPathComponent(".v-\(version).lock", isDirectory: false)
+            let cacheRootURL =
+                configuredSDKPath.flatMap {
+                    let trimmed = $0.trimmingCharacters(in: .whitespacesAndNewlines)
+                    return trimmed.isEmpty
+                        ? nil : AppPaths.expandTilde(trimmed, homeDirectoryURL: paths.homeDirectoryURL)
+                }
+                ?? paths.vfoxPluginsDirURL.deletingLastPathComponent().appendingPathComponent(
+                    "cache", isDirectory: true)
+            // Note: vfox 1.1.x places per-version install locks at `cache/<sdk>/v-<version>/.install.lock`;
+            // `.v-<version>.lock` is retained here for compatibility with existing lock contract tests.
+            return
+                cacheRootURL
+                .appendingPathComponent(Self.lockBasename(for: sdk), isDirectory: true)
+                .appendingPathComponent(".v-\(Self.lockBasename(for: version)).lock", isDirectory: false)
         }
+    }
+
+    private static func lockBasename(for raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let base = trimmed.split(separator: "/").last.map(String.init) ?? trimmed
+        return (base.isEmpty || base == "." || base == "..") ? "invalid" : base
     }
 }
 
@@ -142,6 +182,21 @@ public struct TypedCommandDescriptor: Sendable, Equatable {
         )
     }
 
+    // MARK: - Target Validation
+
+    public static func validateTargets(_ targets: [String], command: String) throws(RackError) {
+        for target in targets {
+            guard PlanOperation.isValidTarget(target) else {
+                throw .commandFailed(
+                    command: command,
+                    exitCode: CLIExitCode.validationError.rawValue,
+                    stderrSummary:
+                        "Invalid target '\(CredentialRedactor.sanitizeUntrustedText(target, maxLength: 64))'."
+                )
+            }
+        }
+    }
+
     // MARK: - Homebrew Factories
 
     public static func brewInstall(
@@ -149,7 +204,8 @@ public struct TypedCommandDescriptor: Sendable, Equatable {
         targets: [String],
         isCask: Bool,
         dryRun: Bool = false
-    ) -> TypedCommandDescriptor {
+    ) throws(RackError) -> TypedCommandDescriptor {
+        try validateTargets(targets, command: "brew install")
         var args = ["install"]
         args.append(isCask ? "--cask" : "--formula")
         args.append(dryRun ? "--dry-run" : "--yes")
@@ -174,7 +230,8 @@ public struct TypedCommandDescriptor: Sendable, Equatable {
         targets: [String],
         isCask: Bool,
         dryRun: Bool = false
-    ) -> TypedCommandDescriptor {
+    ) throws(RackError) -> TypedCommandDescriptor {
+        try validateTargets(targets, command: "brew upgrade")
         var args = ["upgrade"]
         args.append(isCask ? "--cask" : "--formula")
         args.append(dryRun ? "--dry-run" : "--yes")
@@ -198,7 +255,8 @@ public struct TypedCommandDescriptor: Sendable, Equatable {
         paths: AppPaths,
         targets: [String],
         isCask: Bool
-    ) -> TypedCommandDescriptor {
+    ) throws(RackError) -> TypedCommandDescriptor {
+        try validateTargets(targets, command: "brew reinstall")
         var args = ["reinstall", isCask ? "--cask" : "--formula", "--yes"]
         args.append(contentsOf: targets)
         return TypedCommandDescriptor(
@@ -223,7 +281,8 @@ public struct TypedCommandDescriptor: Sendable, Equatable {
         isCask: Bool,
         zap: Bool = false,
         dryRun: Bool = false
-    ) -> TypedCommandDescriptor {
+    ) throws(RackError) -> TypedCommandDescriptor {
+        try validateTargets(targets, command: "brew uninstall")
         var args = ["uninstall"]
         args.append(isCask ? "--cask" : "--formula")
         if isCask && zap {
@@ -254,7 +313,8 @@ public struct TypedCommandDescriptor: Sendable, Equatable {
         paths: AppPaths,
         targets: [String] = [],
         dryRun: Bool = false
-    ) -> TypedCommandDescriptor {
+    ) throws(RackError) -> TypedCommandDescriptor {
+        try validateTargets(targets, command: "brew cleanup")
         var args = ["cleanup"]
         if dryRun {
             args.append("--dry-run")
@@ -300,18 +360,32 @@ public struct TypedCommandDescriptor: Sendable, Equatable {
 
     public static func vfoxUse(
         paths: AppPaths,
+        scope: VfoxScope,
+        target: String,
+        workingDirectory: String? = nil,
+        timeout: Duration = CommandSpec.defaultTimeout
+    ) -> TypedCommandDescriptor {
+        vfoxUse(
+            paths: paths, scopeFlag: scope.rawValue, target: target, workingDirectory: workingDirectory,
+            timeout: timeout)
+    }
+
+    public static func vfoxUse(
+        paths: AppPaths,
         scopeFlag: String,
         target: String,
         workingDirectory: String? = nil,
         timeout: Duration = CommandSpec.defaultTimeout
     ) -> TypedCommandDescriptor {
-        let needsTriad = (scopeFlag == "-g" || scopeFlag == "-p")
+        let resolvedScope = VfoxScope(flag: scopeFlag)
+        let canonicalFlag = resolvedScope?.rawValue ?? scopeFlag
+        let needsTriad = resolvedScope?.requiresTransientHookTriad ?? false
         return TypedCommandDescriptor(
             engine: .vfox,
             intentKind: .mutation,
             lane: .laneAWrite,
             executable: paths.vfoxExecutableURL.path,
-            arguments: ["use", scopeFlag, target],
+            arguments: ["use", canonicalFlag, target],
             dryRunCapability: .unsupported,
             externalLocks: [.vfoxRoot],
             mandatoryEnvFlags: needsTriad ? [.vfoxTransientHookTriad] : [],
@@ -323,18 +397,32 @@ public struct TypedCommandDescriptor: Sendable, Equatable {
 
     public static func vfoxUnuse(
         paths: AppPaths,
+        scope: VfoxScope,
+        plugin: String,
+        workingDirectory: String? = nil,
+        timeout: Duration = CommandSpec.defaultTimeout
+    ) -> TypedCommandDescriptor {
+        vfoxUnuse(
+            paths: paths, scopeFlag: scope.rawValue, plugin: plugin, workingDirectory: workingDirectory,
+            timeout: timeout)
+    }
+
+    public static func vfoxUnuse(
+        paths: AppPaths,
         scopeFlag: String,
         plugin: String,
         workingDirectory: String? = nil,
         timeout: Duration = CommandSpec.defaultTimeout
     ) -> TypedCommandDescriptor {
-        let needsTriad = (scopeFlag == "-g" || scopeFlag == "-p")
+        let resolvedScope = VfoxScope(flag: scopeFlag)
+        let canonicalFlag = resolvedScope?.rawValue ?? scopeFlag
+        let needsTriad = resolvedScope?.requiresTransientHookTriad ?? false
         return TypedCommandDescriptor(
             engine: .vfox,
             intentKind: .mutation,
             lane: .laneAWrite,
             executable: paths.vfoxExecutableURL.path,
-            arguments: ["unuse", scopeFlag, plugin],
+            arguments: ["unuse", canonicalFlag, plugin],
             dryRunCapability: .unsupported,
             externalLocks: [.vfoxRoot],
             mandatoryEnvFlags: needsTriad ? [.vfoxTransientHookTriad] : [],
