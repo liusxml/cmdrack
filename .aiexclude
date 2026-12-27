@@ -1,0 +1,10 @@
+# Exclude historical design specs and generated/worktree artifacts from AI code indexing.
+docs/designs/cmdrack-v0.1-design.md
+Packages/CmdRackKit/.build/
+.worktrees/
+CmdRack.xcodeproj/xcuserdata/
+CmdRack.xcodeproj/project.xcworkspace/xcuserdata/
+DerivedData/
+*.profdata
+sonarqube-generic-coverage.xml
+.DS_Store

@@ -8,16 +8,31 @@ import UniformTypeIdentifiers
 /// `minWidth: 440 pt` single-scroll workbench) so installed matrices, `.vfox.toml` scope binding,
 /// and cached remote versions share one scroll axis with zero nested vertical `ScrollView`s.
 struct VfoxCenterView: View {
-    @Environment(AppState.self) private var appState
+    @Environment(AppShellState.self) private var appState
     @Environment(\.openSettings) private var openSettings
 
     @Bindable var store: VfoxStore
     @FocusState private var isPluginSearchFocused: Bool
     @State private var isLegacyUninstallDialogPresented = false
     @State private var isLegacyRemovePluginDialogPresented = false
+    @State private var advancedWorkflowsPlugin: VfoxPluginRowItem?
 
     var body: some View {
         VStack(spacing: 0) {
+            if let disconnectedPath = store.disconnectedSDKVolumePath {
+                RackInlineBanner(
+                    severity: .warning,
+                    style: .topStrip,
+                    message: String(
+                        localized: "vfox.volume_disconnected.banner",
+                        defaultValue:
+                            "External SDK volume offline (\(disconnectedPath)). Cached SDK entries are frozen read-only.",
+                        table: "VfoxWorkbench"
+                    ),
+                    symbolName: "externaldrive.trianglebadge.exclamationmark"
+                )
+            }
+
             if let statusMessage = store.statusMessage {
                 RackInlineBanner(
                     severity: .info,
@@ -83,6 +98,13 @@ struct VfoxCenterView: View {
         .sheet(isPresented: $store.isCustomPluginSheetPresented) {
             VfoxCustomPluginSheet(store: store)
         }
+        .sheet(item: $advancedWorkflowsPlugin) { pluginRow in
+            VfoxAdvancedWorkflowsSheet(
+                pluginName: pluginRow.name,
+                recentProjects: store.recentProjects
+            )
+            .environment(appState)
+        }
         .modifier(
             VfoxUninstallVersionConfirmationModifier(
                 pendingUninstall: $store.pendingVersionUninstall,
@@ -127,6 +149,9 @@ struct VfoxCenterView: View {
                         },
                         onCopyPluginName: {
                             store.copyText(pluginRow.name)
+                        },
+                        onOpenAdvancedWorkflows: {
+                            advancedWorkflowsPlugin = pluginRow
                         }
                     )
 
@@ -252,6 +277,13 @@ struct VfoxCenterView: View {
                                     appState.navigate(to: .terminal(focusSection: .environmentVariables))
                                 },
                                 onOpenSettings: { openSettings() }
+                            )
+
+                        case .envInspector:
+                            VfoxEnvInspectorTab(
+                                store: store.envInspectorStore,
+                                pluginRow: pluginRow,
+                                selectedProjectURL: store.selectedProjectURL
                             )
                         }
                     }
@@ -493,7 +525,7 @@ private struct VfoxRemovePluginConfirmationModifier: ViewModifier {
 }
 
 #Preview("SDKs · vfox — Light (1160×760)") {
-    let previewState = AppState.preview()
+    let previewState = AppShellState.preview()
     previewState.selectedSection = .vfox
     return MainShellView()
         .environment(previewState)
@@ -502,7 +534,7 @@ private struct VfoxRemovePluginConfirmationModifier: ViewModifier {
 }
 
 #Preview("SDKs · vfox — Dark (1160×760)") {
-    let previewState = AppState.preview()
+    let previewState = AppShellState.preview()
     previewState.selectedSection = .vfox
     return MainShellView()
         .environment(previewState)
@@ -511,7 +543,7 @@ private struct VfoxRemovePluginConfirmationModifier: ViewModifier {
 }
 
 #Preview("SDKs · vfox — Narrow (920×620)") {
-    let previewState = AppState.preview()
+    let previewState = AppShellState.preview()
     previewState.selectedSection = .vfox
     return MainShellView()
         .environment(previewState)

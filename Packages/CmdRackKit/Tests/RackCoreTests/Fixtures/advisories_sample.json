@@ -1,0 +1,52 @@
+{
+  "meta": {
+    "count": 3,
+    "skipped_uncomparable": 0,
+    "schema_version": "1.7.3"
+  },
+  "advisories": {
+    "jq": [
+      {
+        "schema_version": "1.7.3",
+        "id": "BREW-jq-CVE-2026-0001",
+        "summary": "Sample jq issue",
+        "affected": [
+          {
+            "package": {
+              "ecosystem": "Homebrew",
+              "name": "jq"
+            }
+          }
+        ]
+      }
+    ],
+    "openssl@3": [
+      {
+        "schema_version": "1.7.3",
+        "id": "BREW-openssl@3-CVE-2026-0002",
+        "summary": "Sample openssl issue 1",
+        "affected": [
+          {
+            "package": {
+              "ecosystem": "Homebrew",
+              "name": "openssl@3"
+            }
+          }
+        ]
+      },
+      {
+        "schema_version": "1.7.3",
+        "id": "BREW-openssl@3-CVE-2026-0003",
+        "summary": "Sample openssl issue 2",
+        "affected": [
+          {
+            "package": {
+              "ecosystem": "Homebrew",
+              "name": "openssl@3"
+            }
+          }
+        ]
+      }
+    ]
+  }
+}

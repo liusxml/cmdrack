@@ -1,0 +1,10 @@
+{
+  "time": 1797000000,
+  "installed_on_request": false,
+  "aliases": ["libfoo"],
+  "runtime_dependencies": [],
+  "source": {
+    "tap": "homebrew/core",
+    "versions": {"stable": "1.0.0", "version_scheme": 0}
+  }
+}

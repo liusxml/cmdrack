@@ -8,6 +8,7 @@ final class CmdRackAppDelegate: NSObject, NSApplicationDelegate {
     var hasActiveWriteTask: @MainActor () -> Bool = { false }
     var isWaitingForElevatedProcessExit: @MainActor () -> Bool = { false }
     var onCancelActiveTask: (@MainActor () async -> Void)?
+    var onWillTerminate: (@MainActor () -> Void)?
     var onDidBecomeActive: (@MainActor () -> Void)?
     private var uiTestObservedNotifications: [Notification.Name] = []
 
@@ -18,6 +19,7 @@ final class CmdRackAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        onWillTerminate?()
         for name in uiTestObservedNotifications {
             NotificationCenter.default.removeObserver(self, name: name, object: nil)
         }
@@ -156,7 +158,7 @@ final class CmdRackAppDelegate: NSObject, NSApplicationDelegate {
 struct CmdRackApp: App {
     @NSApplicationDelegateAdaptor(CmdRackAppDelegate.self) private var appDelegate
     @Environment(\.openWindow) private var openWindow
-    @State private var appState = AppState()
+    @State private var appState = AppShellState()
 
     var body: some Scene {
         Window("CmdRack", id: "main") {
@@ -292,6 +294,12 @@ struct CmdRackApp: App {
         }
         appDelegate.onCancelActiveTask = { [weak appState] in
             await appState?.cancelActiveTask()
+        }
+        appDelegate.onWillTerminate = { [weak appState] in
+            guard let appState else { return }
+            appState.stopListeners()
+            appState.terminalSessionManager.closeAllInteractiveTabs()
+            appState.quickLauncherController.teardown()
         }
         appDelegate.onDidBecomeActive = { [weak appState] in
             appState?.handleAppDidBecomeActive()

@@ -51,7 +51,6 @@ struct VfoxPluginListPane: View {
                     ForEach(store.pluginRows) { row in
                         VfoxPluginRow(
                             row: row,
-                            isSelected: store.selectedPluginName == row.name,
                             isBusy: store.isMutating || isAppWriteTaskActive,
                             onAddPlugin: {
                                 Task { await store.addPlugin(name: row.name, sourceURL: nil, alias: nil) }
@@ -136,10 +135,8 @@ struct VfoxPluginListPane: View {
 
 private struct VfoxPluginRow: View {
     @Environment(\.openURL) private var openURL
-    @Environment(\.controlActiveState) private var controlActiveState
 
     let row: VfoxPluginRowItem
-    let isSelected: Bool
     let isBusy: Bool
     let onAddPlugin: () -> Void
     let onRefreshVersions: () -> Void
@@ -147,19 +144,11 @@ private struct VfoxPluginRow: View {
     let onRemovePlugin: () -> Void
     let onCopyPluginName: () -> Void
 
-    private var isActiveSelection: Bool {
-        isSelected && controlActiveState == .key
-    }
-
     var body: some View {
         HStack(alignment: .center, spacing: RackSpacing.xs) {
             Image(systemName: row.isInstalled ? "checkmark.circle.fill" : "plus.circle")
                 .font(.callout)
-                .foregroundStyle(
-                    row.isInstalled
-                        ? (isActiveSelection ? .white : RackSemanticColor.success)
-                        : .secondary
-                )
+                .foregroundStyle(row.isInstalled ? RackSemanticColor.success : .secondary)
                 .accessibilityHidden(true)
 
             VStack(alignment: .leading, spacing: 2) {
@@ -193,16 +182,7 @@ private struct VfoxPluginRow: View {
             Spacer(minLength: RackSpacing.xxs)
 
             if let active = row.localEntry?.activeVersion, !active.isEmpty {
-                if isActiveSelection {
-                    Text(active)
-                        .font(RackTypography.badge)
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(.white.opacity(0.22), in: Capsule())
-                } else {
-                    RackStatusBadge(active, tone: .success)
-                }
+                RackStatusBadge(active, tone: .success)
             } else if row.isInstalled {
                 let count = row.localEntry?.installedVersions.count ?? 0
                 Text(

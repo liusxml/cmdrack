@@ -3,15 +3,12 @@ import SwiftUI
 
 /// Unary row view (`50–54 pt`, max 2 lines) inside `BrewCenterView`'s native `List(selection:)`.
 ///
-/// Keeps a single top-level `HStack` so SwiftUI's `List` templating fast path applies.
+/// Consumes an immutable `Equatable` `BrewRowSnapshot` and relies on native AppKit selection
+/// highlighting via `List(selection:)` + `.tag(snapshot.id)` instead of `isSelected` flags.
 struct BrewPackageRow: View {
     @Environment(\.openURL) private var openURL
-    @Environment(\.controlActiveState) private var controlActiveState
 
-    let item: BrewSearchResult
-    let sanitizedDescription: String
-    let resolvedHomepageURL: URL?
-    let isSelected: Bool
+    let snapshot: BrewRowSnapshot
     let isBusy: Bool
     let isPinning: Bool
     let onPlanMutation: (BrewMutationAction) -> Void
@@ -20,13 +17,9 @@ struct BrewPackageRow: View {
     let onCopyUninstallCLI: () -> Void
     let onCopyPackageName: () -> Void
 
-    private var isActiveSelection: Bool {
-        isSelected && controlActiveState == .key
-    }
-
     var body: some View {
         HStack(alignment: .center, spacing: RackSpacing.sm) {
-            Image(systemName: item.record.kind == .cask ? "macwindow" : "terminal")
+            Image(systemName: snapshot.kind == .cask ? "macwindow" : "terminal")
                 .font(.body)
                 .foregroundStyle(.secondary)
                 .frame(width: 20, height: 20)
@@ -34,26 +27,34 @@ struct BrewPackageRow: View {
 
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: RackSpacing.xs) {
-                    Text(item.record.displayName)
+                    Text(snapshot.displayName)
                         .font(.body.weight(.medium))
                         .foregroundStyle(.primary)
                         .lineLimit(1)
 
-                    Text(item.record.kind == .cask ? "Cask" : "Formula")
+                    Text(snapshot.kind == .cask ? "Cask" : "Formula")
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 1.5)
                         .background(.quaternary, in: Capsule())
 
-                    if item.record.runtimeOwner == "vfox" {
+                    if snapshot.runtimeOwner == "vfox" {
                         RackStatusBadge("vfox", tone: .warning, systemImage: "wrench.and.screwdriver")
                     }
 
-                    if item.record.hasPkgArtifact {
+                    if snapshot.hasService {
+                        RackStatusBadge(
+                            String(localized: "brew.badge.service", defaultValue: "Service", table: "BrewOps"),
+                            tone: .accent,
+                            systemImage: "gearshape.2"
+                        )
+                    }
+
+                    if snapshot.hasPkgArtifact {
                         Image(systemName: "lock.fill")
                             .font(.caption2)
-                            .foregroundStyle(isActiveSelection ? .white : RackSemanticColor.warning)
+                            .foregroundStyle(RackSemanticColor.warning)
                             .help(
                                 String(
                                     localized: "brew.badge.pkg_elevation_help",
@@ -70,10 +71,10 @@ struct BrewPackageRow: View {
                             )
                     }
 
-                    if item.pinned {
+                    if snapshot.pinned {
                         Image(systemName: "pin.fill")
                             .font(.caption2)
-                            .foregroundStyle(isActiveSelection ? .white : .secondary)
+                            .foregroundStyle(.secondary)
                             .help(
                                 String(
                                     localized: "brew.badge.pinned_help",
@@ -91,8 +92,8 @@ struct BrewPackageRow: View {
                     }
                 }
 
-                if !sanitizedDescription.isEmpty {
-                    Text(sanitizedDescription)
+                if !snapshot.sanitizedDescription.isEmpty {
+                    Text(snapshot.sanitizedDescription)
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -103,23 +104,18 @@ struct BrewPackageRow: View {
             Spacer(minLength: RackSpacing.xs)
 
             VStack(alignment: .trailing, spacing: 2) {
-                if let installedVersion = item.installedVersion {
-                    Text(installedVersion)
+                if !snapshot.displayVersion.isEmpty {
+                    Text(snapshot.displayVersion)
                         .font(RackTypography.code)
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                } else if !item.record.version.isEmpty {
-                    Text(item.record.version)
-                        .font(RackTypography.code)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(snapshot.isVersionInstalled ? .primary : .secondary)
                         .lineLimit(1)
                 }
 
-                if item.outdated {
+                if snapshot.outdated {
                     HStack(spacing: RackSpacing.xxs) {
                         Image(systemName: "arrow.up.circle.fill")
                             .font(.caption2)
-                            .foregroundStyle(isActiveSelection ? .white : RackSemanticColor.warning)
+                            .foregroundStyle(RackSemanticColor.warning)
                             .accessibilityHidden(true)
                         Text(
                             String(
@@ -131,11 +127,11 @@ struct BrewPackageRow: View {
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(.secondary)
                     }
-                } else if item.isInstalled {
+                } else if snapshot.isInstalled {
                     HStack(spacing: RackSpacing.xxs) {
                         Image(systemName: "checkmark.circle.fill")
                             .font(.caption2)
-                            .foregroundStyle(isActiveSelection ? .white : RackSemanticColor.success)
+                            .foregroundStyle(RackSemanticColor.success)
                             .accessibilityHidden(true)
                         Text(
                             String(
@@ -152,7 +148,7 @@ struct BrewPackageRow: View {
         }
         .padding(.vertical, 4)
         .frame(minHeight: 46)
-        .accessibilityIdentifier("cmdrack.brew.row.\(item.record.token)")
+        .accessibilityIdentifier("cmdrack.brew.row.\(snapshot.token)")
         .contextMenu {
             rowContextMenu
         }
@@ -160,7 +156,7 @@ struct BrewPackageRow: View {
 
     @ViewBuilder
     private var rowContextMenu: some View {
-        if !item.isInstalled {
+        if !snapshot.isInstalled {
             Button {
                 onPlanMutation(.install)
             } label: {
@@ -169,9 +165,9 @@ struct BrewPackageRow: View {
                     systemImage: "arrow.down.circle"
                 )
             }
-            .disabled(isBusy || item.record.disabled)
+            .disabled(isBusy || snapshot.disabled)
         } else {
-            if item.outdated {
+            if snapshot.outdated {
                 Button {
                     onPlanMutation(.upgrade)
                 } label: {
@@ -195,10 +191,10 @@ struct BrewPackageRow: View {
 
             Button(action: onTogglePin) {
                 Label(
-                    item.pinned
+                    snapshot.pinned
                         ? String(localized: "brew.action.unpin", defaultValue: "Unpin", table: "CoreViews")
                         : String(localized: "brew.action.pin", defaultValue: "Pin", table: "CoreViews"),
-                    systemImage: item.pinned ? "pin.slash" : "pin"
+                    systemImage: snapshot.pinned ? "pin.slash" : "pin"
                 )
             }
             .disabled(isBusy || isPinning)
@@ -225,7 +221,7 @@ struct BrewPackageRow: View {
             )
         }
 
-        if item.isInstalled {
+        if snapshot.isInstalled {
             Button(action: onCopyUninstallCLI) {
                 Label(
                     String(
@@ -249,7 +245,7 @@ struct BrewPackageRow: View {
             )
         }
 
-        if let homepageURL = resolvedHomepageURL {
+        if let homepageURL = snapshot.homepageURL {
             Divider()
             Button {
                 openURL(homepageURL)

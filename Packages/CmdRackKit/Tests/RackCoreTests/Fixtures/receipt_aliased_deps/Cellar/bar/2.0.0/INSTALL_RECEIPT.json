@@ -1,0 +1,12 @@
+{
+  "time": 1797000200,
+  "installed_on_request": true,
+  "aliases": [],
+  "runtime_dependencies": [
+    {"full_name": "libfoo", "declared_directly": true}
+  ],
+  "source": {
+    "tap": "homebrew/core",
+    "versions": {"stable": "2.0.0", "version_scheme": 0}
+  }
+}

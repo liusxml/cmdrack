@@ -14,6 +14,7 @@ struct VfoxPluginHeader: View {
     let onUpdatePlugin: () -> Void
     let onRemovePlugin: () -> Void
     let onCopyPluginName: () -> Void
+    var onOpenAdvancedWorkflows: (() -> Void)? = nil
 
     var body: some View {
         HStack(alignment: .top, spacing: RackSpacing.sm) {
@@ -95,6 +96,20 @@ struct VfoxPluginHeader: View {
                             onUpdatePlugin: onUpdatePlugin,
                             onRemovePlugin: onRemovePlugin
                         )
+
+                        if let onOpenAdvancedWorkflows {
+                            Button(action: onOpenAdvancedWorkflows) {
+                                Label(
+                                    String(
+                                        localized: "vfox.adv.open_button",
+                                        defaultValue: "Advanced Workflows…",
+                                        table: "VfoxWorkbench"
+                                    ),
+                                    systemImage: "wrench.and.screwdriver"
+                                )
+                            }
+                            .accessibilityIdentifier("cmdrack.vfox.advancedWorkflows")
+                        }
 
                         Divider()
 

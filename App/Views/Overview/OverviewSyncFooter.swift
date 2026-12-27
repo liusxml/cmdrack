@@ -146,6 +146,18 @@ private struct OverviewSyncSourceCell: View {
             String(localized: "overview.sync.source.formula", defaultValue: "Homebrew Formula", table: "CoreViews")
         case .brewCask:
             String(localized: "overview.sync.source.cask", defaultValue: "Homebrew Cask", table: "CoreViews")
+        case .brewPackages:
+            String(
+                localized: "overview.sync.source.packages",
+                defaultValue: "Homebrew Packages",
+                table: "CoreViews"
+            )
+        case .brewAdvisories:
+            String(
+                localized: "overview.sync.source.advisories",
+                defaultValue: "Homebrew Advisories",
+                table: "CoreViews"
+            )
         case .brewInstalled:
             String(
                 localized: "overview.sync.source.installed",

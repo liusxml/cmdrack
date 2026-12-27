@@ -1,0 +1,198 @@
+name: Upstream Homebrew & vfox Canary
+
+on:
+  schedule:
+    - cron: '0 6 * * 1'
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  upstream-contract-canary:
+    name: Homebrew & vfox Contract Canary (macOS ARM64)
+    runs-on: xcode-27
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Update Homebrew and install or upgrade vfox
+        env:
+          HOMEBREW_NO_ANALYTICS: '1'
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+        run: |
+          brew update
+          brew --version
+          if brew list --formula vfox >/dev/null 2>&1; then
+            brew upgrade --formula vfox || true
+          else
+            brew install --formula vfox
+          fi
+          vfox --version
+
+      - name: Probe TypedCommandDescriptor CLI flags
+        env:
+          HOMEBREW_NO_ANALYTICS: '1'
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+        run: |
+          brew install --help | grep -q -- '--dry-run'
+          brew install --help | grep -q -- '--adopt'
+          brew upgrade --help | grep -q -- '--dry-run'
+          brew upgrade --help | grep -q -- '--formula'
+          brew reinstall --help | grep -q -- '--formula'
+          if brew uninstall --help | grep -qE '(^|[[:space:]])--yes([[:space:]]|$)'; then
+            echo 'ERROR: unexpected --yes flag on brew uninstall' >&2
+            exit 1
+          fi
+          if brew bundle install --help | grep -qE '(^|[[:space:]])--formula([[:space:]]|$)'; then
+            echo 'ERROR: unexpected --formula flag on brew bundle install' >&2
+            exit 1
+          fi
+          brew vulns --help >/dev/null
+          brew doctor --help >/dev/null
+          vfox link --help | grep -q -- '--detect'
+          vfox install --help | grep -q -- '--as'
+          vfox alias --help >/dev/null
+          vfox env --help | grep -q -- '--cleanup'
+          vfox config --help | grep -q -- '--list'
+          vfox plugin run --help | grep -q -- '--timeout'
+
+      - name: Verify Homebrew internal packages JWS, receipt, SBOM, and trust schema
+        env:
+          HOMEBREW_NO_ANALYTICS: '1'
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+        run: |
+          python3 - <<'PY'
+          import base64
+          import json
+          import os
+          import pathlib
+          import subprocess
+
+          cache_dir = pathlib.Path(
+              subprocess.check_output(["brew", "--cache"], text=True).strip()
+          )
+          internal_dir = cache_dir / "api" / "internal"
+          jws_files = sorted(internal_dir.glob("packages.*.jws.json"))
+          assert jws_files, f"No internal packages.*.jws.json found under {internal_dir}"
+          envelope = json.loads(jws_files[0].read_text(encoding="utf-8"))
+          assert "payload" in envelope and "signatures" in envelope, "Missing JWS payload/signatures"
+          sig_entry = envelope["signatures"][0]
+          header_b64 = sig_entry["protected"]
+          header = json.loads(base64.urlsafe_b64decode(header_b64 + "=" * (-len(header_b64) % 4)))
+          assert header.get("alg") == "PS512", f"Unexpected JWS alg: {header}"
+          assert header.get("b64") is False, f"Expected RFC 7797 detached b64=false header: {header}"
+
+          payload_raw = envelope["payload"]
+          if isinstance(payload_raw, str):
+              payload_obj = json.loads(payload_raw)
+          elif isinstance(payload_raw, dict):
+              payload_obj = payload_raw
+          else:
+              raise AssertionError(f"Unexpected JWS payload type: {type(payload_raw).__name__}")
+          formulae = payload_obj.get("formulae") or {}
+          assert isinstance(formulae, dict) and formulae, "Missing formulae map in JWS payload"
+          has_service_name_args = any(
+              isinstance(meta, dict)
+              and isinstance(meta.get("service"), dict)
+              and "name" in meta["service"]
+              for meta in formulae.values()
+          )
+          has_service_name_args_key = any(
+              isinstance(meta, dict)
+              and isinstance(meta.get("service"), dict)
+              and "service_name_args" in meta["service"]
+              for meta in formulae.values()
+          )
+          has_stable_patches = any(
+              isinstance(meta, dict) and "stable_patches" in meta
+              for meta in formulae.values()
+          )
+          print(
+              "JWS payload contract: "
+              f"formulae={len(formulae)} "
+              f"service_name_args={has_service_name_args_key} "
+              f"service_name={has_service_name_args} "
+              f"stable_patches={has_stable_patches}"
+          )
+          assert has_service_name_args_key or has_service_name_args, (
+              "Expected service_name_args or service.name in Homebrew JWS formulae payload"
+          )
+
+          prefix = pathlib.Path(
+              subprocess.check_output(["brew", "--prefix"], text=True).strip()
+          )
+          pem_path = prefix / "Library" / "Homebrew" / "api" / "homebrew-1.pem"
+          assert pem_path.is_file() and not pem_path.is_symlink(), (
+              f"Expected exact Homebrew signing key at {pem_path}"
+          )
+          print(f"Verified JWS envelope {jws_files[0].name} and signing key {pem_path}")
+
+          vfox_prefix = pathlib.Path(
+              subprocess.check_output(["brew", "--prefix", "vfox"], text=True).strip()
+          )
+          receipt_path = vfox_prefix / "INSTALL_RECEIPT.json"
+          sbom_path = vfox_prefix / "sbom.spdx.json"
+          assert receipt_path.exists(), f"Missing {receipt_path}"
+          receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+          assert "source" in receipt and "installed_on_request" in receipt, "Unexpected receipt schema"
+          if sbom_path.exists():
+              sbom = json.loads(sbom_path.read_text(encoding="utf-8"))
+              assert "spdxVersion" in sbom, "Unexpected SBOM schema"
+          print(f"Verified INSTALL_RECEIPT.json (SBOM present: {sbom_path.exists()})")
+
+          trust_keys = {"trustedtaps", "trustedformulae", "trustedcasks", "trustedcommands"}
+          user_home = pathlib.Path.home()
+          xdg_root = os.environ.get("HOMEBREW_XDG_CONFIG_HOME") or os.environ.get("XDG_CONFIG_HOME")
+          trust_candidates = [user_home / ".homebrew" / "trust.json"]
+          if xdg_root:
+              trust_candidates.append(pathlib.Path(xdg_root) / "homebrew" / "trust.json")
+          verified_any = False
+          for trust_path in trust_candidates:
+              if trust_path.exists():
+                  trust_doc = json.loads(trust_path.read_text(encoding="utf-8"))
+                  unknown = set(trust_doc.keys()) - trust_keys
+                  assert not unknown, f"Unexpected trust.json keys in {trust_path}: {sorted(unknown)}"
+                  print(f"Verified trust.json key schema at {trust_path}")
+                  verified_any = True
+          if not verified_any:
+              print("trust.json absent in standard and XDG locations (default empty trust policy)")
+          PY
+
+      - name: Verify vfox plugin run JSON contract in isolated VFOX_HOME
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import pathlib
+          import subprocess
+          import tempfile
+
+          with tempfile.TemporaryDirectory(prefix="cmdrack-canary-vfox-") as tmp:
+              isolated_home = pathlib.Path(tmp)
+              plugin_root = isolated_home / "plugin" / "canary-probe"
+              hooks_dir = plugin_root / "hooks"
+              hooks_dir.mkdir(parents=True, exist_ok=True)
+              (plugin_root / "metadata.lua").write_text(
+                  'PLUGIN = { name = "canary-probe", version = "1.0.0", minRuntimeVersion = "0.3.0" }\n',
+                  encoding="utf-8",
+              )
+              (hooks_dir / "available.lua").write_text(
+                  'function PLUGIN:Available(ctx)\n  return { { version = "1.0.0", note = "canary" } }\nend\n',
+                  encoding="utf-8",
+              )
+              env = os.environ.copy()
+              env["VFOX_HOME"] = str(isolated_home)
+              result = subprocess.run(
+                  ["vfox", "plugin", "run", "--json", "--timeout", "25s", str(plugin_root), "Available"],
+                  check=True,
+                  capture_output=True,
+                  text=True,
+                  env=env,
+              )
+              payload = json.loads(result.stdout)
+              assert isinstance(payload, list) and payload, "Expected non-empty JSON array from vfox plugin run"
+              assert payload[0].get("version") == "1.0.0", f"Unexpected Available entry: {payload[0]}"
+              print(f"Verified isolated vfox plugin run Available JSON contract ({len(payload)} entry)")
+          PY

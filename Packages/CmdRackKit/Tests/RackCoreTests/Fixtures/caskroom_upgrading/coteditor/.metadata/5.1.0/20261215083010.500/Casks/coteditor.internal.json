@@ -1,0 +1,7 @@
+{
+  "version": "5.1.0",
+  "tap": "homebrew/cask",
+  "auto_updates": true,
+  "artifacts": [{"app": ["CotEditor.app"]}],
+  "depends_on": {"formula": ["jq"]}
+}

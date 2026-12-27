@@ -129,7 +129,12 @@ private func drainVfoxEvents(
     return collected
 }
 
-private func createFakeInstalledPlugin(named name: String, under pluginsDir: URL) throws -> URL {
+private func createFakeInstalledPlugin(
+    named name: String,
+    under pluginsDir: URL,
+    trustIn paths: AppPaths? = nil,
+    stateStore: StateStore? = nil
+) throws -> URL {
     let pluginDir = pluginsDir.appendingPathComponent(name, isDirectory: true)
     let hooksDir = pluginDir.appendingPathComponent("hooks", isDirectory: true)
     try FileManager.default.createDirectory(at: hooksDir, withIntermediateDirectories: true)
@@ -137,6 +142,19 @@ private func createFakeInstalledPlugin(named name: String, under pluginsDir: URL
         .write(to: pluginDir.appendingPathComponent("metadata.lua"))
     try Data("function PLUGIN:Available(ctx) return {} end\n".utf8)
         .write(to: hooksDir.appendingPathComponent("available.lua"))
+    if let paths {
+        let store: any VfoxProvenanceStoring =
+            stateStore?.vfoxProvenance
+            ?? FileVfoxProvenanceStore(
+                storageURL: paths.cachesDirURL.appendingPathComponent("vfox_plugin_provenance.json", isDirectory: false)
+            )
+        let verifier = VfoxProvenanceVerifier(paths: paths, store: store)
+        _ = try verifier.trustInstalledPlugin(
+            plugin: name,
+            sourceKind: .official,
+            pluginDirectory: pluginDir
+        )
+    }
     return pluginDir
 }
 
@@ -471,9 +489,15 @@ struct VfoxServiceTests {
         #expect(runner.recordedSpecs.isEmpty)
 
         // Install plugin directories (nodejs & python in $VFOX_HOME/plugin, java in legacy ~/.version-fox/plugin).
-        _ = try createFakeInstalledPlugin(named: "nodejs", under: paths.vfoxPluginsDirURL)
-        _ = try createFakeInstalledPlugin(named: "python", under: paths.vfoxPluginsDirURL)
-        _ = try createFakeInstalledPlugin(named: "java", under: paths.vfoxLegacyPluginsDirURL)
+        _ = try createFakeInstalledPlugin(
+            named: "nodejs", under: paths.vfoxPluginsDirURL, trustIn: paths, stateStore: stateStore
+        )
+        _ = try createFakeInstalledPlugin(
+            named: "python", under: paths.vfoxPluginsDirURL, trustIn: paths, stateStore: stateStore
+        )
+        _ = try createFakeInstalledPlugin(
+            named: "java", under: paths.vfoxLegacyPluginsDirURL, trustIn: paths, stateStore: stateStore
+        )
 
         // 2. Single-Flight concurrency test: 5 concurrent callers trigger ONLY 1 subprocess!
         let concurrentResults = try await withThrowingTaskGroup(of: VfoxAvailableVersionsResult.self) { group in
@@ -558,8 +582,8 @@ struct VfoxServiceTests {
         let fixedNow = Date(timeIntervalSince1970: 1_765_660_000)
 
         // Create installed plugin dirs and on-disk SDK version dirs under ~/.vfox/cache/nodejs/v-22.14.0.
-        _ = try createFakeInstalledPlugin(named: "nodejs", under: paths.vfoxPluginsDirURL)
-        _ = try createFakeInstalledPlugin(named: "rust", under: paths.vfoxPluginsDirURL)
+        _ = try createFakeInstalledPlugin(named: "nodejs", under: paths.vfoxPluginsDirURL, trustIn: paths)
+        _ = try createFakeInstalledPlugin(named: "rust", under: paths.vfoxPluginsDirURL, trustIn: paths)
         let nodeCacheVer = paths.vfoxConfigRootDirURL
             .appendingPathComponent("cache/nodejs/v-22.14.0", isDirectory: true)
         try FileManager.default.createDirectory(at: nodeCacheVer, withIntermediateDirectories: true)
@@ -666,6 +690,10 @@ struct VfoxServiceTests {
 
         let failOnInstallLock = OSAllocatedUnfairLock(initialState: false)
         let runner = VfoxStubCommandRunner { spec throws(RackError) in
+            if spec.arguments.first == "add", let added = spec.arguments.last {
+                _ = try? createFakeInstalledPlugin(named: added, under: paths.vfoxPluginsDirURL)
+                return CommandOutput(exitCode: 0, stdout: Data("ok\n".utf8), stderr: Data(), durationMS: 5)
+            }
             if spec.arguments == ["config", "--list"] {
                 return CommandOutput(
                     exitCode: 0, stdout: Data("storage.sdkPath = \n".utf8), stderr: Data(), durationMS: 5)
@@ -823,6 +851,17 @@ struct VfoxServiceTests {
 
         let emptyPluginDir = paths.vfoxPluginsDirURL.appendingPathComponent("emptyplug", isDirectory: true)
         try FileManager.default.createDirectory(at: emptyPluginDir, withIntermediateDirectories: true)
+        let edgeVerifier = VfoxProvenanceVerifier(paths: paths, store: stateStore.vfoxProvenance)
+        _ = try edgeVerifier.trustInstalledPlugin(
+            plugin: "nonlua",
+            sourceKind: .official,
+            pluginDirectory: nonLuaPluginDir
+        )
+        _ = try edgeVerifier.trustInstalledPlugin(
+            plugin: "emptyplug",
+            sourceKind: .official,
+            pluginDirectory: emptyPluginDir
+        )
 
         #expect(VfoxService.computePluginFingerprint(at: nonLuaPluginDir).hasPrefix("files-1-"))
         #expect(VfoxService.computePluginFingerprint(at: emptyPluginDir) == "empty")
@@ -994,7 +1033,9 @@ struct VfoxServiceTests {
         #expect(bunEntry.installedVersions == ["1.2.4"])
 
         // 7. installVersion when plugin & version already exist -> skips add & use -g; interactive failure throws.
-        _ = try createFakeInstalledPlugin(named: "bun", under: paths.vfoxPluginsDirURL)
+        _ = try createFakeInstalledPlugin(
+            named: "bun", under: paths.vfoxPluginsDirURL, trustIn: paths, stateStore: stateStore
+        )
         let existingChain = try await service1.installVersion(plugin: "bun", version: "1.2.5")
         #expect(!existingChain.didAddPlugin)
         #expect(!existingChain.didSetGlobalDefault)
@@ -1097,7 +1138,7 @@ struct VfoxServiceTests {
         #expect(await serviceB.isCustomSourcePlugin("thirdparty"))
 
         // Corrupt the provenance file -> background auto-refresh MUST fail closed and skip Lua (#17).
-        _ = try createFakeInstalledPlugin(named: "nodejs", under: paths.vfoxPluginsDirURL)
+        _ = try createFakeInstalledPlugin(named: "nodejs", under: paths.vfoxPluginsDirURL, trustIn: paths)
         let provenanceURL = paths.cachesDirURL.appendingPathComponent("vfox_custom_plugins.json")
         try Data("{not-json".utf8).write(to: provenanceURL)
         let bgCorruptResult = try await serviceB.availableVersions(for: "nodejs", isBackgroundAutoRefresh: true)
@@ -1231,7 +1272,7 @@ struct VfoxServiceTests {
         let stream = await eventBus.subscribe()
         let fixedNow = Date(timeIntervalSince1970: 1_765_675_000)
 
-        _ = try createFakeInstalledPlugin(named: "nodejs", under: paths.vfoxPluginsDirURL)
+        _ = try createFakeInstalledPlugin(named: "nodejs", under: paths.vfoxPluginsDirURL, trustIn: paths)
 
         let failUseGlobalLock = OSAllocatedUnfairLock(initialState: true)
         let installedOnDiskLock = OSAllocatedUnfairLock(initialState: false)
@@ -1306,6 +1347,10 @@ struct VfoxServiceTests {
 
         let paths = AppPaths.isolated(root: tempDir)
         let rwDB = try DatabaseManager(paths: paths, readonly: false)
+        let rwStateStore = StateStore(databaseManager: rwDB)
+        _ = try createFakeInstalledPlugin(
+            named: "nodejs", under: paths.vfoxPluginsDirURL, trustIn: paths, stateStore: rwStateStore
+        )
         try rwDB.closeAll()
         let roDB = try DatabaseManager(paths: paths, readonly: true)
         defer { try? roDB.closeAll() }
@@ -1563,8 +1608,8 @@ struct VfoxServiceTests {
             at: paths.vfoxSDKsDirURL(configuredSDKPath: nil).appendingPathComponent("nodejs"),
             withDestinationURL: nodeCustomVer
         )
-        _ = try createFakeInstalledPlugin(named: "nodejs", under: paths.vfoxPluginsDirURL)
-        _ = try createFakeInstalledPlugin(named: "rust", under: paths.vfoxPluginsDirURL)
+        _ = try createFakeInstalledPlugin(named: "nodejs", under: paths.vfoxPluginsDirURL, trustIn: paths)
+        _ = try createFakeInstalledPlugin(named: "rust", under: paths.vfoxPluginsDirURL, trustIn: paths)
 
         let discoveryModeLock = OSAllocatedUnfairLock(initialState: "customRoot")
         let currentJSON = Data(
@@ -1658,8 +1703,12 @@ struct VfoxServiceTests {
 
         let projectDir = tempDir.appendingPathComponent("demo-project", isDirectory: true)
         try FileManager.default.createDirectory(at: projectDir, withIntermediateDirectories: true)
-        _ = try createFakeInstalledPlugin(named: "nodejs", under: paths.vfoxPluginsDirURL)
-        _ = try createFakeInstalledPlugin(named: "my-custom", under: paths.vfoxPluginsDirURL)
+        _ = try createFakeInstalledPlugin(
+            named: "nodejs", under: paths.vfoxPluginsDirURL, trustIn: paths, stateStore: stateStore
+        )
+        _ = try createFakeInstalledPlugin(
+            named: "my-custom", under: paths.vfoxPluginsDirURL, trustIn: paths, stateStore: stateStore
+        )
 
         let doctorAdoptedJSON = """
             {"ok": true, "findings": []}
@@ -1736,6 +1785,9 @@ struct VfoxServiceTests {
 
         // 4. removePlugin passes `--yes` and clears custom-source provenance.
         try await service.removePlugin("my-custom")
+        try? FileManager.default.removeItem(
+            at: paths.vfoxPluginsDirURL.appendingPathComponent("my-custom", isDirectory: true)
+        )
         #expect(runner.recordedSpecs.contains { $0.arguments == ["remove", "--yes", "my-custom"] })
         #expect(await service.isCustomSourcePlugin("my-custom") == false)
 
@@ -1842,8 +1894,8 @@ struct VfoxServiceTests {
         try FileManager.default.createDirectory(at: emptyDir, withIntermediateDirectories: true)
         #expect(!VfoxService.readProjectManifest(in: emptyDir).hasManifestFile)
 
-        _ = try createFakeInstalledPlugin(named: "nodejs", under: paths.vfoxPluginsDirURL)
-        _ = try createFakeInstalledPlugin(named: "broken", under: paths.vfoxPluginsDirURL)
+        _ = try createFakeInstalledPlugin(named: "nodejs", under: paths.vfoxPluginsDirURL, trustIn: paths)
+        _ = try createFakeInstalledPlugin(named: "broken", under: paths.vfoxPluginsDirURL, trustIn: paths)
         try catalogStore.upsertVfoxVersionsCache(
             VfoxVersionsCacheRecord(
                 cacheKey: "nodejs|fp|reg",
@@ -1928,5 +1980,75 @@ struct VfoxServiceTests {
         }
         #expect(inventoryEvents.count >= 5)
         #expect(doctorEvents.count == 1)
+    }
+
+    @Test("Provenance fail-closed blocks ls, list, install, use, unuse, uninstall, install --all, and reinstall")
+    func provenanceFailClosedAcrossMutationsAndInventoryFallbacks() async throws {
+        let tempDir = try makeVfoxTempDir(prefix: "vfox-p03-gate")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let paths = AppPaths.isolated(root: tempDir)
+        let dbManager = try DatabaseManager(paths: paths, readonly: false)
+        defer { try? dbManager.closeAll() }
+        let catalogStore = CatalogStore(databaseManager: dbManager)
+        let stateStore = StateStore(databaseManager: dbManager)
+
+        let projectDir = tempDir.appendingPathComponent("proj", isDirectory: true)
+        try FileManager.default.createDirectory(at: projectDir, withIntermediateDirectories: true)
+        _ = try createFakeInstalledPlugin(named: "untrusted", under: paths.vfoxPluginsDirURL)
+
+        let runner = VfoxStubCommandRunner { spec in
+            if spec.arguments == ["config", "--list"] {
+                return CommandOutput(
+                    exitCode: 0, stdout: Data("storage.sdkPath = \n".utf8), stderr: Data(), durationMS: 5
+                )
+            }
+            Issue.record("Unexpected plugin-loading subprocess: \(spec.arguments)")
+            return CommandOutput(exitCode: 0, stdout: Data(), stderr: Data(), durationMS: 0)
+        }
+        let service = VfoxService(
+            paths: paths,
+            commandRunner: runner,
+            httpFetcher: VfoxStubHTTPFetcher(),
+            catalogStore: catalogStore,
+            stateStore: stateStore
+        )
+
+        // localSDKMatrix skips both `current --json` and `vfox ls` when any plugin is untrusted.
+        _ = try await service.localSDKMatrix()
+        #expect(!runner.recordedSpecs.contains { $0.arguments == ["ls"] })
+        #expect(!runner.recordedSpecs.contains { $0.arguments == ["current", "--json"] })
+
+        // hasConfirmedZeroInstalledVersions skips `vfox list <plugin>` and returns false conservatively.
+        let confirmedZero = await service.hasConfirmedZeroInstalledVersions(for: "untrusted")
+        #expect(confirmedZero == false)
+        #expect(!runner.recordedSpecs.contains { $0.arguments.first == "list" })
+
+        // All per-plugin and batch plugin-loading mutations fail closed with ZERO plugin-loading subprocesses.
+        await #expect(throws: RackError.self) {
+            _ = try await service.installVersion(plugin: "untrusted", version: "1.0.0")
+        }
+        await #expect(throws: RackError.self) {
+            try await service.useGlobalVersion(plugin: "untrusted", version: "1.0.0")
+        }
+        await #expect(throws: RackError.self) {
+            try await service.useProjectVersion(plugin: "untrusted", version: "1.0.0", projectDirectory: projectDir)
+        }
+        await #expect(throws: RackError.self) {
+            try await service.uninstallVersion(plugin: "untrusted", version: "1.0.0")
+        }
+        await #expect(throws: RackError.self) {
+            try await service.unuseGlobalVersion(plugin: "untrusted")
+        }
+        await #expect(throws: RackError.self) {
+            try await service.unuseProjectVersion(plugin: "untrusted", projectDirectory: projectDir)
+        }
+        await #expect(throws: RackError.self) {
+            _ = try await service.installProjectSDKs(projectDirectory: projectDir)
+        }
+        await #expect(throws: RackError.self) {
+            _ = try await service.reinstallVersion(plugin: "untrusted", version: "1.0.0")
+        }
+        #expect(runner.recordedSpecs.allSatisfy { $0.arguments == ["config", "--list"] })
     }
 }

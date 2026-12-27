@@ -2323,4 +2323,315 @@ struct BrewServiceTests {
         #expect(!maintRes.inventoryRefreshSucceeded)
         #expect(maintRes.inventoryRefreshError != nil)
     }
+
+    @Test("brew uninstall always injects HOMEBREW_NO_AUTOREMOVE=1 and never passes --yes")
+    func brewUninstallSafetyAndAutoremoveGuard() async throws {
+        let tempDir = try makeBrewTempDir(prefix: "brew-uninstall-safety")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let paths = AppPaths.isolated(root: tempDir)
+        let dbManager = try DatabaseManager(paths: paths, readonly: false)
+        defer { try? dbManager.closeAll() }
+        let catalogStore = CatalogStore(databaseManager: dbManager)
+        let runner = BrewStubCommandRunner { _ in
+            CommandOutput(exitCode: 0, stdout: Data(), stderr: Data(), durationMS: 5)
+        }
+        let service = BrewService(
+            paths: paths,
+            commandRunner: runner,
+            httpFetcher: BrewStubHTTPFetcher { _, _ throws(RackError) in throw .networkError(detail: "unused") },
+            catalogStore: catalogStore,
+            writabilityChecker: { _ in true }
+        )
+
+        let formulaPlan = try await service.plan(action: .uninstall, kind: .formula, target: "jq")
+        #expect(!formulaPlan.arguments.contains("--yes"))
+        #expect(!formulaPlan.arguments.contains("-y"))
+
+        _ = try await service.execute(plan: formulaPlan)
+
+        let caskPlan = try await service.plan(action: .uninstall, kind: .cask, target: "coteditor")
+        #expect(!caskPlan.arguments.contains("--yes"))
+        let interactiveRunner = BrewStubInteractiveRunner { _ in
+            InteractiveCommandResult(exitCode: 0, wasCancelled: false, durationMS: 5)
+        }
+        _ = try await service.execute(plan: caskPlan, interactiveRunner: interactiveRunner)
+
+        let uninstallPipeSpecs = runner.recordedSpecs.filter { $0.arguments.first == "uninstall" }
+        #expect(uninstallPipeSpecs.count >= 3)
+        for spec in uninstallPipeSpecs {
+            #expect(!spec.arguments.contains("--yes") && !spec.arguments.contains("-y"))
+            #expect(spec.environmentAdditions["HOMEBREW_NO_AUTOREMOVE"] == "1")
+        }
+        let uninstallPTYSpecs = interactiveRunner.recordedSpecs.filter { $0.arguments.first == "uninstall" }
+        #expect(uninstallPTYSpecs.count == 1)
+        #expect(!uninstallPTYSpecs[0].arguments.contains("--yes") && !uninstallPTYSpecs[0].arguments.contains("-y"))
+        #expect(uninstallPTYSpecs[0].environmentAdditions["HOMEBREW_NO_AUTOREMOVE"] == "1")
+
+        let forgedPlan = BrewMutationPlan(
+            action: .uninstall,
+            kind: .formula,
+            target: "jq",
+            arguments: ["uninstall", "--yes", "jq"]
+        )
+        await #expect(throws: RackError.self) {
+            _ = try await service.execute(plan: forgedPlan)
+        }
+    }
+
+    @Test("ADR-5 Option 1 blocks in-place cmdrack cask self-upgrade and skips it in planUpgradeAll")
+    func selfUpgradeGuardAndUpgradeAllSkip() async throws {
+        let tempDir = try makeBrewTempDir(prefix: "brew-self-upgrade")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let paths = AppPaths.isolated(root: tempDir)
+        let dbManager = try DatabaseManager(paths: paths, readonly: false)
+        defer { try? dbManager.closeAll() }
+        let catalogStore = CatalogStore(databaseManager: dbManager)
+        try catalogStore.replaceInstalledInventory([
+            InstalledInventoryRecord(
+                kind: .cask,
+                token: "cmdrack",
+                tap: "liusxml/cmdrack",
+                installedVersion: "0.1.0",
+                outdated: true,
+                appPaths: ["/Applications/CmdRack.app"]
+            )
+        ])
+
+        let fixtureURL = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .appendingPathComponent("Fixtures/self_upgrade_brew_outdated.txt")
+        let mixedDryRun = try Data(contentsOf: fixtureURL)
+        let modeBox = OSAllocatedUnfairLock(initialState: "mixed")
+
+        let runner = BrewStubCommandRunner { spec throws(RackError) in
+            if spec.arguments == ["upgrade", "--dry-run"] {
+                let mode = modeBox.withLock { $0 }
+                let stdout =
+                    mode == "mixed"
+                    ? mixedDryRun
+                    : Data("==> Would upgrade 1 outdated package:\ncmdrack 0.1.0 -> 0.2.0\n".utf8)
+                return CommandOutput(exitCode: 0, stdout: stdout, stderr: Data(), durationMS: 5)
+            }
+            if spec.arguments == ["upgrade", "uv", "zoom"] {
+                return CommandOutput(exitCode: 0, stdout: Data(), stderr: Data(), durationMS: 5)
+            }
+            if spec.arguments == ["info", "--installed", "--json=v2"] {
+                return CommandOutput(
+                    exitCode: 0, stdout: Data("{\"formulae\":[],\"casks\":[]}".utf8), stderr: Data(), durationMS: 5)
+            }
+            throw .commandFailed(
+                command: "brew \(spec.arguments.joined(separator: " "))",
+                exitCode: 1,
+                stderrSummary: "unexpected command"
+            )
+        }
+        let service = BrewService(
+            paths: paths,
+            commandRunner: runner,
+            httpFetcher: BrewStubHTTPFetcher { _, _ throws(RackError) in throw .networkError(detail: "unused") },
+            catalogStore: catalogStore,
+            writabilityChecker: { _ in true }
+        )
+
+        // Direct upgrade and reinstall of cmdrack cask are blocked with copyable handoff command.
+        for (action, target) in [
+            (BrewMutationAction.upgrade, "cmdrack"),
+            (BrewMutationAction.upgrade, "homebrew/cask/cmdrack"),
+            (BrewMutationAction.reinstall, "cmdrack"),
+        ] {
+            do {
+                _ = try await service.plan(action: action, kind: .cask, target: target)
+                Issue.record("Expected self-upgrade guard to block \(action.rawValue) --cask \(target)")
+            } catch {
+                #expect(BrewService.isSelfUpgradeBlockedError(error))
+            }
+        }
+
+        let directPlan = BrewMutationPlan(
+            action: .upgrade,
+            kind: .cask,
+            target: "cmdrack",
+            arguments: ["upgrade", "--cask", "cmdrack"]
+        )
+        do {
+            _ = try await service.execute(plan: directPlan)
+            Issue.record("Expected execute() to block direct cmdrack self-upgrade")
+        } catch {
+            #expect(BrewService.isSelfUpgradeBlockedError(error))
+        }
+
+        // planUpgradeAll excludes cmdrack when other packages are outdated.
+        let mixedPlan = try await service.planUpgradeAll()
+        #expect(mixedPlan.arguments == ["upgrade", "uv", "zoom"])
+        #expect(mixedPlan.affectedPackages == ["uv", "zoom"])
+        #expect(mixedPlan.skippedSelfUpgradeCommand == BrewService.selfUpgradeTerminalCommand)
+        #expect(mixedPlan.dryRunOutput.contains(BrewService.selfUpgradeTerminalCommand))
+        let mixedExec = try await service.execute(plan: mixedPlan)
+        #expect(mixedExec.exitCode == 0)
+
+        // When cmdrack is the only outdated package, planUpgradeAll returns a safe no-op plan.
+        modeBox.withLock { $0 = "only_self" }
+        let onlySelfPlan = try await service.planUpgradeAll()
+        #expect(onlySelfPlan.arguments.isEmpty)
+        #expect(onlySelfPlan.affectedPackages.isEmpty)
+        #expect(onlySelfPlan.skippedSelfUpgradeCommand == BrewService.selfUpgradeTerminalCommand)
+        let beforeCount = runner.recordedSpecs.count
+        let noopExec = try await service.execute(plan: onlySelfPlan)
+        #expect(noopExec.exitCode == 0)
+        #expect(runner.recordedSpecs.count == beforeCount)
+
+        // Decode vfox uninstall ActionPlan fixture.
+        let planFixtureURL = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .appendingPathComponent("Fixtures/vfox_uninstall_plan_sample.json")
+        let planFixtureData = try Data(contentsOf: planFixtureURL)
+        let decodedPlan = try ActionPlan.makeJSONDecoder().decode(ActionPlan.self, from: planFixtureData)
+        #expect(decodedPlan.operations.count == 1)
+        #expect(decodedPlan.operations[0].engine == .vfox)
+        #expect(decodedPlan.operations[0].action == .uninstall)
+        #expect(decodedPlan.operations[0].target == "nodejs")
+        #expect(decodedPlan.operations[0].version == "22.14.0")
+    }
+
+    @Test("P0-11/P1-10/P3: explicit --formula, self-upgrade bare/install guards, aliases, severity & PTY env audit")
+    func brewGuardAndExecutionHardening() async throws {
+        let tempDir = try makeBrewTempDir(prefix: "brew-guard-hardening")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let paths = AppPaths.isolated(root: tempDir)
+        let dbManager = try DatabaseManager(paths: paths, readonly: false)
+        defer { try? dbManager.closeAll() }
+        let catalogStore = CatalogStore(databaseManager: dbManager)
+
+        // 1. Explicit --formula for .formula in upgrade/reinstall (while install keeps ["install", "jq"]).
+        #expect(
+            BrewService.mutationArguments(action: .install, kind: .formula, target: "jq", dryRun: false)
+                == ["install", "jq"]
+        )
+        #expect(
+            BrewService.mutationArguments(action: .upgrade, kind: .formula, target: "jq", dryRun: false)
+                == ["upgrade", "--formula", "jq"]
+        )
+        #expect(
+            BrewService.mutationArguments(action: .reinstall, kind: .formula, target: "jq", dryRun: false)
+                == ["reinstall", "--formula", "jq"]
+        )
+
+        // 2. HOMEBREW_NO_AUTOREMOVE=1 injected for uninstall/remove/rm/cleanup aliases.
+        for verb in ["uninstall", "remove", "rm", "cleanup"] {
+            let env = BrewService.enforcedEnvironmentAdditions(for: [verb, "jq"], base: [:])
+            #expect(env["HOMEBREW_NO_AUTOREMOVE"] == "1")
+        }
+        #expect(
+            BrewService.enforcedEnvironmentAdditions(for: ["install", "jq"], base: [:])["HOMEBREW_NO_AUTOREMOVE"] == nil
+        )
+
+        let runner = BrewStubCommandRunner { spec throws(RackError) in
+            if spec.arguments == ["info", "--installed", "--json=v2"] {
+                return CommandOutput(
+                    exitCode: 0, stdout: Data("{\"formulae\":[],\"casks\":[]}".utf8), stderr: Data(), durationMS: 5
+                )
+            }
+            if spec.arguments.first == "vulns" {
+                return CommandOutput(
+                    exitCode: 0,
+                    stdout: Data("{\"findings\":[],\"checked\":1,\"complete\":true}".utf8),
+                    stderr: Data(),
+                    durationMS: 5
+                )
+            }
+            return CommandOutput(exitCode: 0, stdout: Data(), stderr: Data(), durationMS: 5)
+        }
+        let service = BrewService(
+            paths: paths,
+            commandRunner: runner,
+            httpFetcher: BrewStubHTTPFetcher { _, _ throws(RackError) in throw .networkError(detail: "unused") },
+            catalogStore: catalogStore,
+            writabilityChecker: { _ in true }
+        )
+
+        // 3. Reject --yes / -y on forged remove/rm aliases.
+        for alias in ["remove", "rm"] {
+            let forged = BrewMutationPlan(
+                action: .upgrade, kind: .formula, target: "jq", arguments: [alias, "--yes", "jq"]
+            )
+            await #expect(throws: RackError.self) {
+                _ = try await service.execute(plan: forged)
+            }
+        }
+
+        // 4. Fresh .install of cmdrack without --adopt is allowed before install; --adopt is blocked immediately.
+        do {
+            _ = try await service.plan(action: .install, kind: .cask, target: "cmdrack", adoptExistingApp: true)
+            Issue.record("Expected --adopt install of cmdrack cask to be blocked")
+        } catch {
+            #expect(BrewService.isSelfUpgradeBlockedError(error))
+        }
+        let freshInstallPlan = try await service.plan(action: .install, kind: .cask, target: "cmdrack")
+        #expect(freshInstallPlan.arguments == ["install", "--cask", "cmdrack"])
+
+        // Seed outdated cmdrack cask (under custom tap) -> blocks bare ["upgrade"] and .install.
+        try catalogStore.replaceInstalledInventory([
+            InstalledInventoryRecord(
+                kind: .cask, token: "cmdrack", tap: "liusxml/cmdrack", installedVersion: "0.1.0", outdated: true
+            )
+        ])
+        for blockedPlan in [
+            BrewMutationPlan(action: .upgradeAll, kind: .formula, target: "all", arguments: ["upgrade"]),
+            BrewMutationPlan(action: .upgradeAll, kind: .formula, target: "all", arguments: ["upgrade", "--verbose"]),
+            BrewMutationPlan(
+                action: .install, kind: .cask, target: "cmdrack", arguments: ["install", "--cask", "cmdrack"]),
+            BrewMutationPlan(
+                action: .install, kind: .cask, target: "cmdrack",
+                arguments: ["install", "--cask", "--adopt", "cmdrack"], adoptExistingApp: true
+            ),
+        ] {
+            do {
+                _ = try await service.execute(plan: blockedPlan)
+                Issue.record("Expected self-upgrade guard to block \(blockedPlan.arguments)")
+            } catch {
+                #expect(BrewService.isSelfUpgradeBlockedError(error))
+            }
+        }
+        // Formula-only upgrade --vulnerable is NOT blocked even when cmdrack cask is outdated.
+        let vulnUpgradePlan = BrewMutationPlan(
+            action: .upgradeVulnerable, kind: .formula, target: "vulnerable",
+            arguments: ["upgrade", "--vulnerable"]
+        )
+        _ = try await service.execute(plan: vulnUpgradePlan)
+
+        // 5. vulnsSummary validates severity enum strictly before invoking brew.
+        for badSeverity in ["moderate", "severe", "--evil"] {
+            await #expect(throws: RackError.self) {
+                _ = try await service.vulnsSummary(severity: badSeverity)
+            }
+        }
+        let validVulns = try await service.vulnsSummary(severity: "MEDIUM")
+        #expect(validVulns.ok)
+
+        // 6. Interactive PTY Brew runs inject HOMEBREW_NO_AUTO_UPDATE=1 and enforce auditBrewEnvOverrides.
+        let interactiveRunner = BrewStubInteractiveRunner { spec in
+            #expect(spec.environmentAdditions["HOMEBREW_NO_AUTO_UPDATE"] == "1")
+            #expect(spec.environmentAdditions["HOMEBREW_NO_AUTOREMOVE"] == "1")
+            return InteractiveCommandResult(exitCode: 0, wasCancelled: false, durationMS: 5)
+        }
+        let uninstallPlan = BrewMutationPlan(
+            action: .uninstall, kind: .formula, target: "jq", arguments: ["uninstall", "jq"]
+        )
+        _ = try await service.execute(plan: uninstallPlan, interactiveRunner: interactiveRunner)
+        #expect(interactiveRunner.recordedSpecs.count == 1)
+
+        try FileManager.default.createDirectory(
+            at: paths.authoritativeBrewUserConfigDirURL, withIntermediateDirectories: true
+        )
+        try Data("HOMEBREW_NO_AUTOREMOVE=0\n".utf8).write(to: paths.authoritativeBrewEnvURL)
+        await #expect(throws: RackError.forbiddenEnvVarOverwrite(name: "HOMEBREW_NO_AUTOREMOVE")) {
+            _ = try await service.execute(plan: uninstallPlan, interactiveRunner: interactiveRunner)
+        }
+        await #expect(throws: RackError.forbiddenEnvVarOverwrite(name: "HOMEBREW_NO_AUTOREMOVE")) {
+            _ = try await service.vulnsSummary()
+        }
+    }
 }

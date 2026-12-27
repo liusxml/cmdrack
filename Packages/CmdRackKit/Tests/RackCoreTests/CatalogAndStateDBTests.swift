@@ -922,31 +922,31 @@ struct CatalogAndStateDBTests {
         //    Tier 2: formula:black (FTS5 BM25 description match)
         let pythonResults = try store.search(query: "python", limit: 10)
         #expect(pythonResults.count >= 4)
-        #expect(pythonResults[0].id == "cask:python")
+        #expect(pythonResults[0].id == "cask:homebrew/cask/python")
         #expect(pythonResults[0].rankTier == 0)
-        #expect(pythonResults[1].id == "formula:python@3.13")
+        #expect(pythonResults[1].id == "formula:homebrew/core/python@3.13")
         #expect(pythonResults[1].rankTier == 1)
         #expect(pythonResults[1].isInstalled == true)
         #expect(pythonResults[1].installedVersion == "3.13.2")
         #expect(pythonResults[1].outdated == false)
-        #expect(pythonResults[2].id == "formula:python-lsp-server")
+        #expect(pythonResults[2].id == "formula:homebrew/core/python-lsp-server")
         #expect(pythonResults[2].rankTier == 1)
-        #expect(pythonResults[3].id == "formula:black")
+        #expect(pythonResults[3].id == "formula:homebrew/core/black")
         #expect(pythonResults[3].rankTier == 2)
 
         // Exact fullName match hits Tier 0.
         let fullNameResults = try store.search(query: "homebrew/core/python@3.13")
-        #expect(fullNameResults.first?.id == "formula:python@3.13")
+        #expect(fullNameResults.first?.id == "formula:homebrew/core/python@3.13")
         #expect(fullNameResults.first?.rankTier == 0)
 
         // Exact oldnamesText match hits Tier 1.
         let oldnameResults = try store.search(query: "legacy-cpp")
-        #expect(oldnameResults.first?.id == "formula:gcc")
+        #expect(oldnameResults.first?.id == "formula:homebrew/core/gcc")
         #expect(oldnameResults.first?.rankTier == 1)
 
         // Exact visual-studio-code + installed_inventory join check.
         let vscodeResults = try store.search(query: "visual-studio-code")
-        #expect(vscodeResults.first?.id == "cask:visual-studio-code")
+        #expect(vscodeResults.first?.id == "cask:homebrew/cask/visual-studio-code")
         #expect(vscodeResults.first?.rankTier == 0)
         #expect(vscodeResults.first?.installedVersion == "1.98.0")
         #expect(vscodeResults.first?.outdated == true)
@@ -954,11 +954,11 @@ struct CatalogAndStateDBTests {
         // Kind filter narrows results cleanly.
         let formulaOnlyPython = try store.search(query: "python", kind: .formula)
         #expect(formulaOnlyPython.allSatisfy { $0.record.kind == .formula })
-        #expect(formulaOnlyPython.first?.id == "formula:python@3.13")
+        #expect(formulaOnlyPython.first?.id == "formula:homebrew/core/python@3.13")
 
         // Identical token across formula & cask exercises deterministic id tie-breaking.
         let sharedResults = try store.search(query: "shared-name")
-        #expect(sharedResults.map(\.id) == ["cask:shared-name", "formula:shared-name"])
+        #expect(sharedResults.map(\.id) == ["cask:homebrew/cask/shared-name", "formula:homebrew/core/shared-name"])
 
         // Special characters & reserved FTS5 operators produce zero syntax errors.
         let cppResults = try store.search(query: "c++")
@@ -1023,7 +1023,10 @@ struct CatalogAndStateDBTests {
             updatedAt: now
         )
         try store.replaceInstalledInventory([installedFormula, installedCask])
-        #expect(try store.listInstalledInventory().map(\.id) == ["cask:coteditor", "formula:jq"])
+        #expect(
+            try store.listInstalledInventory().map(\.id) == [
+                "cask:homebrew/cask/coteditor", "formula:homebrew/core/jq",
+            ])
         #expect(try store.listInstalledInventory(kind: .cask) == [installedCask])
         #expect(try store.listInstalledInventory(outdatedOnly: true) == [installedCask])
         #expect(try store.installedRecord(kind: .cask, token: "coteditor") == installedCask)
@@ -1039,7 +1042,10 @@ struct CatalogAndStateDBTests {
             updatedAt: now
         )
         try store.replaceInstalledInventory([updatedFormula], kind: .formula)
-        #expect(try store.listInstalledInventory().map(\.id) == ["cask:coteditor", "formula:ripgrep"])
+        #expect(
+            try store.listInstalledInventory().map(\.id) == [
+                "cask:homebrew/cask/coteditor", "formula:homebrew/core/ripgrep",
+            ])
         #expect(throws: RackError.self) {
             try store.replaceInstalledInventory([installedCask], kind: .formula)
         }
@@ -1822,5 +1828,191 @@ struct CatalogAndStateDBTests {
 
         let outdatedCasks = try store.listInstalledWithCatalogMetadata(kind: .cask, outdatedOnly: true)
         #expect(outdatedCasks.map(\.record.token) == ["custom-app"])
+    }
+
+    @Test("state.db v1 -> v2 migration preserves user tables, imports and cleans legacy JSON, and is idempotent")
+    func stateDBV1ToV2MigrationAndLegacyImport() throws {
+        let (root, paths) = try makeIsolatedPaths(prefix: "state-v2-migrate")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        try FileManager.default.createDirectory(at: paths.appSupportDirURL, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: paths.cachesDirURL, withIntermediateDirectories: true)
+
+        // Seed a real v1 state.db with rows across all 4 durable tables.
+        let seedPool = try DatabasePool(path: paths.stateDBURL.path)
+        var v1Migrator = DatabaseMigrator()
+        v1Migrator.registerMigration("v1_initial_state") { db in
+            try db.execute(
+                sql: """
+                    CREATE TABLE app_preferences (
+                        key TEXT PRIMARY KEY,
+                        value_json TEXT NOT NULL,
+                        updated_at REAL NOT NULL
+                    );
+                    CREATE TABLE launch_aliases (
+                        id TEXT PRIMARY KEY,
+                        alias TEXT NOT NULL UNIQUE,
+                        target_path TEXT NOT NULL,
+                        bundle_id TEXT,
+                        cask_token TEXT,
+                        origin TEXT NOT NULL CHECK (origin IN ('autoCask', 'manual')),
+                        enabled INTEGER NOT NULL DEFAULT 1,
+                        sync_terminal_func INTEGER NOT NULL DEFAULT 1,
+                        created_at REAL NOT NULL,
+                        updated_at REAL NOT NULL
+                    );
+                    CREATE INDEX idx_launch_aliases_cask_token ON launch_aliases(cask_token);
+                    CREATE TABLE shell_entries (
+                        id TEXT PRIMARY KEY,
+                        kind TEXT NOT NULL CHECK (kind IN ('env', 'alias', 'presetInit')),
+                        name TEXT NOT NULL,
+                        value TEXT NOT NULL,
+                        preset_id TEXT,
+                        enabled INTEGER NOT NULL DEFAULT 1,
+                        sort_order INTEGER NOT NULL DEFAULT 0,
+                        UNIQUE(kind, name)
+                    );
+                    CREATE TABLE recent_projects (
+                        path TEXT PRIMARY KEY,
+                        last_opened_at REAL NOT NULL
+                    );
+                    """
+            )
+            try db.execute(
+                sql: "INSERT INTO app_preferences VALUES ('ui.viewMode', '\"advanced\"', 100.0)"
+            )
+            try db.execute(
+                sql: """
+                    INSERT INTO launch_aliases VALUES (
+                        'alias-1', 'ce', '/Applications/CotEditor.app', 'com.coteditor.CotEditor',
+                        'coteditor', 'autoCask', 1, 1, 100.0, 100.0
+                    )
+                    """
+            )
+            try db.execute(
+                sql: "INSERT INTO shell_entries VALUES ('sh-1', 'alias', 'll', 'eza -la', NULL, 1, 0)"
+            )
+            try db.execute(
+                sql: "INSERT INTO recent_projects VALUES ('/tmp/demo-project', 100.0)"
+            )
+        }
+        try v1Migrator.migrate(seedPool)
+        try seedPool.close()
+
+        // Seed legacy JSON files in both cachesDirURL (live VfoxService location) and appSupportDirURL.
+        let cacheCustomURL = paths.cachesDirURL.appendingPathComponent("vfox_custom_plugins.json")
+        let cachePendingURL = paths.cachesDirURL.appendingPathComponent("vfox_pending_global.json")
+        let supportCustomURL = paths.appSupportDirURL.appendingPathComponent("vfox_custom_plugins.json")
+        let supportPendingURL = paths.appSupportDirURL.appendingPathComponent("vfox_pending_global.json")
+        try Data("[\"NodeJS\",\"  custom-tool \",\"\"]".utf8).write(to: cacheCustomURL)
+        try Data("{\"NodeJS\":\"22.14.0\",\"python\":\"3.13.2\",\"blank\":\"  \"}".utf8).write(to: cachePendingURL)
+        try Data("[\"legacy-support-plugin\"]".utf8).write(to: supportCustomURL)
+        try Data("{\"go\":\"1.24.0\",\"NodeJS\":\"20.0.0\"}".utf8).write(to: supportPendingURL)
+
+        // Open via DatabaseManager to execute v2_provenance_and_pending.
+        let manager = try DatabaseManager(paths: paths, readonly: false)
+        let stateStore = StateStore(databaseManager: manager)
+        #expect(try stateStore.uiViewMode() == .advanced)
+        #expect(try stateStore.listLaunchAliases().map(\.alias) == ["ce"])
+        #expect(try stateStore.listShellEntries().map(\.id) == ["sh-1"])
+        #expect(try stateStore.listRecentProjects().map(\.path) == ["/tmp/demo-project"])
+
+        let provenanceRows =
+            try manager.readState { db in
+                try Row.fetchAll(
+                    db,
+                    sql: """
+                        SELECT plugin_name, source_kind, source_url, trusted_tree_sha256, verified_at
+                        FROM vfox_plugin_provenance
+                        ORDER BY plugin_name ASC
+                        """
+                )
+            } ?? []
+        #expect(
+            provenanceRows.map { $0["plugin_name"] as String } == ["custom-tool", "legacy-support-plugin", "nodejs"])
+        for row in provenanceRows {
+            #expect((row["source_kind"] as String) == "custom")
+            #expect(row["source_url"] as String? == nil)
+            #expect(row["trusted_tree_sha256"] as String? == nil)
+            #expect((row["verified_at"] as Double) > 0)
+        }
+
+        let pendingRows =
+            try manager.readState { db in
+                try Row.fetchAll(
+                    db,
+                    sql: "SELECT plugin_name, version FROM vfox_pending_global ORDER BY plugin_name ASC"
+                )
+            } ?? []
+        #expect(pendingRows.map { $0["plugin_name"] as String } == ["go", "nodejs", "python"])
+        // Live cachesDirURL overrides appSupportDirURL on conflict.
+        let nodePending = pendingRows.first { ($0["plugin_name"] as String) == "nodejs" }
+        #expect((nodePending?["version"] as String?) == "22.14.0")
+
+        // All imported legacy JSON files were deleted after commit.
+        #expect(!FileManager.default.fileExists(atPath: cacheCustomURL.path))
+        #expect(!FileManager.default.fileExists(atPath: cachePendingURL.path))
+        #expect(!FileManager.default.fileExists(atPath: supportCustomURL.path))
+        #expect(!FileManager.default.fileExists(atPath: supportPendingURL.path))
+
+        // Insert an official provenance entry and place a stray legacy file; re-opening must be idempotent.
+        try manager.writeState { db in
+            try db.execute(
+                sql: """
+                    INSERT OR REPLACE INTO vfox_plugin_provenance
+                    VALUES ('nodejs', 'official', 'https://example.com', 'abc123', 200.0)
+                    """
+            )
+        }
+        try manager.closeAll()
+
+        let strayCustomURL = paths.cachesDirURL.appendingPathComponent("vfox_custom_plugins.json")
+        try Data("[\"nodejs\",\"should-not-import\"]".utf8).write(to: strayCustomURL)
+
+        let reopened = try DatabaseManager(paths: paths, readonly: false)
+        defer { try? reopened.closeAll() }
+        let nodeSource =
+            try reopened.readState { db in
+                try String.fetchOne(
+                    db,
+                    sql: "SELECT source_kind FROM vfox_plugin_provenance WHERE plugin_name = 'NODEJS'"
+                )
+            } ?? nil
+        let importedStray =
+            try reopened.readState { db in
+                try Int.fetchOne(
+                    db,
+                    sql: "SELECT COUNT(*) FROM vfox_plugin_provenance WHERE plugin_name = 'should-not-import'"
+                )
+            } ?? -1
+        #expect(nodeSource == "official")
+        #expect(importedStray == 0)
+        #expect(FileManager.default.fileExists(atPath: strayCustomURL.path))
+    }
+
+    @Test("state.db v2 migration keeps legacy JSON files untouched if the transaction rolls back")
+    func stateDBV2MigrationRollbackPreservesLegacyFiles() throws {
+        let (root, paths) = try makeIsolatedPaths(prefix: "state-v2-rollback")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        try FileManager.default.createDirectory(at: paths.appSupportDirURL, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: paths.cachesDirURL, withIntermediateDirectories: true)
+
+        // Create a conflicting pre-existing table so v2 migration fails and rolls back.
+        let pool = try DatabasePool(path: paths.stateDBURL.path)
+        var v1Migrator = DatabaseMigrator()
+        v1Migrator.registerMigration("v1_initial_state") { db in
+            try db.execute(sql: "CREATE TABLE vfox_plugin_provenance (bad INTEGER PRIMARY KEY)")
+        }
+        try v1Migrator.migrate(pool)
+        try pool.close()
+
+        let legacyFile = paths.cachesDirURL.appendingPathComponent("vfox_custom_plugins.json")
+        try Data("[\"nodejs\"]".utf8).write(to: legacyFile)
+
+        #expect(throws: RackError.self) {
+            _ = try DatabaseManager(paths: paths, readonly: false)
+        }
+        #expect(FileManager.default.fileExists(atPath: legacyFile.path))
     }
 }

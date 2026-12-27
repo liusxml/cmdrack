@@ -8,7 +8,7 @@ import SwiftUI
 /// Window Toolbar, while native `.searchable(placement: .toolbar)` promotes the filter field
 /// without duplicating chrome or triggering main-thread disk I/O.
 struct QuickLaunchView: View {
-    @Environment(AppState.self) private var appState
+    @Environment(AppShellState.self) private var appState
 
     @Bindable var store: QuickLaunchStore
     @FocusState private var isSearchFocused: Bool
@@ -185,7 +185,7 @@ struct QuickLaunchView: View {
                     entry: entry,
                     icon: store.icon(for: entry.targetPath),
                     appExists: store.targetAppExists(at: entry.targetPath),
-                    isSelected: store.selectedAliasID == entry.id,
+                    isSelected: false,
                     isBusy: store.isSaving,
                     onToggleEnabled: { enabled in
                         await store.setAliasEnabled(entry, enabled: enabled)
@@ -348,7 +348,7 @@ private struct QuickLaunchDeleteConfirmationModifier: ViewModifier {
 }
 
 #Preview("Quick Launch — Light (1160×760)") {
-    let previewState = AppState.preview()
+    let previewState = AppShellState.preview()
     previewState.selectedSection = .quickLaunch
     return MainShellView()
         .environment(previewState)
@@ -357,7 +357,7 @@ private struct QuickLaunchDeleteConfirmationModifier: ViewModifier {
 }
 
 #Preview("Quick Launch — Dark (1160×760)") {
-    let previewState = AppState.preview()
+    let previewState = AppShellState.preview()
     previewState.selectedSection = .quickLaunch
     return MainShellView()
         .environment(previewState)
@@ -366,7 +366,7 @@ private struct QuickLaunchDeleteConfirmationModifier: ViewModifier {
 }
 
 #Preview("Quick Launch — Narrow (920×620)") {
-    let previewState = AppState.preview()
+    let previewState = AppShellState.preview()
     previewState.selectedSection = .quickLaunch
     return MainShellView()
         .environment(previewState)

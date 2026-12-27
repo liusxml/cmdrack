@@ -4423,6 +4423,28 @@
         }
       }
     },
+    "overview.sync.source.advisories": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Homebrew Advisories"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Homebrew 安全公告"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Homebrew 安全公告"
+          }
+        }
+      }
+    },
     "overview.sync.source.cask": {
       "localizations": {
         "en": {
@@ -4485,6 +4507,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "Homebrew 已裝清單"
+          }
+        }
+      }
+    },
+    "overview.sync.source.packages": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Homebrew Packages"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Homebrew 软件包目录"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Homebrew 套件目錄"
           }
         }
       }
@@ -7587,6 +7631,204 @@
           "stringUnit": {
             "state": "translated",
             "value": "已開啟終端機並執行「%@」。"
+          }
+        }
+      }
+    },
+    "brew.plan.sheet.copy_terminal_cmd": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "View Terminal Command"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "查看终端命令"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "檢視終端機指令"
+          }
+        }
+      }
+    },
+    "brew.plan.sheet.no_command": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No executable command."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有可执行的命令。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "沒有可執行的指令。"
+          }
+        }
+      }
+    },
+    "brew.plan.sheet.self_upgrade_skipped_title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "CmdRack Self-Upgrade Skipped (ADR-5)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已跳过 CmdRack 原地自升级 (ADR-5)"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已略過 CmdRack 原地自升級 (ADR-5)"
+          }
+        }
+      }
+    },
+    "brew.plan.sheet.self_upgrade_skipped_body": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quit CmdRack and run this command in Terminal to upgrade the app safely:\n%@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请退出 CmdRack 后在终端运行以下命令以安全升级应用：\n%@"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "請結束 CmdRack 後在終端機執行以下指令以安全升級應用程式：\n%@"
+          }
+        }
+      }
+    },
+    "overview.vulns.osv_offline_degraded": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "OSV network check unavailable — showing local Homebrew advisory matches."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "OSV 在线检查不可用 — 当前仅显示本地 Homebrew 安全通告匹配结果。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "OSV 線上檢查不可用 — 目前僅顯示本機 Homebrew 安全性公告比對結果。"
+          }
+        }
+      }
+    },
+    "overview.vulns.osv_affected_summary": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld affected advisory(ies) detected by dual-layer OSV scan."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "双层 OSV 扫描检测到 %lld 条受影响的安全通告。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "雙層 OSV 掃描偵測到 %lld 筆受影響的安全性公告。"
+          }
+        }
+      }
+    },
+    "overview.vulns.osv_unverified_summary": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld unverified commit-range advisory(ies) reported by OSV scan."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "OSV 扫描报告 %lld 条未验证提交范围的安全通告。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "OSV 掃描回報 %lld 筆未驗證提交範圍的安全性公告。"
+          }
+        }
+      }
+    },
+    "overview.vulns.source_advisory": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Advisory"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "通告"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "公告"
+          }
+        }
+      }
+    },
+    "overview.vulns.status_unverified": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unverified Range"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未验证范围"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未驗證範圍"
           }
         }
       }

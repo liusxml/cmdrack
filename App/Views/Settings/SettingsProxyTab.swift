@@ -4,7 +4,7 @@ import SwiftUI
 
 /// Settings Tab 2: Unified Network Proxy editor backed directly by `ProxySyncService` SSOT.
 struct SettingsProxyTab: View {
-    @Environment(AppState.self) private var appState
+    @Environment(AppShellState.self) private var appState
 
     @State private var proxySnapshot: ProxySyncSnapshot?
     @State private var hasLoadedProxySnapshot = false

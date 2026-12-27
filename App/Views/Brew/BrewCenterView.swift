@@ -7,11 +7,12 @@ import SwiftUI
 /// package catalog, and a collapsible `.inspector(isPresented:)` mounted above `TerminalDrawerView`
 /// so the terminal keeps full detail width even on `920×620` windows.
 struct BrewCenterView: View {
-    @Environment(AppState.self) private var appState
+    @Environment(AppShellState.self) private var appState
     @Environment(\.openSettings) private var openSettings
 
     @Bindable var store: BrewStore
     @State private var isGuardrailEscapeExpanded = false
+    @State private var expiredRateLimitDate: Date?
     @FocusState private var isSearchFocused: Bool
 
     var body: some View {
@@ -27,7 +28,25 @@ struct BrewCenterView: View {
                 )
             }
 
-            if let errorMessage = store.recoverableErrorMessage {
+            if let resetDate = store.rateLimitResetDate {
+                if expiredRateLimitDate != resetDate && resetDate > Date() {
+                    TimelineView(.periodic(from: .now, by: 1.0)) { timeline in
+                        let remaining = max(0, Int(ceil(resetDate.timeIntervalSince(timeline.date))))
+                        rateLimitBanner(remaining: remaining)
+                    }
+                    .task(id: resetDate) {
+                        let delay = resetDate.timeIntervalSinceNow
+                        if delay > 0 {
+                            try? await Task.sleep(for: .seconds(delay))
+                        }
+                        if !Task.isCancelled {
+                            expiredRateLimitDate = resetDate
+                        }
+                    }
+                } else {
+                    rateLimitBanner(remaining: 0)
+                }
+            } else if let errorMessage = store.recoverableErrorMessage {
                 RackInlineBanner(
                     severity: .warning,
                     style: .topStrip,
@@ -145,6 +164,50 @@ struct BrewCenterView: View {
                 isAppWriteTaskActive: appState.hasActiveWriteTask
             )
         }
+        .sheet(isPresented: $store.isServicesSheetPresented) {
+            BrewServicesSheet(
+                appState: appState,
+                isAppWriteTaskActive: appState.hasActiveWriteTask,
+                onDismiss: { store.isServicesSheetPresented = false }
+            )
+        }
+        .sheet(isPresented: $store.isTapTrustSheetPresented) {
+            BrewTapTrustSheet(
+                appState: appState,
+                isAppWriteTaskActive: appState.hasActiveWriteTask,
+                onDismiss: { store.isTapTrustSheetPresented = false }
+            )
+        }
+        .sheet(isPresented: $store.isBundleSheetPresented) {
+            BrewBundleSheet(
+                appState: appState,
+                isAppWriteTaskActive: appState.hasActiveWriteTask,
+                onDismiss: { store.isBundleSheetPresented = false }
+            )
+        }
+    }
+
+    // MARK: - Rate Limit Banner Helper
+
+    private func rateLimitBanner(remaining: Int) -> some View {
+        RackInlineBanner(
+            severity: .warning,
+            style: .topStrip,
+            message: remaining > 0
+                ? String(
+                    localized: "brew.swr.rate_limited",
+                    defaultValue: "Rate limited — showing cached results. Retry available shortly.",
+                    table: "BrewOps"
+                ) + " (\(remaining)s)"
+                : String(
+                    localized: "brew.swr.ready_to_retry",
+                    defaultValue: "Cached results active — ready to retry catalog sync.",
+                    table: "BrewOps"
+                ),
+            actionTitle: String(localized: "brew.action.retry", defaultValue: "Retry", table: "CoreViews"),
+            isActionDisabled: remaining > 0 || store.isSyncingCatalog,
+            onAction: { Task { await store.syncCatalog(force: true) } }
+        )
     }
 
     // MARK: - Results List / Empty / Loading States
@@ -165,24 +228,17 @@ struct BrewCenterView: View {
             emptyResultsState
         } else {
             List(selection: $store.selectedResultID) {
-                ForEach(store.results) { item in
-                    let detailHomepage = store.selectedResultID == item.id ? store.selectedDetail?.homepage : nil
-                    let homepageURL =
-                        RackURLValidator.validatedHTTPURL(from: detailHomepage ?? "")
-                        ?? RackURLValidator.brewCatalogPageURL(for: item.record)
+                ForEach(store.rowSnapshots) { snapshot in
                     BrewPackageRow(
-                        item: item,
-                        sanitizedDescription: store.sanitizedDescription(for: item),
-                        resolvedHomepageURL: homepageURL,
-                        isSelected: store.selectedResultID == item.id,
+                        snapshot: snapshot,
                         isBusy: isBusy,
                         isPinning: store.isPinningPackage,
                         onPlanMutation: { action in
                             Task {
                                 await store.preparePlan(
                                     action: action,
-                                    kind: item.record.kind,
-                                    target: item.record.token,
+                                    kind: snapshot.kind,
+                                    target: snapshot.token,
                                     bypassRuntimeGuardrail: false
                                 )
                             }
@@ -190,17 +246,29 @@ struct BrewCenterView: View {
                         onTogglePin: {
                             Task {
                                 await store.togglePin(
-                                    kind: item.record.kind,
-                                    target: item.record.token,
-                                    currentlyPinned: item.pinned
+                                    kind: snapshot.kind,
+                                    target: snapshot.token,
+                                    currentlyPinned: snapshot.pinned
                                 )
                             }
                         },
-                        onCopyPrimaryCLI: { store.copyPrimaryCLICommand(for: item) },
-                        onCopyUninstallCLI: { store.copyCLICommand(for: item, action: .uninstall) },
-                        onCopyPackageName: { store.copyPackageName(item) }
+                        onCopyPrimaryCLI: {
+                            if let item = store.resultsByID[snapshot.id] {
+                                store.copyPrimaryCLICommand(for: item)
+                            }
+                        },
+                        onCopyUninstallCLI: {
+                            if let item = store.resultsByID[snapshot.id] {
+                                store.copyCLICommand(for: item, action: .uninstall)
+                            }
+                        },
+                        onCopyPackageName: {
+                            if let item = store.resultsByID[snapshot.id] {
+                                store.copyPackageName(item)
+                            }
+                        }
                     )
-                    .tag(item.id)
+                    .tag(snapshot.id)
                 }
             }
             .listStyle(.inset)
@@ -302,7 +370,7 @@ struct BrewCenterView: View {
 }
 
 #Preview("Apps · brew — Light (1160×760)") {
-    let previewState = AppState.preview()
+    let previewState = AppShellState.preview()
     previewState.selectedSection = .brew
     return MainShellView()
         .environment(previewState)
@@ -311,7 +379,7 @@ struct BrewCenterView: View {
 }
 
 #Preview("Apps · brew — Dark (1160×760)") {
-    let previewState = AppState.preview()
+    let previewState = AppShellState.preview()
     previewState.selectedSection = .brew
     return MainShellView()
         .environment(previewState)
@@ -320,7 +388,7 @@ struct BrewCenterView: View {
 }
 
 #Preview("Apps · brew — Narrow (920×620)") {
-    let previewState = AppState.preview()
+    let previewState = AppShellState.preview()
     previewState.selectedSection = .brew
     return MainShellView()
         .environment(previewState)

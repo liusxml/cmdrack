@@ -4,7 +4,7 @@ import SwiftTerm
 import SwiftUI
 
 struct TerminalDrawerView: View {
-    @Environment(AppState.self) private var appState
+    @Environment(AppShellState.self) private var appState
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     let availableDetailHeight: CGFloat
@@ -19,19 +19,20 @@ struct TerminalDrawerView: View {
 
     private var effectiveMaxHeight: Double {
         guard availableDetailHeight > 0 else {
-            return AppState.maxTerminalDrawerHeight
+            return AppShellState.maxTerminalDrawerHeight
         }
         let proportionalCap = Double(availableDetailHeight) * 0.48
-        return max(AppState.minTerminalDrawerHeight, min(AppState.maxTerminalDrawerHeight, proportionalCap))
+        return max(AppShellState.minTerminalDrawerHeight, min(AppShellState.maxTerminalDrawerHeight, proportionalCap))
     }
 
     private var clampedDrawerHeight: CGFloat {
-        let bounded = min(max(appState.terminalDrawerHeight, AppState.minTerminalDrawerHeight), effectiveMaxHeight)
+        let bounded = min(max(appState.terminalDrawerHeight, AppShellState.minTerminalDrawerHeight), effectiveMaxHeight)
         return CGFloat(bounded)
     }
 
     var body: some View {
         let runner = appState.terminalRunner
+        let sessionManager = appState.terminalSessionManager
 
         VStack(spacing: 0) {
             if appState.isTerminalDrawerExpanded {
@@ -43,7 +44,7 @@ struct TerminalDrawerView: View {
                         let base = dragStartHeight ?? Double(clampedDrawerHeight)
                         let proposed = base - Double(deltaY)
                         appState.terminalDrawerHeight = min(
-                            max(proposed, AppState.minTerminalDrawerHeight),
+                            max(proposed, AppShellState.minTerminalDrawerHeight),
                             effectiveMaxHeight
                         )
                     },
@@ -51,7 +52,7 @@ struct TerminalDrawerView: View {
                         dragStartHeight = nil
                     },
                     onResetHeight: {
-                        let target = min(AppState.defaultTerminalDrawerHeight, effectiveMaxHeight)
+                        let target = min(AppShellState.defaultTerminalDrawerHeight, effectiveMaxHeight)
                         if reduceMotion {
                             appState.terminalDrawerHeight = target
                         } else {
@@ -95,11 +96,20 @@ struct TerminalDrawerView: View {
                 },
                 onClear: {
                     runner.clearDisplay()
-                }
+                },
+                onCloseActiveTab: sessionManager.isTaskTabActive
+                    ? nil
+                    : { sessionManager.closeTab(id: sessionManager.activeTabID) }
             )
 
             if appState.isTerminalDrawerExpanded {
                 VStack(spacing: 0) {
+                    TerminalDrawerTabBar(
+                        sessionManager: sessionManager,
+                        onSelectTab: { id in sessionManager.selectTab(id: id, focus: true) },
+                        onCloseTab: { id in sessionManager.closeTab(id: id) }
+                    )
+
                     if runner.isElevationPromptActive {
                         RackInlineBanner(
                             severity: .warning,
@@ -111,12 +121,16 @@ struct TerminalDrawerView: View {
                             ),
                             symbolName: "lock.fill",
                             actionTitle: String(localized: "drawer.elevation.focus", defaultValue: "Focus Terminal"),
-                            onAction: { runner.focusTerminal() }
+                            onAction: {
+                                sessionManager.selectTab(id: TerminalSessionManager.taskTabID, focus: true)
+                            }
                         )
                     }
 
                     // L2 opaque terminal surface: strictly NO Liquid Glass over terminal output.
-                    TerminalHostRepresentable(terminalView: runner.terminalView)
+                    // View-cached AppKit host keeps every TerminalView scrollback buffer alive.
+                    TerminalTabHostRepresentable(sessionManager: sessionManager)
+                        .id(appState.runtimeGeneration)
                         .frame(height: clampedDrawerHeight)
                         .background(RackSurface.codeFill)
                         .overlay(alignment: .top) {
@@ -157,6 +171,7 @@ private struct TerminalDrawerStatusBar: View {
     let onCopyCLI: () -> Void
     let onCancel: () -> Void
     let onClear: () -> Void
+    let onCloseActiveTab: (() -> Void)?
 
     var body: some View {
         HStack(spacing: RackSpacing.xs) {
@@ -233,6 +248,22 @@ private struct TerminalDrawerStatusBar: View {
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
+            }
+
+            if let onCloseActiveTab {
+                Button(action: onCloseActiveTab) {
+                    Label(
+                        String(
+                            localized: "vfox.terminal.tab.close",
+                            defaultValue: "Close Tab",
+                            table: "VfoxWorkbench"
+                        ),
+                        systemImage: "xmark.circle"
+                    )
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .accessibilityIdentifier("cmdrack.drawer.closeActiveTab")
             }
         }
         .padding(.horizontal, RackSpacing.sm)
@@ -365,44 +396,125 @@ private struct TerminalDrawerResizeHandle: View {
     }
 }
 
-// MARK: - SwiftTerm NSView Host
+// MARK: - Multi-Tab Bar (Expanded State Only; Collapsed Drawer Stays 37pt)
 
-private struct TerminalHostRepresentable: NSViewRepresentable {
-    let terminalView: TerminalView
+private struct TerminalDrawerTabBar: View {
+    let sessionManager: TerminalSessionManager
+    let onSelectTab: (UUID) -> Void
+    let onCloseTab: (UUID) -> Void
 
-    func makeNSView(context: Context) -> NSView {
-        let container = NSView(frame: .zero)
-        attachTerminal(into: container)
-        return container
+    private var stoppedLabel: String {
+        String(localized: "brewops.services.status.stopped", defaultValue: "Stopped", table: "BrewOps")
     }
 
-    func updateNSView(_ nsView: NSView, context: Context) {
-        if terminalView.superview !== nsView {
-            attachTerminal(into: nsView)
+    private var closeTabLabel: String {
+        String(localized: "vfox.terminal.tab.close", defaultValue: "Close Tab", table: "VfoxWorkbench")
+    }
+
+    private var taskRunnerTitle: String {
+        String(localized: "vfox.terminal.tab.task_runner", defaultValue: "Task Runner", table: "VfoxWorkbench")
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Divider()
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: RackSpacing.xs) {
+                    ForEach(sessionManager.tabs) { tab in
+                        let isActive = sessionManager.activeTabID == tab.id
+                        let tabTitle = tab.isPinnedTaskSlot ? taskRunnerTitle : tab.title
+                        HStack(spacing: RackSpacing.xs) {
+                            Button {
+                                onSelectTab(tab.id)
+                            } label: {
+                                HStack(spacing: RackSpacing.xxs) {
+                                    Image(systemName: tabSymbol(for: tab))
+                                        .font(.caption2)
+                                    Text(tabTitle)
+                                        .font(.caption.weight(isActive ? .semibold : .regular))
+                                        .lineLimit(1)
+                                    if tab.isExited {
+                                        Text(stoppedLabel)
+                                            .font(.caption2.weight(.medium))
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                                .padding(.horizontal, RackSpacing.xs)
+                                .foregroundStyle(
+                                    isActive
+                                        ? Color.primary
+                                        : (tab.isExited ? Color.secondary.opacity(0.75) : Color.secondary)
+                                )
+                                .rackTouchHitTarget()
+                            }
+                            .buttonStyle(RackPlainPressButtonStyle())
+                            .accessibilityAddTraits(isActive ? .isSelected : [])
+                            .accessibilityValue(tab.isExited ? stoppedLabel : "")
+                            .accessibilityIdentifier(
+                                tab.isPinnedTaskSlot
+                                    ? "cmdrack.drawer.tab.task"
+                                    : "cmdrack.drawer.tab.\(tab.id.uuidString.lowercased())"
+                            )
+
+                            if !tab.isPinnedTaskSlot {
+                                Button {
+                                    onCloseTab(tab.id)
+                                } label: {
+                                    Image(systemName: "xmark")
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(.secondary)
+                                        .rackTouchHitTarget()
+                                }
+                                .buttonStyle(RackPlainPressButtonStyle())
+                                .accessibilityLabel("\(closeTabLabel): \(tabTitle)")
+                            }
+                        }
+                        .background(
+                            isActive ? Color.accentColor.opacity(0.16) : Color.secondary.opacity(0.08),
+                            in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        )
+                    }
+                }
+                .padding(.horizontal, RackSpacing.sm)
+                .padding(.vertical, 4)
+            }
+            .frame(minHeight: 44)
+            .background(Color(nsColor: .controlBackgroundColor))
         }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("cmdrack.drawer.tabBar")
     }
 
-    private func attachTerminal(into container: NSView) {
-        terminalView.removeFromSuperview()
-        terminalView.translatesAutoresizingMaskIntoConstraints = false
-        container.addSubview(terminalView)
-        NSLayoutConstraint.activate([
-            terminalView.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            terminalView.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            terminalView.topAnchor.constraint(equalTo: container.topAnchor),
-            terminalView.bottomAnchor.constraint(equalTo: container.bottomAnchor),
-        ])
+    private func tabSymbol(for tab: TerminalTabItem) -> String {
+        if tab.isPinnedTaskSlot { return "bolt.horizontal.circle" }
+        return tab.isExited ? "stop.circle" : "terminal"
+    }
+}
+
+// MARK: - View-Cached SwiftTerm AppKit Host
+
+private struct TerminalTabHostRepresentable: NSViewRepresentable {
+    let sessionManager: TerminalSessionManager
+
+    func makeNSView(context: Context) -> TerminalTabHostNSView {
+        let host = TerminalTabHostNSView(frame: .zero)
+        sessionManager.attachHostView(host)
+        return host
+    }
+
+    func updateNSView(_ nsView: TerminalTabHostNSView, context: Context) {
+        sessionManager.attachHostView(nsView)
     }
 }
 
 #Preview("Terminal Drawer — Collapsed") {
     TerminalDrawerView(availableDetailHeight: 700)
-        .environment(AppState.preview())
+        .environment(AppShellState.preview())
         .frame(width: 780)
 }
 
 #Preview("Terminal Drawer — Expanded") {
-    let state = AppState.preview()
+    let state = AppShellState.preview()
     state.isTerminalDrawerExpanded = true
     return TerminalDrawerView(availableDetailHeight: 700)
         .environment(state)

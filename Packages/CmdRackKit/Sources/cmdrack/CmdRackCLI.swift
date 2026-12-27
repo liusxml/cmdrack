@@ -11,6 +11,7 @@ struct CmdRackCLI: AsyncParsableCommand {
         subcommands: [
             StatusCommand.self,
             SearchCommand.self,
+            InventoryCommand.self,
             PlanCommand.self,
             SkillCommand.self,
             MCPServerCommand.self,

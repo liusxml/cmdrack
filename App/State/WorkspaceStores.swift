@@ -10,7 +10,7 @@ enum TerminalFocusSection: String, Sendable, Equatable {
     case presets
 }
 
-/// Typed cross-module navigation intent routed through `AppState.navigate(to:)`.
+/// Typed cross-module navigation intent routed through `AppShellState.navigate(to:)`.
 ///
 /// Replaces ad-hoc `selectedSection = ...` assignments and static global handoffs
 /// (such as the legacy `VfoxStore.pendingPluginSelection`) so filter/search/selection
@@ -59,7 +59,7 @@ struct SidebarBadgesSnapshot: Sendable, Equatable {
 @Observable
 @MainActor
 final class WorkspaceStores {
-    @ObservationIgnored private weak var appState: AppState?
+    @ObservationIgnored private weak var appState: AppShellState?
     @ObservationIgnored private var overviewStore: OverviewStore?
     @ObservationIgnored private var brewStore: BrewStore?
     @ObservationIgnored private var vfoxStore: VfoxStore?
@@ -69,7 +69,7 @@ final class WorkspaceStores {
 
     init() {}
 
-    func attach(to appState: AppState) {
+    func attach(to appState: AppShellState) {
         self.appState = appState
     }
 
@@ -133,41 +133,6 @@ final class WorkspaceStores {
         return created
     }
 
-    // MARK: - KeyPath-Compatible Active Search Projection
-
-    /// KeyPath-compatible search projection for the currently active searchable section.
-    ///
-    /// Enables `@Bindable` `$workspaceStores.activeSearchQuery` without allocating
-    /// closure-based `Binding(get:set:)` wrappers.
-    var activeSearchQuery: String {
-        get {
-            guard let section = appState?.selectedSection else { return "" }
-            switch section {
-            case .brew:
-                return brew.searchQuery
-            case .vfox:
-                return vfox.pluginSearchQuery
-            case .quickLaunch:
-                return quickLaunch.searchQuery
-            case .overview, .terminal, .aiMCP:
-                return ""
-            }
-        }
-        set {
-            guard let section = appState?.selectedSection else { return }
-            switch section {
-            case .brew:
-                brew.searchQuery = newValue
-            case .vfox:
-                vfox.pluginSearchQuery = newValue
-            case .quickLaunch:
-                quickLaunch.searchQuery = newValue
-            case .overview, .terminal, .aiMCP:
-                break
-            }
-        }
-    }
-
     /// Reports whether the overview store (if already instantiated) currently has active warnings.
     var loadedOverviewHasWarning: Bool {
         overviewStore?.hasAnyDiagnosticWarning ?? false
@@ -186,6 +151,12 @@ final class WorkspaceStores {
         if activeSection != .aiMCP { aiMCPStore?.markDirty() }
     }
 
+    /// Marks the instantiated `VfoxStore` dirty (even when active) so volume disconnects
+    /// trigger `reconcileLocalMatrixOnActivation()` without eagerly instantiating the store.
+    func markVfoxDirty() {
+        vfoxStore?.markDirty()
+    }
+
     /// Cancels all background event-bus listeners owned by instantiated stores.
     func stopAll() {
         overviewStore?.stop()
@@ -197,11 +168,11 @@ final class WorkspaceStores {
     }
 
     /// Resets cached state and rebinds every instantiated store to a freshly rebuilt
-    /// `AppState` service container (for example, after `Clean Managed Data`).
+    /// `AppShellState` service container (for example, after `Clean Managed Data`).
     ///
     /// Only the currently active section reloads immediately; inactive stores are cleared,
     /// rebound to the new `RackEventBus`, and marked dirty until next visited.
-    func resetAndRebind(to appState: AppState) async {
+    func resetAndRebind(to appState: AppShellState) async {
         self.appState = appState
         let activeSection = appState.selectedSection
 

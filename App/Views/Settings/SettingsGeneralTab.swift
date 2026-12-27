@@ -4,7 +4,7 @@ import SwiftUI
 
 /// Settings Tab 1: Interface Mode (`Recommended` vs `Advanced`) and Startup / Onboarding controls.
 struct SettingsGeneralTab: View {
-    @Environment(AppState.self) private var appState
+    @Environment(AppShellState.self) private var appState
 
     @State private var selectedViewMode: UIViewMode = .recommended
     @State private var launchAtLoginEnabled = false
