@@ -256,6 +256,9 @@ struct CoreContractsAndPathsTests {
         // XDG_CONFIG_HOME/homebrew -> HOMEBREW_XDG_CONFIG_HOME/homebrew -> ~/.homebrew
         // (HOMEBREW_USER_CONFIG_HOME is overwritten by bin/brew and ignored as input).
         #expect(paths.authoritativeBrewEnvURL.path == "/tmp/cmdrack-test-home/custom-xdg/homebrew/brew.env")
+        #expect(paths.authoritativeBrewUserConfigDirURL.path == "/tmp/cmdrack-test-home/custom-xdg/homebrew")
+        #expect(paths.brewTrustJSONURL.path == "/tmp/cmdrack-test-home/custom-xdg/homebrew/trust.json")
+        #expect(paths.brewServicesEnvDirURL.path == "/tmp/cmdrack-test-home/custom-xdg/homebrew/services")
 
         let xdgWithIgnoredUserCfg = AppPaths.isolated(
             root: root,
@@ -402,6 +405,23 @@ struct CoreContractsAndPathsTests {
         #expect(
             isolated.claudeDesktopConfigURL.path
                 == "/tmp/cmdrack-surface/Library/Application Support/Claude/claude_desktop_config.json"
+        )
+        #expect(
+            isolated.ptySessionsDirURL.path
+                == "/tmp/cmdrack-surface/Library/Application Support/CmdRack/pty-sessions"
+        )
+        #expect(isolated.varHomebrewDirURL.path == "/tmp/cmdrack-surface/iso-brew/var/homebrew")
+        #expect(isolated.varHomebrewPinnedDirURL.path == "/tmp/cmdrack-surface/iso-brew/var/homebrew/pinned")
+        #expect(
+            isolated.varHomebrewPinnedCasksDirURL.path
+                == "/tmp/cmdrack-surface/iso-brew/var/homebrew/pinned_casks"
+        )
+        #expect(isolated.authoritativeBrewUserConfigDirURL.path == "/tmp/cmdrack-surface/.homebrew")
+        #expect(isolated.brewTrustJSONURL.path == "/tmp/cmdrack-surface/.homebrew/trust.json")
+        #expect(isolated.brewServicesEnvDirURL.path == "/tmp/cmdrack-surface/.homebrew/services")
+        #expect(
+            isolated.brewInternalAPIDirURL.path
+                == "/tmp/cmdrack-surface/Library/Caches/Homebrew/api/internal"
         )
         #expect(AppPaths.expandTilde("~", homeDirectoryURL: root).path == "/tmp/cmdrack-surface")
         #expect(AppPaths.expandTilde("/var/tmp/x", homeDirectoryURL: root).path == "/var/tmp/x")

@@ -56,7 +56,7 @@ public enum BrewEnvPatcher: Sendable {
         charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"
     )
 
-    private static let fileLocks = BrewEnvPathLockTable()
+    private static let fileLocks = PathSyncLockTable()
 
     /// Serializes reads, surgical patches, backups, and rollback restores targeting the same canonical `brew.env` path
     /// across concurrent `BrewService` and `ProxySyncService` writers.
@@ -791,30 +791,6 @@ private final class ObservedVfoxProxyCache: Sendable {
     }
 }
 
-private actor AsyncFIFOSerializer {
-    private var isBusy = false
-    private var waiters: [CheckedContinuation<Void, Never>] = []
-
-    func acquire() async {
-        if !isBusy {
-            isBusy = true
-            return
-        }
-        await withCheckedContinuation { continuation in
-            waiters.append(continuation)
-        }
-    }
-
-    func release() {
-        if !waiters.isEmpty {
-            let next = waiters.removeFirst()
-            next.resume()
-        } else {
-            isBusy = false
-        }
-    }
-}
-
 // MARK: - ProxySyncService
 
 /// Unified cross-engine proxy synchronization service for Homebrew 7.x (`brew.env`),
@@ -845,7 +821,7 @@ public struct ProxySyncService: Sendable {
     private let systemProxyProvider: SystemProxyProvider
     private let nowProvider: @Sendable () -> Date
     private let vfoxProxyCache: ObservedVfoxProxyCache
-    private let applySerializer: AsyncFIFOSerializer
+    private let applySerializer: PathAsyncFIFOSerializer
 
     public init(
         paths: AppPaths,
@@ -862,7 +838,7 @@ public struct ProxySyncService: Sendable {
         self.systemProxyProvider = systemProxyProvider
         self.nowProvider = nowProvider
         self.vfoxProxyCache = ObservedVfoxProxyCache()
-        self.applySerializer = AsyncFIFOSerializer()
+        self.applySerializer = PathAsyncFIFOSerializer()
     }
 
     // MARK: - Native SSOT Reading & System Override Detection
@@ -1038,14 +1014,8 @@ public struct ProxySyncService: Sendable {
         _ config: ProxyConfig,
         syncVfox: Bool = true
     ) async throws(RackError) -> ProxyApplyResult {
-        await applySerializer.acquire()
-        do {
-            let result = try await applySerialized(config, syncVfox: syncVfox)
-            await applySerializer.release()
-            return result
-        } catch {
-            await applySerializer.release()
-            throw error
+        try await applySerializer.withLock { () async throws(RackError) in
+            try await self.applySerialized(config, syncVfox: syncVfox)
         }
     }
 
@@ -1673,34 +1643,5 @@ public struct ProxySyncService: Sendable {
             env["NO_PROXY"] = noProxy
         }
         return env
-    }
-}
-
-/// Process-wide per-canonical-path lock table serializing `brew.env` read/patch/backup/write/rollback
-/// critical sections across concurrent `BrewService` and `ProxySyncService` callers.
-private final class BrewEnvPathLockTable: Sendable {
-    private let locks = OSAllocatedUnfairLock<[String: NSLock]>(initialState: [:])
-
-    func withLock<T>(
-        for fileURL: URL,
-        body: () throws(RackError) -> T
-    ) throws(RackError) -> T {
-        let key = Self.canonicalPathKey(for: fileURL)
-        let pathLock = locks.withLock { table -> NSLock in
-            if let existing = table[key] {
-                return existing
-            }
-            let created = NSLock()
-            table[key] = created
-            return created
-        }
-        pathLock.lock()
-        defer { pathLock.unlock() }
-        return try body()
-    }
-
-    private static func canonicalPathKey(for fileURL: URL) -> String {
-        let canonicalParent = fileURL.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL
-        return canonicalParent.appendingPathComponent(fileURL.lastPathComponent, isDirectory: false).path
     }
 }

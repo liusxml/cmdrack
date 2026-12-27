@@ -1,5 +1,4 @@
 public import Foundation
-import os
 
 // MARK: - BrewService Models
 
@@ -825,6 +824,8 @@ public struct BrewService: Sendable {
 
     // MARK: - Serial Streaming Catalog Sync
 
+    private static let catalogSyncSerializers = PathAsyncFIFOSerializerTable()
+
     /// Serially downloads and streams `cask.json` followed by `formula.json` into `CatalogStore`
     /// using an incremental top-level JSON array byte framer (`65_536`-byte reads, `200`-record batches),
     /// domain-bound `ETag`/`If-None-Match` (`304 Not Modified`), and `StateStore.brewCatalogCooldownSeconds()`.
@@ -836,7 +837,7 @@ public struct BrewService: Sendable {
         batchSize: Int = BrewService.defaultBatchSize,
         chunkSize: Int = BrewService.streamReadChunkSize
     ) async throws(RackError) -> BrewCatalogSyncReport {
-        let serializer = BrewCatalogSyncSerializerRegistry.shared.serializer(for: paths.catalogDBURL)
+        let serializer = Self.catalogSyncSerializers.serializer(for: paths.catalogDBURL)
         return try await serializer.withLock { () async throws(RackError) in
             let totalClock = ContinuousClock()
             let totalStart = totalClock.now
@@ -3172,64 +3173,5 @@ private struct BrewDoctorWireDTO: Decodable, Sendable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         self.tier = try container.decodeIfPresent(BrewDoctorTier.self, forKey: .tier) ?? 1
         self.findings = try container.decodeIfPresent([BrewDoctorFinding].self, forKey: .findings) ?? []
-    }
-}
-
-// MARK: - Shared FIFO Async Serializer
-
-internal actor CatalogSyncFIFOSerializer {
-    private var isLocked = false
-    private var waiters: [CheckedContinuation<Void, Never>] = []
-
-    nonisolated func withLock<T: Sendable>(
-        _ operation: @Sendable () async throws(RackError) -> T
-    ) async throws(RackError) -> T {
-        await acquire()
-        do throws(RackError) {
-            let value = try await operation()
-            await release()
-            return value
-        } catch {
-            await release()
-            throw error
-        }
-    }
-
-    private func acquire() async {
-        if !isLocked {
-            isLocked = true
-            return
-        }
-        await withCheckedContinuation { continuation in
-            waiters.append(continuation)
-        }
-    }
-
-    private func release() {
-        if waiters.isEmpty {
-            isLocked = false
-        } else {
-            let next = waiters.removeFirst()
-            next.resume()
-        }
-    }
-}
-
-private final class BrewCatalogSyncSerializerRegistry: Sendable {
-    static let shared = BrewCatalogSyncSerializerRegistry()
-
-    private let table = OSAllocatedUnfairLock<[String: CatalogSyncFIFOSerializer]>(initialState: [:])
-
-    func serializer(for catalogDBURL: URL) -> CatalogSyncFIFOSerializer {
-        let parent = catalogDBURL.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL
-        let key = parent.appendingPathComponent(catalogDBURL.lastPathComponent, isDirectory: false).path
-        return table.withLock { map in
-            if let existing = map[key] {
-                return existing
-            }
-            let created = CatalogSyncFIFOSerializer()
-            map[key] = created
-            return created
-        }
     }
 }

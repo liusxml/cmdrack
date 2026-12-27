@@ -1,5 +1,4 @@
 public import Foundation
-import Synchronization
 
 // MARK: - AI Client Integration Models
 
@@ -211,7 +210,7 @@ public struct AIClientConfigAdapter: Sendable {
     public static let mcpServerKey = "cmdrack"
     public static let mcpServerArguments = ["mcp-server"]
 
-    private static let pathLocks = ConfigPathLockTable()
+    private static let pathLocks = PathSyncLockTable()
 
     public let paths: AppPaths
 
@@ -1455,46 +1454,5 @@ public struct AIClientConfigAdapter: Sendable {
             return isPermissionDeniedError(underlying)
         }
         return false
-    }
-}
-
-/// Process-wide per-canonical-path synchronous lock table protecting config files and CLI symlinks
-/// against concurrent in-process read-modify-write races.
-private final class ConfigPathLockTable: Sendable {
-    private final class EntryLock: Sendable {
-        let mutex = Mutex<Void>(())
-    }
-
-    private let locks = Mutex<[String: EntryLock]>([:])
-
-    func withLock<T>(for url: URL, body: () -> T) -> T {
-        let entry = lockEntry(for: url)
-        return entry.mutex.withLock { _ in
-            body()
-        }
-    }
-
-    func withLock<T>(for url: URL, body: () throws(RackError) -> T) throws(RackError) -> T {
-        let entry = lockEntry(for: url)
-        return try entry.mutex.withLock { _ throws(RackError) in
-            try body()
-        }
-    }
-
-    private func lockEntry(for url: URL) -> EntryLock {
-        let key = canonicalKey(for: url)
-        return locks.withLock { table -> EntryLock in
-            if let existing = table[key] {
-                return existing
-            }
-            let created = EntryLock()
-            table[key] = created
-            return created
-        }
-    }
-
-    private func canonicalKey(for url: URL) -> String {
-        let parent = url.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL
-        return parent.appendingPathComponent(url.lastPathComponent).path
     }
 }

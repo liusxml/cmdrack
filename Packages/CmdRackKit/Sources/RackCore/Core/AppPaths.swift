@@ -113,6 +113,10 @@ public struct AppPaths: Sendable, Equatable {
         cachesDirURL.appendingPathComponent("downloads", isDirectory: true)
     }
 
+    public var ptySessionsDirURL: URL {
+        appSupportDirURL.appendingPathComponent("pty-sessions", isDirectory: true)
+    }
+
     public var logsDirURL: URL {
         homeDirectoryURL
             .appendingPathComponent("Library", isDirectory: true)
@@ -152,30 +156,51 @@ public struct AppPaths: Sendable, Equatable {
         homebrewPrefixURL.appendingPathComponent("Caskroom", isDirectory: true)
     }
 
-    public var homebrewLocksDirURL: URL {
-        homebrewPrefixURL
-            .appendingPathComponent("var", isDirectory: true)
-            .appendingPathComponent("homebrew", isDirectory: true)
-            .appendingPathComponent("locks", isDirectory: true)
+    public var varHomebrewDirURL: URL {
+        homebrewPrefixURL.appendingPathComponent("var/homebrew", isDirectory: true)
     }
 
-    /// Resolves the authoritative user-level `brew.env` path following Homebrew 7.x `bin/brew` precedence:
-    /// `$XDG_CONFIG_HOME/homebrew/brew.env` -> `$HOMEBREW_XDG_CONFIG_HOME/homebrew/brew.env` -> `~/.homebrew/brew.env`.
+    public var homebrewLocksDirURL: URL {
+        varHomebrewDirURL.appendingPathComponent("locks", isDirectory: true)
+    }
+
+    public var varHomebrewPinnedDirURL: URL {
+        varHomebrewDirURL.appendingPathComponent("pinned", isDirectory: true)
+    }
+
+    public var varHomebrewPinnedCasksDirURL: URL {
+        varHomebrewDirURL.appendingPathComponent("pinned_casks", isDirectory: true)
+    }
+
+    /// Resolves the authoritative user-level Homebrew config directory following Homebrew 7.x `bin/brew`:
+    /// `$XDG_CONFIG_HOME/homebrew` -> `$HOMEBREW_XDG_CONFIG_HOME/homebrew` -> `~/.homebrew`.
+    public var authoritativeBrewUserConfigDirURL: URL {
+        if let xdg = Self.nonEmptyEnv("XDG_CONFIG_HOME", in: environment) {
+            return Self.expandTilde(xdg, homeDirectoryURL: homeDirectoryURL)
+                .appendingPathComponent("homebrew", isDirectory: true)
+        }
+        if let hbXdg = Self.nonEmptyEnv("HOMEBREW_XDG_CONFIG_HOME", in: environment) {
+            return Self.expandTilde(hbXdg, homeDirectoryURL: homeDirectoryURL)
+                .appendingPathComponent("homebrew", isDirectory: true)
+        }
+        return homeDirectoryURL.appendingPathComponent(".homebrew", isDirectory: true)
+    }
+
+    /// Resolves the authoritative user-level `brew.env` inside `authoritativeBrewUserConfigDirURL`.
     public var authoritativeBrewEnvURL: URL {
-        if let xdgConfigHome = Self.nonEmptyEnv("XDG_CONFIG_HOME", in: environment) {
-            return Self.expandTilde(xdgConfigHome, homeDirectoryURL: homeDirectoryURL)
-                .appendingPathComponent("homebrew", isDirectory: true)
-                .appendingPathComponent("brew.env", isDirectory: false)
-        }
-        if let homebrewXdgConfigHome = Self.nonEmptyEnv("HOMEBREW_XDG_CONFIG_HOME", in: environment) {
-            return Self.expandTilde(homebrewXdgConfigHome, homeDirectoryURL: homeDirectoryURL)
-                .appendingPathComponent("homebrew", isDirectory: true)
-                .appendingPathComponent("brew.env", isDirectory: false)
-        }
-        return
-            homeDirectoryURL
-            .appendingPathComponent(".homebrew", isDirectory: true)
-            .appendingPathComponent("brew.env", isDirectory: false)
+        authoritativeBrewUserConfigDirURL.appendingPathComponent("brew.env", isDirectory: false)
+    }
+
+    public var brewTrustJSONURL: URL {
+        authoritativeBrewUserConfigDirURL.appendingPathComponent("trust.json", isDirectory: false)
+    }
+
+    public var brewServicesEnvDirURL: URL {
+        authoritativeBrewUserConfigDirURL.appendingPathComponent("services", isDirectory: true)
+    }
+
+    public var brewInternalAPIDirURL: URL {
+        homeDirectoryURL.appendingPathComponent("Library/Caches/Homebrew/api/internal", isDirectory: true)
     }
 
     /// System-level `brew.env` locations checked read-only for override diagnostics.

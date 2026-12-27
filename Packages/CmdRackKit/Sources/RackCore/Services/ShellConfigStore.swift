@@ -1,5 +1,4 @@
 public import Foundation
-import Synchronization
 
 // MARK: - Preset Package Installation Dependency Inversion
 
@@ -395,7 +394,7 @@ public struct ShellConfigStore: Sendable {
     public let eventBus: RackEventBus?
     public let stateStore: StateStore?
 
-    private static let pathSerializers = ShellPathAsyncSerializerTable()
+    private static let pathSerializers = PathAsyncFIFOSerializerTable()
 
     public init(
         paths: AppPaths = .live(),
@@ -2004,71 +2003,6 @@ public struct ShellConfigStore: Sendable {
         }
         parts.append(hasManagedFence ? "CmdRack managed fence is active." : "CmdRack managed fence is not installed.")
         return parts.joined(separator: " ")
-    }
-}
-
-// MARK: - Per-Path Async FIFO Serializer
-
-private actor ShellAsyncFIFOLock {
-    private var isLocked = false
-    private var waiters: [CheckedContinuation<Void, Never>] = []
-
-    nonisolated func withLock<T: Sendable>(
-        _ operation: @Sendable () async throws(RackError) -> T
-    ) async throws(RackError) -> T {
-        await acquire()
-        do throws(RackError) {
-            let value = try await operation()
-            await release()
-            return value
-        } catch {
-            await release()
-            throw error
-        }
-    }
-
-    private func acquire() async {
-        if !isLocked {
-            isLocked = true
-            return
-        }
-        await withCheckedContinuation { continuation in
-            waiters.append(continuation)
-        }
-    }
-
-    private func release() {
-        if waiters.isEmpty {
-            isLocked = false
-        } else {
-            let next = waiters.removeFirst()
-            next.resume()
-        }
-    }
-}
-
-private final class ShellPathAsyncSerializerTable: Sendable {
-    private let locks = Mutex<[String: ShellAsyncFIFOLock]>([:])
-
-    func withLock<T: Sendable>(
-        for url: URL,
-        operation: @Sendable () async throws(RackError) -> T
-    ) async throws(RackError) -> T {
-        let key = canonicalKey(for: url)
-        let lock = locks.withLock { table -> ShellAsyncFIFOLock in
-            if let existing = table[key] {
-                return existing
-            }
-            let created = ShellAsyncFIFOLock()
-            table[key] = created
-            return created
-        }
-        return try await lock.withLock(operation)
-    }
-
-    private func canonicalKey(for url: URL) -> String {
-        let parent = url.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL
-        return parent.appendingPathComponent(url.lastPathComponent).path
     }
 }
 

@@ -1,5 +1,4 @@
 public import Foundation
-import os
 
 // MARK: - VfoxService Models
 
@@ -399,33 +398,8 @@ private enum VfoxCustomSourceLookup: Sendable, Equatable {
     case unknown
 }
 
-/// Process-wide per-canonical-path lock table synchronizing small CmdRack metadata files
-/// (`vfox_custom_plugins.json`, `vfox_pending_global.json`) across distinct `VfoxService` instances.
-private final class VfoxPathLockTable: Sendable {
-    static let shared = VfoxPathLockTable()
-
-    private let locks = OSAllocatedUnfairLock<[String: NSLock]>(initialState: [:])
-
-    func withLock<T>(
-        for fileURL: URL,
-        body: () throws(RackError) -> T
-    ) throws(RackError) -> T {
-        let parent = fileURL.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL
-        let key = parent.appendingPathComponent(fileURL.lastPathComponent, isDirectory: false).path
-        let pathLock = locks.withLock { table -> NSLock in
-            if let existing = table[key] {
-                return existing
-            }
-            let created = NSLock()
-            table[key] = created
-            return created
-        }
-        pathLock.lock()
-        defer { pathLock.unlock() }
-        return try body()
-    }
-}
-
+/// Helper registries synchronizing small CmdRack metadata files (`vfox_custom_plugins.json`,
+/// `vfox_pending_global.json`) across distinct `VfoxService` instances via `PathSyncLockTable.shared`.
 private struct VfoxCustomSourceRegistry: Sendable {
     let storageURL: URL
 
@@ -433,7 +407,7 @@ private struct VfoxCustomSourceRegistry: Sendable {
         let normalized = plugin.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !normalized.isEmpty else { return }
 
-        try VfoxPathLockTable.shared.withLock(for: storageURL) { () throws(RackError) in
+        try PathSyncLockTable.shared.withLock(for: storageURL) { () throws(RackError) in
             var current = try loadStrictUnlocked()
             current.insert(normalized)
             try persistUnlocked(current)
@@ -443,7 +417,7 @@ private struct VfoxCustomSourceRegistry: Sendable {
     func clearCustomSource(plugin: String) {
         let normalized = plugin.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !normalized.isEmpty else { return }
-        try? VfoxPathLockTable.shared.withLock(for: storageURL) { () throws(RackError) in
+        try? PathSyncLockTable.shared.withLock(for: storageURL) { () throws(RackError) in
             var current = try loadStrictUnlocked()
             guard current.remove(normalized) != nil else { return }
             try persistUnlocked(current)
@@ -454,7 +428,7 @@ private struct VfoxCustomSourceRegistry: Sendable {
         let normalized = plugin.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !normalized.isEmpty else { return .known(false) }
         do throws(RackError) {
-            let current = try VfoxPathLockTable.shared.withLock(for: storageURL) { () throws(RackError) in
+            let current = try PathSyncLockTable.shared.withLock(for: storageURL) { () throws(RackError) in
                 try loadStrictUnlocked()
             }
             return .known(current.contains(normalized))
@@ -464,7 +438,7 @@ private struct VfoxCustomSourceRegistry: Sendable {
     }
 
     func allCustomPlugins() -> Set<String> {
-        (try? VfoxPathLockTable.shared.withLock(for: storageURL) { () throws(RackError) in
+        (try? PathSyncLockTable.shared.withLock(for: storageURL) { () throws(RackError) in
             try loadStrictUnlocked()
         }) ?? []
     }
@@ -525,7 +499,7 @@ private struct VfoxPendingGlobalRegistry: Sendable {
     func pendingVersion(for plugin: String) -> String? {
         let key = plugin.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !key.isEmpty else { return nil }
-        return try? VfoxPathLockTable.shared.withLock(for: storageURL) { () throws(RackError) in
+        return try? PathSyncLockTable.shared.withLock(for: storageURL) { () throws(RackError) in
             try loadUnlocked()[key]
         }
     }
@@ -533,7 +507,7 @@ private struct VfoxPendingGlobalRegistry: Sendable {
     func setPending(plugin: String, version: String) {
         let key = plugin.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !key.isEmpty else { return }
-        try? VfoxPathLockTable.shared.withLock(for: storageURL) { () throws(RackError) in
+        try? PathSyncLockTable.shared.withLock(for: storageURL) { () throws(RackError) in
             var map = try loadUnlocked()
             map[key] = version
             try persistUnlocked(map)
@@ -543,7 +517,7 @@ private struct VfoxPendingGlobalRegistry: Sendable {
     func clearPending(plugin: String) {
         let key = plugin.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !key.isEmpty else { return }
-        try? VfoxPathLockTable.shared.withLock(for: storageURL) { () throws(RackError) in
+        try? PathSyncLockTable.shared.withLock(for: storageURL) { () throws(RackError) in
             var map = try loadUnlocked()
             guard map.removeValue(forKey: key) != nil else { return }
             try persistUnlocked(map)
@@ -583,25 +557,6 @@ private struct VfoxPendingGlobalRegistry: Sendable {
     }
 }
 
-private final class VfoxCatalogSyncSerializerRegistry: Sendable {
-    static let shared = VfoxCatalogSyncSerializerRegistry()
-
-    private let table = OSAllocatedUnfairLock<[String: CatalogSyncFIFOSerializer]>(initialState: [:])
-
-    func serializer(for catalogDBURL: URL) -> CatalogSyncFIFOSerializer {
-        let parent = catalogDBURL.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL
-        let key = parent.appendingPathComponent(catalogDBURL.lastPathComponent, isDirectory: false).path
-        return table.withLock { map in
-            if let existing = map[key] {
-                return existing
-            }
-            let created = CatalogSyncFIFOSerializer()
-            map[key] = created
-            return created
-        }
-    }
-}
-
 // MARK: - VfoxService
 
 /// Headless `vfox` 1.1.x domain service providing zero-YAML `vfox config` read/write,
@@ -614,6 +569,7 @@ public struct VfoxService: Sendable {
     public static let standardCommandTimeout: Duration = .seconds(30)
     public static let installCommandTimeout: Duration = .seconds(300)
     public static let defaultVersionsCacheTTLSeconds = VfoxVersionsCacheRecord.defaultTTLSeconds
+    private static let catalogSyncSerializers = PathAsyncFIFOSerializerTable()
 
     private static let forbiddenProxyConfigKeys: Set<String> = [
         "proxy.url",
@@ -746,7 +702,7 @@ public struct VfoxService: Sendable {
         registryAddressOverride: String? = nil,
         proxyConfig: ProxyConfig? = nil
     ) async throws(RackError) -> VfoxPluginCatalogSyncResult {
-        let serializer = VfoxCatalogSyncSerializerRegistry.shared.serializer(for: paths.catalogDBURL)
+        let serializer = Self.catalogSyncSerializers.serializer(for: paths.catalogDBURL)
         return try await serializer.withLock { () async throws(RackError) in
             try await self.syncPluginCatalogSerialized(
                 registryAddressOverride: registryAddressOverride,
