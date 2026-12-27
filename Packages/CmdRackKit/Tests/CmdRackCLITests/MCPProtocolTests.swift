@@ -61,6 +61,16 @@ private enum CLITestHarness {
         return root
     }
 
+    static func isThreadSanitizerActive() -> Bool {
+        let env = ProcessInfo.processInfo.environment
+        if env["DYLD_INSERT_LIBRARIES"]?.contains("tsan") == true || env["TSAN_OPTIONS"] != nil {
+            return true
+        }
+        // macOS RTLD_DEFAULT == (void *)-2; detects linked libclang_rt.tsan_osx_dynamic.dylib
+        // when SwiftPM runs `swift test --sanitize=thread` without DYLD_INSERT_LIBRARIES.
+        return unsafe (dlsym(UnsafeMutableRawPointer(bitPattern: -2), "__tsan_init") != nil)
+    }
+
     static func isolatedEnvironment(
         root: URL,
         extra: [String: String] = [:]
@@ -2627,7 +2637,7 @@ struct MCPProtocolTests {
 
         // Sanity bound over audited stdio JSON-RPC round-trip (includes mcp.jsonl AdvisoryFileLock + os_log + pipe I/O
         // under parallel subprocess contention; non-TSan P95 < 50 ms, TSan < 100 ms).
-        let isSanitized = ProcessInfo.processInfo.environment["DYLD_INSERT_LIBRARIES"]?.contains("tsan") == true
+        let isSanitized = CLITestHarness.isThreadSanitizerActive()
         let limitMS = isSanitized ? 100.0 : 50.0
         #expect(p95(inspectSamples) < limitMS)
         #expect(p95(searchSamples) < limitMS)
