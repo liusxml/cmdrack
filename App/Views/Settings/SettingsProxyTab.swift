@@ -45,7 +45,7 @@ struct SettingsProxyTab: View {
                                 warning.overridingKeys.isEmpty
                                 ? "HOMEBREW_SYSTEM_ENV_TAKES_PRIORITY=1"
                                 : warning.overridingKeys.joined(separator: ", ")
-                            Text("\(warning.filePath) (\(keys))")
+                            Text(verbatim: "\(warning.filePath) (\(keys))")
                                 .font(RackTypography.code)
                                 .foregroundStyle(.secondary)
                                 .textSelection(.enabled)
@@ -187,17 +187,17 @@ struct SettingsProxyTab: View {
 
                 if let sys = proxySnapshot?.systemProxy, sys.hasAnyProxy {
                     if let http = sys.http {
-                        Text("HTTP: \(http.urlString(scheme: "http"))")
+                        Text(verbatim: "HTTP: \(http.urlString(scheme: "http"))")
                             .font(RackTypography.code)
                             .textSelection(.enabled)
                     }
                     if let https = sys.https {
-                        Text("HTTPS: \(https.urlString(scheme: "http"))")
+                        Text(verbatim: "HTTPS: \(https.urlString(scheme: "http"))")
                             .font(RackTypography.code)
                             .textSelection(.enabled)
                     }
                     if let socks = sys.socks {
-                        Text("SOCKS: \(socks.urlString(scheme: "socks5"))")
+                        Text(verbatim: "SOCKS: \(socks.urlString(scheme: "socks5"))")
                             .font(RackTypography.code)
                             .textSelection(.enabled)
                     }
@@ -217,7 +217,7 @@ struct SettingsProxyTab: View {
             TextField(
                 String(localized: "settings.proxy.http_label", defaultValue: "HTTP Proxy"),
                 text: $manualHTTPProxy,
-                prompt: Text("http://127.0.0.1:7890")
+                prompt: Text(verbatim: "http://127.0.0.1:7890")
             )
             .disabled(isProxyBusy)
             .onChange(of: manualHTTPProxy) { _, _ in validateManualProxyFields() }
@@ -225,7 +225,7 @@ struct SettingsProxyTab: View {
             TextField(
                 String(localized: "settings.proxy.https_label", defaultValue: "HTTPS Proxy"),
                 text: $manualHTTPSProxy,
-                prompt: Text("http://127.0.0.1:7890")
+                prompt: Text(verbatim: "http://127.0.0.1:7890")
             )
             .disabled(isProxyBusy)
             .onChange(of: manualHTTPSProxy) { _, _ in validateManualProxyFields() }
@@ -233,7 +233,7 @@ struct SettingsProxyTab: View {
             TextField(
                 String(localized: "settings.proxy.all_label", defaultValue: "All Proxy (optional)"),
                 text: $manualAllProxy,
-                prompt: Text("http://127.0.0.1:7890")
+                prompt: Text(verbatim: "http://127.0.0.1:7890")
             )
             .disabled(isProxyBusy)
             .onChange(of: manualAllProxy) { _, _ in validateManualProxyFields() }
@@ -241,7 +241,7 @@ struct SettingsProxyTab: View {
             TextField(
                 String(localized: "settings.proxy.no_proxy_label", defaultValue: "No Proxy"),
                 text: $manualNoProxy,
-                prompt: Text("localhost,127.0.0.1")
+                prompt: Text(verbatim: "localhost,127.0.0.1")
             )
             .disabled(isProxyBusy)
 

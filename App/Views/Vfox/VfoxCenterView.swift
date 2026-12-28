@@ -352,7 +352,7 @@ struct VfoxCenterView: View {
                 .disabled(store.isAddingPlugin || appState.hasActiveWriteTask)
                 .accessibilityIdentifier("cmdrack.vfox.addPlugin")
 
-                Text("vfox add \(pluginRow.name)")
+                Text(verbatim: "vfox add \(pluginRow.name)")
                     .font(RackTypography.code)
                     .foregroundStyle(.secondary)
                     .textSelection(.enabled)

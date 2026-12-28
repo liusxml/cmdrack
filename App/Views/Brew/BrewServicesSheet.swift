@@ -119,7 +119,7 @@ struct BrewServicesSheet: View {
                                 .font(.caption2.weight(.medium))
                                 .foregroundStyle(.secondary)
                             if service.hasCustomEnv {
-                                Text(".env")
+                                Text(verbatim: ".env")
                                     .font(.caption2.weight(.semibold))
                                     .foregroundStyle(.secondary)
                                     .padding(.horizontal, 4)

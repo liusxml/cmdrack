@@ -216,7 +216,7 @@ private struct OnboardingSheetContent: View {
                                     defaultValue: "Direct Connection Unreachable")
                         )
                         .font(RackTypography.rowTitle)
-                        Text("\(net.probeURL.absoluteString) · \(net.latencyMS) ms")
+                        Text(verbatim: "\(net.probeURL.absoluteString) · \(net.latencyMS) ms")
                             .font(RackTypography.code)
                             .foregroundStyle(.secondary)
                             .textSelection(.enabled)

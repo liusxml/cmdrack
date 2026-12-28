@@ -120,9 +120,9 @@ struct VfoxConfigSettingsSheet: View {
                         ),
                         selection: $store.configLegacyVersionFileStrategy
                     ) {
-                        Text("specified").tag("specified")
-                        Text("latest_installed").tag("latest_installed")
-                        Text("latest_available").tag("latest_available")
+                        Text(verbatim: "specified").tag("specified")
+                        Text(verbatim: "latest_installed").tag("latest_installed")
+                        Text(verbatim: "latest_available").tag("latest_available")
                     }
                 }
                 .disabled(!isEditable)
@@ -143,9 +143,9 @@ struct VfoxConfigSettingsSheet: View {
                             ),
                             selection: $store.configPathMode
                         ) {
-                            Text("baseline").tag("baseline")
-                            Text("legacy").tag("legacy")
-                            Text("aggressive").tag("aggressive")
+                            Text(verbatim: "baseline").tag("baseline")
+                            Text(verbatim: "legacy").tag("legacy")
+                            Text(verbatim: "aggressive").tag("aggressive")
                         }
 
                         TextField(

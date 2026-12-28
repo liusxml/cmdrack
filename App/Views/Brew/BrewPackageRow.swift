@@ -32,7 +32,7 @@ struct BrewPackageRow: View {
                         .foregroundStyle(.primary)
                         .lineLimit(1)
 
-                    Text(snapshot.kind == .cask ? "Cask" : "Formula")
+                    Text(verbatim: snapshot.kind == .cask ? "Cask" : "Formula")
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, 6)

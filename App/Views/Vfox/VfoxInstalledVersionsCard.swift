@@ -172,7 +172,7 @@ private struct VfoxInstalledVersionRow: View {
             .buttonStyle(.bordered)
             .controlSize(.regular)
             .disabled(isBusy)
-            .help("vfox use -g \(plugin)@\(version)")
+            .help(Text(verbatim: "vfox use -g \(plugin)@\(version)"))
             .accessibilityIdentifier("cmdrack.vfox.useGlobal.\(version)")
 
             if hasSelectedProject {
@@ -183,7 +183,7 @@ private struct VfoxInstalledVersionRow: View {
                 .buttonStyle(.bordered)
                 .controlSize(.regular)
                 .disabled(isBusy)
-                .help("vfox use -p \(plugin)@\(version)")
+                .help(Text(verbatim: "vfox use -p \(plugin)@\(version)"))
                 .accessibilityIdentifier("cmdrack.vfox.useProject.\(version)")
             }
 

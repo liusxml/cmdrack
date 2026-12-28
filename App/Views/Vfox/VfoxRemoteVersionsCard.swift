@@ -287,7 +287,7 @@ private struct VfoxRemoteVersionRow: View {
 
                     if let additions = item.addition, !additions.isEmpty {
                         let names = additions.prefix(2).map(\.name).joined(separator: ", ")
-                        Text("+\(names)")
+                        Text(verbatim: "+\(names)")
                             .font(.caption2.monospaced())
                             .foregroundStyle(.secondary)
                             .lineLimit(1)

@@ -22,10 +22,12 @@ struct BrewPackageInspector: View {
                         headerSection(result: result, detail: store.selectedDetail)
                         actionBar(result: result)
 
-                        Picker("", selection: $store.selectedInspectorTab) {
+                        Picker(selection: $store.selectedInspectorTab) {
                             ForEach(BrewInspectorTab.allCases) { tab in
                                 Text(tab.title).tag(tab).accessibilityIdentifier(tab.accessibilityID)
                             }
+                        } label: {
+                            EmptyView()
                         }
                         .pickerStyle(.segmented)
                         .labelsHidden()
@@ -108,7 +110,7 @@ struct BrewPackageInspector: View {
                 Spacer(minLength: RackSpacing.xxs)
             }
 
-            Text("\(result.record.fullName) · \(result.record.tap)")
+            Text(verbatim: "\(result.record.fullName) · \(result.record.tap)")
                 .font(RackTypography.code)
                 .foregroundStyle(.secondary)
                 .textSelection(.enabled)

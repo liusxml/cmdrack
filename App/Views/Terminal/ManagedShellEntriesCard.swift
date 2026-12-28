@@ -318,7 +318,7 @@ struct ManagedShellEntriesCard: View {
                 VStack(alignment: .leading, spacing: RackSpacing.xs) {
                     HStack(spacing: RackSpacing.xs) {
                         nameField
-                        Text("=")
+                        Text(verbatim: "=")
                             .font(.callout.monospaced())
                             .foregroundStyle(.secondary)
                         valueField
@@ -332,7 +332,7 @@ struct ManagedShellEntriesCard: View {
                 HStack(alignment: .center, spacing: RackSpacing.xs) {
                     nameField
                         .frame(minWidth: 150, idealWidth: 190, maxWidth: 230)
-                    Text("=")
+                    Text(verbatim: "=")
                         .font(.callout.monospaced())
                         .foregroundStyle(.secondary)
                     valueField
