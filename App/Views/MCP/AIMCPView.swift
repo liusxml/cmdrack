@@ -132,7 +132,7 @@ struct AIMCPView: View {
             VStack(spacing: RackSpacing.xs) {
                 ForEach(store.auditReport.brewMCPOverlaps, id: \.stableID) { finding in
                     HStack(spacing: RackSpacing.sm) {
-                        Text("\(finding.client.displayName) · \(finding.serverName)")
+                        Text(verbatim: "\(finding.client.displayName) · \(finding.serverName)")
                             .font(.caption.weight(.semibold))
                         Text(finding.configPath)
                             .font(RackTypography.code)

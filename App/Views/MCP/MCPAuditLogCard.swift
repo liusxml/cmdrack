@@ -239,7 +239,7 @@ private struct MCPAuditLogRow: View {
                         )
                     }
 
-                    Text("\(entry.durationMS) ms")
+                    Text(verbatim: "\(entry.durationMS) ms")
                         .font(.caption2.monospacedDigit())
                         .foregroundStyle(.secondary)
 

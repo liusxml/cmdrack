@@ -179,7 +179,7 @@ struct ZshStartupChainCard: View {
         HStack(spacing: RackSpacing.xs) {
             RackStatusBadge(item.label, tone: item.tone, systemImage: item.symbolName)
 
-            Text("\(item.reference.fileRole.filename):\(item.reference.lineNumber)")
+            Text(verbatim: "\(item.reference.fileRole.filename):\(item.reference.lineNumber)")
                 .font(.caption.monospaced().weight(.medium))
                 .foregroundStyle(.primary)
 
@@ -223,7 +223,7 @@ struct ZshStartupChainCard: View {
                     )
 
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("\(conflict.fileRole.filename):\(conflict.lineNumber)")
+                        Text(verbatim: "\(conflict.fileRole.filename):\(conflict.lineNumber)")
                             .font(.caption.monospaced().weight(.medium))
                         Text(conflict.lineSnippet)
                             .font(RackTypography.code)

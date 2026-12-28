@@ -73,7 +73,7 @@ struct MCPDesktopClientsCard: View {
     private var claudeDesktopTitle: some View {
         VStack(alignment: .leading, spacing: RackSpacing.xxs) {
             HStack(spacing: RackSpacing.xs) {
-                Text("Claude Desktop")
+                Text(verbatim: "Claude Desktop")
                     .font(RackTypography.cardTitle)
 
                 RackStatusBadge(

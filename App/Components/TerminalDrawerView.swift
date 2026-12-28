@@ -449,7 +449,7 @@ private struct TerminalDrawerTabBar: View {
                             }
                             .buttonStyle(RackPlainPressButtonStyle())
                             .accessibilityAddTraits(isActive ? .isSelected : [])
-                            .accessibilityValue(tab.isExited ? stoppedLabel : "")
+                            .accessibilityValue(Text(verbatim: tab.isExited ? stoppedLabel : ""))
                             .accessibilityIdentifier(
                                 tab.isPinnedTaskSlot
                                     ? "cmdrack.drawer.tab.task"
@@ -466,7 +466,7 @@ private struct TerminalDrawerTabBar: View {
                                         .rackTouchHitTarget()
                                 }
                                 .buttonStyle(RackPlainPressButtonStyle())
-                                .accessibilityLabel("\(closeTabLabel): \(tabTitle)")
+                                .accessibilityLabel(Text(verbatim: "\(closeTabLabel): \(tabTitle)"))
                             }
                         }
                         .background(

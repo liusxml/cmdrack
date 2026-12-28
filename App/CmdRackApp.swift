@@ -161,7 +161,7 @@ struct CmdRackApp: App {
     @State private var appState = AppShellState()
 
     var body: some Scene {
-        Window("CmdRack", id: "main") {
+        Window(Text(verbatim: "CmdRack"), id: "main") {
             MainShellView()
                 .environment(appState)
                 .onOpenURL { url in
@@ -232,7 +232,7 @@ struct CmdRackApp: App {
         }
 
         MenuBarExtra(
-            "CmdRack",
+            String("CmdRack"),
             systemImage: appState.hasActiveWriteTask ? "shippingbox.and.arrow.backward.fill" : "shippingbox.fill"
         ) {
             if let activeTask = appState.activeTask {

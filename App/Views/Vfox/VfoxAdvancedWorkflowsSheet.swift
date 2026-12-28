@@ -29,10 +29,12 @@ struct VfoxAdvancedWorkflowsSheet: View {
             )
         ) {
             VStack(alignment: .leading, spacing: RackSpacing.md) {
-                Picker("", selection: $sheetStore.activeTab) {
+                Picker(selection: $sheetStore.activeTab) {
                     ForEach(VfoxAdvancedWorkflowTab.allCases) { tab in
                         Text(tab.title).tag(tab)
                     }
+                } label: {
+                    EmptyView()
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
@@ -271,7 +273,7 @@ struct VfoxAdvancedWorkflowsSheet: View {
                 } else {
                     ForEach(map.keys.sorted(), id: \.self) { aliasKey in
                         HStack {
-                            Text("\(aliasKey) → \(map[aliasKey] ?? "")")
+                            Text(verbatim: "\(aliasKey) → \(map[aliasKey] ?? "")")
                                 .font(RackTypography.code)
                             Spacer()
                             Button(role: .destructive) {

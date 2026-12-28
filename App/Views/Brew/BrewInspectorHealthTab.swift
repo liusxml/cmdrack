@@ -95,7 +95,7 @@ struct BrewInspectorHealthTab: View {
                             )
                             .font(.caption)
                             .foregroundStyle(.secondary)
-                            Text("\(report.scannedBinaryCount)")
+                            Text(verbatim: "\(report.scannedBinaryCount)")
                                 .font(RackTypography.code)
                         }
                         GridRow {
@@ -108,7 +108,7 @@ struct BrewInspectorHealthTab: View {
                             )
                             .font(.caption)
                             .foregroundStyle(.secondary)
-                            Text("\(report.systemDylibCount)")
+                            Text(verbatim: "\(report.systemDylibCount)")
                                 .font(RackTypography.code)
                         }
                     }

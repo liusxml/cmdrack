@@ -179,7 +179,7 @@ private struct TerminalPresetCard: View {
                             .font(RackTypography.cardTitle)
                             .lineLimit(1)
 
-                        Text(preset.packageKind == .cask ? "Cask" : "Formula")
+                        Text(verbatim: preset.packageKind == .cask ? "Cask" : "Formula")
                             .font(.caption2.weight(.semibold))
                             .foregroundStyle(.secondary)
                             .padding(.horizontal, 6)
